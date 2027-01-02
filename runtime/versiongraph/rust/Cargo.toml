@@ -25,7 +25,11 @@ default = ["ffi"]
 # archives defines each symbol once.
 ffi = []
 
+[workspace]
+members = ["order-keys"]
+
 [dependencies]
+superschematic-order-keys = { path = "order-keys" }
 serde = { version = "1.0.228", features = ["derive"] }
 # arbitrary_precision keeps a numeric column's JSON number as written, so a
 # value wider than f64 composes, merges and hashes without rounding.

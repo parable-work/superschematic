@@ -2151,10 +2151,11 @@ impl MemoryHost {
         spec: &TypeSpec,
         command: &Command,
     ) -> Result<(Outcome, Vec<LockKey>), Refusal> {
+        let bound = self.core.command(spec, command);
         let mut answers = Answers::new();
         let mut locks = Vec::new();
         for _ in 0..MAX_ROUNDS {
-            match self.core.run(spec, command, &answers) {
+            match bound.run(&answers) {
                 Step::Done(outcome) => return Ok((outcome, locks)),
                 Step::Read(requests) => {
                     for request in requests {

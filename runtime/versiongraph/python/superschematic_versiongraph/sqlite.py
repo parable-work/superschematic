@@ -1543,7 +1543,8 @@ class _SqliteTx:
     def discarded_refs(self, grace: timedelta) -> List[Ref]:
         return self._refs(
             f"SELECT {_REF_COLUMNS} FROM {self._a.tables.ref} "
-            "WHERE graph = ?1 AND deleted_at IS NOT NULL AND deleted_at < ?2 ORDER BY deleted_at, id",
+            "WHERE graph = ?1 AND deleted_at IS NOT NULL AND deleted_at < ?2 "
+            f"AND id IN (SELECT ref_id FROM {self._a.tables.member} WHERE graph = ?1) ORDER BY deleted_at, id",
             [self._a.graph, self._time - _micros(grace)],
         )
 

@@ -186,6 +186,30 @@ impl<S: Store> Dev<S> {
         }
     }
 
+    /// Resolve just one entry in a read transaction. A lookup never
+    /// publishes signals or drains background queues.
+    pub(crate) fn tool_in(
+        &mut self,
+        namespace: &str,
+        caller: &Caller,
+        name: &str,
+    ) -> Result<Option<Value>, Refusal> {
+        let context = Context::new(caller.clone(), (self.clock)(), "", 0).with_namespace(namespace);
+        let handler = crate::handler_of!(self);
+        self.store.set_namespace(context.namespace());
+        self.store.begin()?;
+        match handler.tool_named(&mut self.store, &context, name, |_| true) {
+            Ok(entry) => {
+                self.store.commit()?;
+                Ok(entry)
+            }
+            Err(error) => {
+                self.store.rollback()?;
+                Err(error)
+            }
+        }
+    }
+
     /// Calls a tool by its handle with its arguments in
     /// [`superschematic_rules_handler::access::DEFAULT_NAMESPACE`], as the caller:
     /// `None` for a tool the caller is not offered.
@@ -212,8 +236,7 @@ impl<S: Store> Dev<S> {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Option<Result<Value, Refusal>>, Refusal> {
-        let offered = self.tools_in(namespace, caller)?;
-        let Some(tool) = tools::offered(&offered, name) else {
+        let Some(tool) = self.tool_in(namespace, caller, name)? else {
             return Ok(None);
         };
         let call = &tool["call"];

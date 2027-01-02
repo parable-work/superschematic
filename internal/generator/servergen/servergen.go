@@ -35,6 +35,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/envgen"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
@@ -864,10 +865,7 @@ func (a *API) GraphsDB() *Database {
 }
 
 // Call is a client in an API's Deps.
-type Call struct {
-	Field  string
-	Client *Client
-}
+type Call = clientCall[Client]
 
 // BucketUse is a bucket in an API's Deps.
 type BucketUse struct {
@@ -1136,84 +1134,64 @@ func packageName(service string) string {
 // in.Job it plans a job's entrypoint instead (D52): one API, the job's,
 // whose Deps it builds as a server does, and no routes.
 func Plan(in Input) (*Server, error) {
+	p, err := newDeployablePlan[Database, Client](in.Stack, in.Server, len(in.APIs), in.Job, in.Worker, in.Deriver, in.App != nil)
+	if err != nil {
+		return nil, err
+	}
 	s := &Server{
 		Stack:       in.Stack,
 		Name:        in.Server,
 		Module:      ModulePath(in.Naming, in.Stack, in.Server),
 		Naming:      in.Naming.OrDefault(),
-		Kind:        "server",
-		Binary:      "server",
+		Kind:        p.Kind,
+		Binary:      p.Kind,
 		GoVersion:   GoVersion,
 		RustVersion: RustVersion,
 	}
-	switch {
-	case in.Job != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: job %s runs a job of %d APIs; a job belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	switch p.Kind {
+	case "job":
 		o := in.APIs[0].Output
-		i := slices.IndexFunc(o.Jobs, func(j apigen.JobInfo) bool { return j.Name == in.Job.Name })
-		if i < 0 {
-			return nil, fmt.Errorf("stack %s: job %s runs %s of %s, which declares no such job", in.Stack, in.Server, in.Job.Name, o.SchemaName)
+		s.Job, err = p.job(in.Job.Name, o.SchemaName, o.Jobs)
+		if err != nil {
+			return nil, err
 		}
-		s.Kind, s.Binary = "job", "job"
-		s.Job = &Job{Name: o.Jobs[i].Name, Method: o.Jobs[i].Method}
-	case in.Worker != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: worker %s runs a worker of %d APIs; a worker belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	case "worker":
 		o := in.APIs[0].Output
-		i := slices.IndexFunc(o.Workers, func(w apigen.WorkerInfo) bool { return w.Name == in.Worker.Name })
-		if i < 0 {
-			return nil, fmt.Errorf("stack %s: worker %s runs %s of %s, which declares no such worker", in.Stack, in.Server, in.Worker.Name, o.SchemaName)
+		w, err := planWorker(p, in.Worker.Name, o.SchemaName, o.Deps.Database, func(w apigen.WorkerInfo) (string, string) {
+			return w.Name, w.Queue
+		}, o.Workers)
+		if err != nil {
+			return nil, err
 		}
-		if o.Deps.Database == "" {
-			return nil, fmt.Errorf("stack %s: worker %s of %s claims queue %s, and %s connects to no database", in.Stack, in.Server, o.SchemaName, o.Workers[i].Queue, o.SchemaName)
-		}
-		grace := in.Worker.GraceSeconds
-		if grace <= 0 {
-			grace = ir.DefaultWorkerGraceSeconds
-		}
-		s.Kind, s.Binary = "worker", "worker"
 		s.Worker = &Worker{
-			Name:         o.Workers[i].Name,
-			Method:       o.Workers[i].Method,
-			Queue:        o.Workers[i].Queue,
-			Concurrency:  o.Workers[i].Concurrency,
-			GraceSeconds: grace,
-			Behavior:     o.Workers[i].Behavior,
-			TenantScoped: o.Workers[i].TenantScoped,
+			Name:         w.Name,
+			Method:       w.Method,
+			Queue:        w.Queue,
+			Concurrency:  w.Concurrency,
+			GraceSeconds: p.GraceSeconds,
+			Behavior:     w.Behavior,
+			TenantScoped: w.TenantScoped,
 		}
-		if o.Workers[i].Runtime != "" {
-			s.Worker.Runtime, s.Worker.QueueFunc = o.Workers[i].Runtime, o.Workers[i].QueueFunc()
+		if w.Runtime != "" {
+			s.Worker.Runtime, s.Worker.QueueFunc = w.Runtime, w.QueueFunc()
 		}
-	case in.Deriver != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: deriver %s runs a deriver of %d APIs; a deriver belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	case "deriver":
 		o := in.APIs[0].Output
 		d := o.GoDeriver(in.Deriver.Name)
 		if d == nil {
-			return nil, fmt.Errorf("stack %s: deriver %s runs %s of %s, which declares no such deriver of tables (D146)", in.Stack, in.Server, in.Deriver.Name, o.SchemaName)
+			return nil, p.missing(in.Deriver.Name, o.SchemaName, "deriver of tables (D146)")
 		}
 		if o.Deps.Database == "" || !o.Deps.Rules {
 			return nil, fmt.Errorf("stack %s: deriver %s of %s fills the Derived fields of %s through the repositories of its database, and %s connects to no database whose tables compose behaviors", in.Stack, in.Server, o.SchemaName, strings.Join(d.Schemas, ", "), o.SchemaName)
 		}
-		s.Kind, s.Binary = "deriver", "deriver"
 		s.Deriver = &Deriver{GoDeriver: *d}
-	case in.App != nil:
-		if len(in.APIs) != 1 {
-			return nil, fmt.Errorf("stack %s: app %s runs an app of %d APIs; an app belongs to one", in.Stack, in.Server, len(in.APIs))
-		}
+	case "app":
 		o := in.APIs[0].Output
 		info := o.App(in.App.Name)
 		if info == nil {
-			return nil, fmt.Errorf("stack %s: app %s runs %s of %s, which declares no such @app", in.Stack, in.Server, in.App.Name, o.SchemaName)
+			return nil, p.missing(in.App.Name, o.SchemaName, "@app")
 		}
-		s.Kind, s.Binary = "app", "app"
 		s.App = &GoApp{AppInfo: *info, Import: in.App.Implementation.Import, APIField: ownAPIField(info.CallsAPI, o.SchemaName, in.Naming)}
-	case len(in.APIs) == 0:
-		return nil, fmt.Errorf("stack %s: server %s serves no API", in.Stack, in.Server)
 	default:
 		if err := checkRoutes(in); err != nil {
 			return nil, err
@@ -1310,64 +1288,47 @@ func Plan(in Input) (*Server, error) {
 	if s.App != nil {
 		s.App.Package = taken.Take(apigen.AppPackageName(s.App.Name))
 	}
-	databases := map[string]*Database{}
-	clients := map[string]*Client{}
-	buckets := map[string]*Bucket{}
-	stores := map[string]*MemoryStore{}
 	for i, a := range in.APIs {
 		o, api := a.Output, apis[i]
-		derived := map[string]string{}
-		if o.EnvConfig != nil {
-			for _, f := range o.EnvConfig.Derived {
-				derived[string(f.Kind)+" "+f.Service] = f.GoName
-				if f.Kind == ir.EdgeSQL || f.Kind == ir.EdgeBucket || f.Kind == ir.EdgeMemoryStore {
-					derived[string(f.Kind)+" field "+f.Service] = f.Key
-				}
-			}
+		var config string
+		if api.Config {
+			config = api.Var + "Config"
 		}
+		site := p.site(o.SchemaName, o.EnvConfig, config, func(f envgen.DerivedField) string { return f.GoName })
+		// A missing SQL field has historically named the Go entrypoint a server.
+		site.databaseKind = "server"
 		if o.IsPublic && o.Deps.Database != o.UpstreamSchema && !o.HasGraphEndpoints() {
 			return nil, fmt.Errorf("stack %s: server %s serves %s, whose Deps database %q is not its auth database %q", in.Stack, in.Server, o.SchemaName, o.Deps.Database, o.UpstreamSchema)
 		}
 		openExtraDB := func(service, module string) *Database {
-			if d := databases[service]; d != nil {
+			return p.extraDatabase(service, &s.Databases, func() *Database {
+				stem := taken.Take(varStem(service))
+				d := &Database{
+					Service: service,
+					Var:     stem,
+					Package: taken.Take(packageName(service) + "orm"),
+					Module:  module,
+				}
+				if field, ok := site.field(ir.EdgeSQL, service); ok {
+					d.Field, d.From = field.key, field.from
+				} else {
+					d.Field = in.Naming.OrDefault().DerivedFields.FieldNames().Field(ir.EdgeSQL, service)
+					d.LoadFromEnv = true
+				}
+				includeCloudSQL(&s.CloudSQL, in.CloudSQL, service)
 				return d
-			}
-			stem := taken.Take(varStem(service))
-			d := &Database{
-				Service: service,
-				Var:     stem,
-				Package: taken.Take(packageName(service) + "orm"),
-				Module:  module,
-			}
-			if goName, ok := derived[string(ir.EdgeSQL)+" "+service]; ok && api.Config {
-				d.Field = derived[string(ir.EdgeSQL)+" field "+service]
-				d.From = api.Var + "Config." + goName
-			} else {
-				d.Field = in.Naming.OrDefault().DerivedFields.FieldNames().Field(ir.EdgeSQL, service)
-				d.LoadFromEnv = true
-			}
-			databases[service] = d
-			s.Databases = append(s.Databases, d)
-			if slices.Contains(in.CloudSQL, service) && !slices.Contains(s.CloudSQL, service) {
-				s.CloudSQL = append(s.CloudSQL, service)
-			}
-			return d
+			})
 		}
 		if db := o.Deps.Database; db != "" {
-			d := databases[db]
-			if d == nil {
-				goName, ok := derived[string(ir.EdgeSQL)+" "+db]
-				if !ok || !api.Config {
-					return nil, fmt.Errorf("stack %s: server %s serves %s, whose config has no field for its database %s", in.Stack, in.Server, o.SchemaName, db)
-				}
+			d, err := p.database(site, db, &s.Databases, func(field handleField) *Database {
 				stem := taken.Take(varStem(db))
-				d = &Database{
+				d := &Database{
 					Service: db,
 					Var:     stem,
 					Package: taken.Take(packageName(db) + "orm"),
 					Module:  o.Deps.ORMModule,
-					Field:   derived[string(ir.EdgeSQL)+" field "+db],
-					From:    api.Var + "Config." + goName,
+					Field:   field.key,
+					From:    field.from,
 				}
 				if keys := o.Deps.FieldKeys; keys != "" {
 					d.FieldKeys = api.Var + "Config." + keys
@@ -1380,11 +1341,11 @@ func Plan(in Input) (*Server, error) {
 					// with the keys of its Encrypted<T> fields (D85, D180).
 					d.SQLite = true
 				}
-				databases[db] = d
-				s.Databases = append(s.Databases, d)
-				if slices.Contains(in.CloudSQL, db) {
-					s.CloudSQL = append(s.CloudSQL, db)
-				}
+				includeCloudSQL(&s.CloudSQL, in.CloudSQL, db)
+				return d
+			})
+			if err != nil {
+				return nil, err
 			}
 			api.Database = d
 		}
@@ -1462,13 +1423,8 @@ func Plan(in Input) (*Server, error) {
 			// the implementation's Workers, which it builds from Deps (D104).
 			continue
 		}
-		site := handleSite{Stack: in.Stack, Kind: s.Kind, Server: in.Server, Schema: o.SchemaName, Derived: derived, Config: api.Config}
-		for _, call := range o.Deps.Calls {
-			c, err := shareHandle(clients, &s.Clients, call.Service, func() (*Client, error) {
-				goName, err := site.key(ir.EdgeHTTP, call.Service)
-				if err != nil {
-					return nil, err
-				}
+		handles, err := p.handles(site, o.Deps.Core(), taken, handleTarget[Client]{
+			client: func(call apigen.DepsCall, field handleField) *Client {
 				return &Client{
 					Service:     call.Service,
 					Var:         taken.Take(varStem(call.Service) + "Client"),
@@ -1476,54 +1432,18 @@ func Plan(in Input) (*Server, error) {
 					Package:     taken.Take(packageName(call.Service) + "sdk"),
 					Module:      call.Module,
 					Type:        call.Client,
-					From:        api.Var + "Config." + goName,
-				}, nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			api.Calls = append(api.Calls, Call{Field: call.Field, Client: c})
-		}
-		for _, b := range o.Deps.Buckets {
-			h, err := shareHandle(buckets, &s.Buckets, b.Service, func() (*Bucket, error) {
-				goName, err := site.key(ir.EdgeBucket, b.Service)
-				if err != nil {
-					return nil, err
+					From:        field.from,
 				}
-				return &Bucket{
-					Service: b.Service,
-					Var:     taken.Take(varStem(b.Service) + "Bucket"),
-					Field:   derived[string(ir.EdgeBucket)+" field "+b.Service],
-					From:    api.Var + "Config." + goName,
-				}, nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			api.Buckets = append(api.Buckets, BucketUse{Field: b.Field, Bucket: h, ContentAddressed: b.ContentAddressed, MaxBytes: b.MaxBytes})
+			},
+			useRateLimit: !s.Background() && s.App == nil,
+			bucket:       func(service string) string { return varStem(service) + "Bucket" },
+			store:        func(service string) string { return varStem(service) + "Store" },
+		})
+		if err != nil {
+			return nil, err
 		}
-		for _, m := range o.Deps.MemoryStores {
-			h, err := shareHandle(stores, &s.MemoryStores, m.Service, func() (*MemoryStore, error) {
-				goName, err := site.key(ir.EdgeMemoryStore, m.Service)
-				if err != nil {
-					return nil, err
-				}
-				return &MemoryStore{
-					Service: m.Service,
-					Var:     taken.Take(varStem(m.Service) + "Store"),
-					Field:   derived[string(ir.EdgeMemoryStore)+" field "+m.Service],
-					From:    api.Var + "Config." + goName,
-				}, nil
-			})
-			if err != nil {
-				return nil, err
-			}
-			api.MemoryStores = append(api.MemoryStores, MemoryStoreUse{Field: m.Field, Store: h})
-			if m.Service == o.Deps.RateLimitStore && !s.Background() && s.App == nil {
-				api.RateLimitStore = h
-			}
-		}
-		// A job, worker, deriver or app does not mount the API's generated router.
+		api.Calls, api.Buckets = handles.calls, handles.buckets
+		api.MemoryStores, api.RateLimitStore = handles.stores, handles.rateLimit
 		api.ClientVersions = o.HasEnvConfig() && o.EnvConfig.ClientVersions && !s.Background() && s.App == nil
 		planMCP(api, o, s)
 		if api.WebhookEndpoints && api.MCPEvents == nil {
@@ -1541,26 +1461,17 @@ func Plan(in Input) (*Server, error) {
 				api.MCPEventsListener = taken.Take(api.Var + "MCPEventsListener")
 			}
 		}
+		if api.Subscriptions != "" {
+			p.subscribe(api.Database, handles)
+		}
 	}
 	s.APIs = apis
-	// A database's subscription hub shares its notices with the server's
-	// other replicas through a memory store an API on it lists (#696).
-	for _, api := range apis {
-		d := api.Database
-		if api.Subscriptions == "" || d == nil || d.SubscriptionsStore != nil {
-			continue
-		}
-		store := api.RateLimitStore
-		if store == nil && len(api.MemoryStores) > 0 {
-			store = api.MemoryStores[0].Store
-		}
-		if store == nil {
-			continue
-		}
+	s.Clients, s.Buckets, s.MemoryStores = p.Clients, p.Buckets, p.MemoryStores
+	p.attachStores(func(d *Database, store *MemoryStore) {
 		d.SubscriptionsStore = store
 		d.SubscriptionsChannel = taken.Take(d.SubscriptionsHub + "Channel")
 		d.SubscriptionsDetach = taken.Take("detach" + goutil.GoPublicIdentifier(d.SubscriptionsHub))
-	}
+	})
 	s.planWiring(in)
 	for _, a := range s.APIs {
 		if a.Triage && (a.Wiring == nil || !a.Wiring.Inbound) {
@@ -1576,7 +1487,7 @@ func Plan(in Input) (*Server, error) {
 	if s.Deriver != nil {
 		s.Deriver.Database = apis[0].Database
 	}
-	s.planGoEnvironmentSearch(in, databases, taken)
+	s.planGoEnvironmentSearch(in, p, taken)
 	s.planLoopback(taken)
 	slices.Sort(s.CloudSQL)
 	dir, err := filepath.Abs(in.Dir)
@@ -1705,21 +1616,12 @@ func planDocker(in Input, dir string) (*Docker, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	rel := func(p string) (string, bool) {
-		abs, err := filepath.Abs(p)
-		if err != nil {
-			return "", false
-		}
-		r, err := filepath.Rel(root, abs)
-		if err != nil || r == ".." || strings.HasPrefix(r, ".."+string(filepath.Separator)) {
-			return "", false
-		}
-		return filepath.ToSlash(r), true
-	}
+	context := dockerContext(root)
+	rel, outside := context.rel, context.outside
 	d := &Docker{LinksRules: in.linksRules}
 	var ok bool
 	if d.Context, ok = rel(dir); !ok {
-		return nil, fmt.Sprintf("the output root holding %s lies outside the repository root %s, the build context", dir, root), nil
+		return nil, outside("the output root holding", dir), nil
 	}
 	d.Dockerfile = path.Join(d.Context, DockerFile)
 	include := []string{d.Context}
@@ -1727,19 +1629,19 @@ func planDocker(in Input, dir string) (*Docker, string, error) {
 		d.Archives = archives
 		if in.VersionGraphGo != "" {
 			if d.VersionGraphGo, ok = rel(in.VersionGraphGo); !ok {
-				return nil, fmt.Sprintf("the version graph's Go binding %s lies outside the repository root %s, the build context", in.VersionGraphGo, root), nil
+				return nil, outside("the version graph's Go binding", in.VersionGraphGo), nil
 			}
 		}
 		return finish(d, in, root, include, rel)
 	}
 	if d.ScalarGo, ok = rel(in.ScalarGo); !ok {
-		return nil, fmt.Sprintf("superscalar's Go binding %s lies outside the repository root %s, the build context", in.ScalarGo, root), nil
+		return nil, outside("superscalar's Go binding", in.ScalarGo), nil
 	}
 	d.ScalarWorkspace = path.Dir(d.ScalarGo)
 	include = append(include, d.ScalarGo, d.ScalarWorkspace+"/Cargo.toml", d.ScalarWorkspace+"/Cargo.lock", d.ScalarWorkspace+"/crates")
 	if in.VersionGraphGo != "" {
 		if d.VersionGraphGo, ok = rel(in.VersionGraphGo); !ok {
-			return nil, fmt.Sprintf("the version graph's Go binding %s lies outside the repository root %s, the build context", in.VersionGraphGo, root), nil
+			return nil, outside("the version graph's Go binding", in.VersionGraphGo), nil
 		}
 		d.VersionGraphCrate = path.Join(path.Dir(d.VersionGraphGo), "rust")
 		include = append(include, d.VersionGraphGo, d.VersionGraphCrate+"/Cargo.toml", d.VersionGraphCrate+"/Cargo.lock", d.VersionGraphCrate+"/src")

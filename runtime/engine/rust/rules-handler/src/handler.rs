@@ -20,8 +20,8 @@ use serde_json::{json, Map, Value};
 use superschematic_rules::formulas::FormulaRunner;
 use superschematic_rules::ids::hyphenate;
 use superschematic_rules::{
-    Action, Caller, Code, Command, Core, Outcome, Refusal, RowChange, RowWrite, SignalAccess, Step,
-    TypeSpec, ValidationIssue,
+    Action, Caller, Code, Command, Core, IndexedReads, Outcome, Refusal, RowChange, RowWrite,
+    SignalAccess, Step, TypeSpec, ValidationIssue,
 };
 
 use crate::access::{Action as AccessAction, Policy, ALLOW_ALL};
@@ -425,14 +425,14 @@ pub(crate) enum Sources<'a> {
 /// The reads a run has and the ones it still needs.
 pub(crate) struct Reads<'a> {
     pub answers: &'a StoreAnswers,
-    pub need: Vec<StoreRead>,
+    pub need: IndexedReads<StoreRead>,
 }
 
 impl<'a> Reads<'a> {
     pub fn ask(&mut self, read: StoreRead) -> Option<&'a StoreAnswer> {
         let answer = self.answers.get(&read);
-        if answer.is_none() && !self.need.contains(&read) {
-            self.need.push(read);
+        if answer.is_none() {
+            self.need.push_unique(read);
         }
         answer
     }
@@ -584,7 +584,7 @@ impl<'a> Reads<'a> {
     }
 
     pub fn wait(self) -> HandlerStep {
-        HandlerStep::Read(self.need)
+        HandlerStep::Read(self.need.into())
     }
 }
 
@@ -592,6 +592,8 @@ impl<'a> Reads<'a> {
 /// the types whose writes are heard.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Live {
+    /// The tool descriptions of this snapshot, never a caller's permissions.
+    pub catalog: std::sync::OnceLock<crate::tools::Catalog>,
     pub models: BTreeMap<String, Model>,
     /// The version of each type the store serves.
     pub versions: BTreeMap<String, i64>,
@@ -1045,7 +1047,7 @@ impl<'a> Handler<'a> {
     ) -> HandlerStep {
         let mut reads = Reads {
             answers,
-            need: Vec::new(),
+            need: IndexedReads::default(),
         };
         if let Err(refusal) = self.admit(request, context) {
             return refused(refusal);

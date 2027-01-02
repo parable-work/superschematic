@@ -54,8 +54,8 @@ type rulesDocker struct {
 // reaches the Rust http runtime and, through it, the schema runtime,
 // runtime mode (rules-runtime) the Rust migration runner, and the jit
 // feature of rules-behaviors and rules-handler the data-plane compiler,
-// which reaches the schema runtime too. The engine's crates, and the schema
-// reader and version graph they reached, went with the engine (D103, #587).
+// which reaches the schema runtime too. Ordered shares the version
+// graph's pure order-key crate without linking the graph or its C ABI.
 // TestEngineCratesAreTheWorkspacesPathDependencies holds the list to the
 // manifests.
 var engineCrates = []string{
@@ -63,6 +63,7 @@ var engineCrates = []string{
 	"runtime/http/rust",
 	"runtime/migrate/rust",
 	"runtime/dataplane/rust",
+	"runtime/versiongraph/rust/order-keys",
 	"third_party/superscalar/Cargo.toml",
 	"third_party/superscalar/crates",
 }

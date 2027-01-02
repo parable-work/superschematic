@@ -1156,3 +1156,75 @@ fn a_secret_field_is_kept_and_not_answered() {
         );
     }
 }
+
+#[test]
+fn evidence_reads_citations_together_and_history_only_when_needed() {
+    let wes = caller("wes", &[]);
+    let mut host = Soft::new(
+        core(),
+        [page(folding()), document(json!({})), TypeSpec::new("Note")],
+    );
+    for key in ["p1", "p2", "p3"] {
+        host.create("Page", &wes, 0, key, json!({"title":key,"state":"draft"}))
+            .unwrap();
+    }
+    host.create("Document", &wes, 0, "d1", json!({"title":"a"}))
+        .unwrap();
+    host.create("Note", &wes, 0, "n1", json!({})).unwrap();
+    let propose = |evidence: Value| {
+        host.steps(
+            "Page",
+            &wes,
+            DAY,
+            Action::Operation {
+                key: "p1".into(),
+                use_id: USE.into(),
+                operation: "propose".into(),
+                params: json!({"patch":{"title":"new"},"evidence":evidence}),
+            },
+        )
+    };
+    let evidence = json!([
+        {"schema":"Page","id":"p2","revision":1},
+        {"schema":"Document","id":"d1","revision":1},
+        {"schema":"Page","id":"p3","revision":1},
+        {"schema":"Note","id":"n1"},
+        {"schema":"Page","id":"p1","revision":1}
+    ]);
+    let (steps, outcome) = propose(evidence.clone());
+    // The proposal already has its own row and type. Read the other
+    // pages and foreign specs together, then just the histories of the
+    // foldable pages alongside the foreign rows.
+    assert_eq!(steps.len(), 5, "{steps:?}");
+    assert_eq!(
+        steps[1].reads(),
+        [
+            ReadRequest::row("Page", "p2"),
+            ReadRequest::spec("Document"),
+            ReadRequest::row("Page", "p3"),
+            ReadRequest::spec("Note"),
+        ]
+    );
+    let second = steps[2].reads();
+    assert_eq!(second.len(), 4);
+    for (index, id) in [(0, "p2"), (2, "p3")] {
+        assert!(matches!(
+            &second[index], ReadRequest::SubRows { type_name, key, table, .. }
+            if type_name == "Page" && key == id && table == "revisions"
+        ));
+    }
+    assert_eq!(second[1], ReadRequest::row("Document", "d1"));
+    assert_eq!(second[3], ReadRequest::row("Note", "n1"));
+    assert_eq!(result(outcome)["evidence"], evidence);
+    let (steps, outcome) =
+        propose(json!([{"schema":"Missing","id":"m1"},{"schema":"Note","id":"n2"}]));
+    assert_eq!(steps.len(), 3, "{steps:?}");
+    assert_eq!(
+        steps[1].reads(),
+        [ReadRequest::spec("Missing"), ReadRequest::spec("Note")]
+    );
+    assert_eq!(steps[2].reads(), [ReadRequest::row("Note", "n2")]);
+    let issues = refused(outcome)["details"]["issues"].clone();
+    assert_eq!(issues[0]["path"], "/evidence/0/schema");
+    assert_eq!(issues[1]["path"], "/evidence/1/id");
+}

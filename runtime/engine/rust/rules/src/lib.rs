@@ -25,9 +25,10 @@
 //!     1_000_000,
 //!     Action::Delete { key: "o1".into() },
 //! );
+//! let bound = core.command(&spec, &command);
 //! let mut answers = Answers::new();
 //! let outcome = loop {
-//!     match core.run(&spec, &command, &answers) {
+//!     match bound.run(&answers) {
 //!         Step::Read(requests) => {
 //!             for request in requests {
 //!                 // The host reads through the caller's transaction.
@@ -95,6 +96,7 @@ mod core;
 mod erased;
 pub mod formulas;
 pub mod ids;
+mod indexed;
 mod namespace;
 mod patch;
 mod permissions;
@@ -116,7 +118,8 @@ pub use changes::{
 };
 pub use command::{Action, Assurance, Caller, Command, ListOp};
 pub use context::{ConfigCx, Cx, View};
-pub use core::{Core, Outcome, Source, StaleUse, Step, MAX_ROUNDS};
+pub use core::{BoundCommand, BoundReads, Core, Outcome, Source, StaleUse, Step, MAX_ROUNDS};
+pub use indexed::IndexedReads;
 pub use namespace::{
     is_valid_namespace, NamespaceCx, DEFAULT_NAMESPACE, MAX_NAMESPACE_LEN, NAMESPACE,
 };

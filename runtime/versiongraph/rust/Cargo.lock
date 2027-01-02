@@ -152,12 +152,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "superschematic-order-keys"
+version = "0.0.0"
+
+[[package]]
 name = "superschematic-versiongraph"
 version = "0.0.0"
 dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "superschematic-order-keys",
 ]
 
 [[package]]

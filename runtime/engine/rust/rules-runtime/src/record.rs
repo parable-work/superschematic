@@ -91,9 +91,9 @@ pub(crate) struct Served {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Types {
     pub model_hash: String,
-    /// Each type's version in the record the types were read from: what a
-    /// publish that moves no model still moves (#1320).
-    pub versions: BTreeMap<String, i64>,
+    /// The record's versions exactly as stored. A behavior-only publish
+    /// moves them without changing the model. Compare without reparsing.
+    pub versions_text: String,
     /// When the record was written, as its column holds it: what tells a
     /// server that a publish recorded another layout of the same types.
     pub published: String,
@@ -319,7 +319,7 @@ pub(crate) fn serve(
         live,
         live_cache: Arc::default(),
         model_hash: record.model_hash.clone(),
-        versions: record.versions.clone(),
+        versions_text: String::new(),
         published: String::new(),
         types,
         models,

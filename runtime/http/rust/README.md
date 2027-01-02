@@ -191,6 +191,22 @@ it, a service passes its own `KeyFetcher` or `HttpGetter`. It also adds
 checks every address a webhook's host resolves to against the
 `mcp::WebhookPolicy` (#1106).
 
+The runtime disables automatic redirects on the clients it builds. By
+default it allows 10 seconds per request and buffers up to 1 MiB per
+response. It enforces the byte limit as each chunk arrives. Client metadata
+documents have a smaller 16 KiB limit and a five-second deadline, with
+each redirect checked separately. Perceptions allows 60 seconds. The
+agent runner allows one hour and 4 MiB for a turn or MCP response. Its
+credential and finish requests use the defaults. GCS object transfers
+retain their connect and read timeouts and stream the object separately
+from the 16 MiB limit on JSON responses.
+
+When configuring `jwks_ca_file`, include the CAs needed by all three OIDC
+endpoints in that PEM bundle. The built-in clients use it as the complete
+trust store for discovery, key retrieval and token exchange. The built-in
+Perceptions client treats its own CA file the same way. Clients supplied
+by the application keep their transport settings.
+
 ## Running in a stack (D57, D65)
 
 A generated Rust server, job or worker in a stack reads its configuration

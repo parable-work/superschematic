@@ -4,8 +4,6 @@ import (
 	"fmt"
 
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
-	"github.com/parable-work/superschematic/internal/stack"
-	ir "github.com/parable-work/superschematic/ir"
 )
 
 // The runtime parts of a Rust API's database, which its generated server,
@@ -28,44 +26,6 @@ func (r run) rustWires(db string) bool {
 		return false
 	}
 	return rustrestgen.HasRuntimeParts(schema)
-}
-
-// rustRuntimeQueues are the queues of the databases of the Rust API api
-// whose @worker a runtime part handles (#620, #622, #617): the
-// implementation's Workers has no method for them.
-func (r run) rustRuntimeQueues(services []stack.Service, api string) map[string]bool {
-	out := map[string]bool{}
-	if r.Options.LoadDependency == nil {
-		return out
-	}
-	for _, svc := range services {
-		if svc.Name != api {
-			continue
-		}
-		var dbs []string
-		if svc.AuthDB != nil {
-			dbs = append(dbs, svc.AuthDB.Name)
-		}
-		for _, dep := range svc.Dependencies {
-			if dep.Kind == ir.SchemaKindDB {
-				dbs = append(dbs, dep.Name)
-			}
-		}
-		for _, db := range dbs {
-			schema, err := r.Options.LoadDependency(db)
-			if err != nil || schema == nil {
-				continue
-			}
-			for queue := range rustrestgen.RuntimeQueues(schema) {
-				out[queue] = true
-			}
-			if work := schema.ImportsPart(ir.ImportsPartWork); work != nil {
-				// The runtime's importers settle its lines (#820).
-				out[work.Name] = true
-			}
-		}
-	}
-	return out
 }
 
 // checkRustWiring refuses a Rust API whose database has runtime parts and

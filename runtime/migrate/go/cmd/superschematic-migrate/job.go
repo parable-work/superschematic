@@ -242,7 +242,11 @@ func (o options) storage(ctx context.Context, scope string) (base, token string,
 func (o options) read(ctx context.Context, ref string) ([]byte, error) {
 	rest, ok := strings.CutPrefix(ref, "gs://")
 	if !ok {
-		return os.ReadFile(ref)
+		raw, err := os.ReadFile(ref)
+		if err != nil {
+			return nil, err
+		}
+		return maybeGunzip(raw)
 	}
 	bucket, object, _ := strings.Cut(rest, "/")
 	if bucket == "" || object == "" {
@@ -279,5 +283,5 @@ func (o options) read(ctx context.Context, ref string) ([]byte, error) {
 		}
 		return nil, errors.New("read " + ref + ": " + resp.Status + ": " + msg)
 	}
-	return body, nil
+	return maybeGunzip(body)
 }

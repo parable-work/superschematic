@@ -57,6 +57,8 @@ SOURCES = {
     "superscalar.pin": "commit=62b300e78ba95b6d25365918575d2351be9d99f9\n",
     "runtime/versiongraph/rust/Cargo.toml": "[package]\nname = \"superschematic-versiongraph\"\n",
     "runtime/versiongraph/rust/Cargo.lock": "version = 4\n",
+    "runtime/versiongraph/rust/order-keys/Cargo.toml": '[package]\nname = "superschematic-order-keys"\n',
+    "runtime/versiongraph/rust/order-keys/src/lib.rs": "pub fn keys() {}\n",
     "runtime/versiongraph/rust/src/lib.rs": "pub fn compose() {}\n",
     "runtime/engine/rust/Cargo.toml": "[workspace]\nmembers = [\"ifc\", \"rules\", \"rules-behaviors\", \"rules-wasm\"]\n",
     "runtime/engine/rust/Cargo.lock": "version = 4\n",
@@ -194,10 +196,21 @@ class PrebuiltDepsTest(unittest.TestCase):
                 self.assertNotEqual(before, self.run_script("key", "rules").stdout)
                 path.write_bytes(original)
 
+    def test_shared_order_keys_rebuild_both_artifacts(self):
+        for family in ("rules", "versiongraph"):
+            for name in ("Cargo.toml", "src/lib.rs"):
+                with self.subTest(family=family, name=name):
+                    before = self.run_script("key", family).stdout
+                    path = self.repo / "runtime/versiongraph/rust/order-keys" / name
+                    original = path.read_bytes()
+                    path.write_bytes(original + b"\n")
+                    self.assertNotEqual(before, self.run_script("key", family).stdout)
+                    path.write_bytes(original)
+
     def test_rules_key_requires_a_valid_source_list(self):
         path = self.repo / RULES_SOURCES.name
         path.unlink()
-        for text in (None, "# empty\n", "../outside\n", "/absolute\n", "rules/*\n"):
+        for text in (None, "# empty\n", "@checkout\n", "@checkout\n../outside\n", "../outside\n", "/absolute\n", "rules/*\n"):
             with self.subTest(text=text):
                 if text is not None:
                     path.write_text(text)

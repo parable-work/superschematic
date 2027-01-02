@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -41,12 +40,12 @@ const WiringFunc = "create_wiring"
 
 // The runtime a RuntimeWorker's queue is handled by.
 const (
-	RuntimeNotifier = "notifier"
-	RuntimeAgents   = "agents"
+	RuntimeNotifier = sqlutil.RuntimeNotifier
+	RuntimeAgents   = sqlutil.RuntimeAgents
 	RuntimeRuns     = "runs"
-	RuntimeSearch   = "search"
-	RuntimeAudience = "audience"
-	RuntimeMentions = "mentions"
+	RuntimeSearch   = sqlutil.RuntimeSearch
+	RuntimeAudience = sqlutil.RuntimeAudience
+	RuntimeMentions = sqlutil.RuntimeMentions
 	RuntimeMcpTasks = "mcptasks"
 	// RuntimeMcpWebhooks is the @mcpEvents("deliveries") queue's: each
 	// message a webhook delivery (#1106).
@@ -185,69 +184,53 @@ func (w *DepsWiring) Agents() bool { return w != nil && w.Requests != "" }
 // wiringOf is the wiring of db, nil for a database with none of its parts;
 // sqlite is whether its DB service lists sqlite first (#725).
 func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
-	if db == nil {
-		return nil
+	p := sqlutil.RuntimeParts(db)
+	w := &DepsWiring{
+		SQLite:            sqlite,
+		Search:            searchQueues(p.SearchQueues),
+		SearchEnvironment: len(p.SearchQueues) > 0 && !sqlite && p.SearchEnvironment,
+		Audience:          searchQueues(p.AudienceQueues),
+		Calendar:          p.Calendar,
+		// Rust authenticates grants against the user role repository.
+		Grants:    p.Grants && p.UserRoles,
+		AccessLog: p.AccessLog,
+		Teams:     p.Teams,
+		Links:     p.ShareLinks,
 	}
-	w := &DepsWiring{SQLite: sqlite}
-	if t := db.NotifierTable(ir.NotifierDispatch); t != nil {
+	if t := p.Dispatch; t != nil {
 		w.Dispatch, w.DispatchConst = t.Name, rustgen.QueueConst(t.Name)
-		w.PushDevices = db.NotifierTable(ir.NotifierPushDevices) != nil
+		w.PushDevices = p.PushDevices
 	}
-	if t := db.AgentsTable(ir.AgentRequests); t != nil {
+	if w.Notifier() {
+		w.Mentions = searchQueues(p.MentionQueues)
+	}
+	// The Rust dispatcher stands on its own. Inbound also requires the
+	// notifier, all three tables and a runs queue.
+	if t := p.Requests; t != nil {
 		w.Requests, w.RequestsConst = t.Name, rustgen.QueueConst(t.Name)
 	}
-	if t := db.RunRequestsQueue(); t != nil {
+	if t := p.RunRequests; t != nil {
 		w.RunRequests, w.RunRequestsConst = t.Name, rustgen.QueueConst(t.Name)
 	}
-	w.Inbound = w.Notifier() && w.RunRequests != "" && db.ConversationsTable(ir.ConversationsPart) != nil && db.ConversationsTable("messages") != nil && db.ChannelIdentitiesTable() != nil
-	seen := map[string]bool{}
-	for _, td := range db.SearchableTables() {
-		if q := td.Searchable.Queue; q != "" && !seen[q] {
-			seen[q] = true
-			w.Search = append(w.Search, SearchQueue{Queue: q, Const: rustgen.QueueConst(q)})
-		}
+	w.Inbound = w.Notifier() && w.RunRequests != "" && p.InboundTables()
+	if p.Restrictions != nil {
+		w.ModerationRestrictionsTable = sqlutil.TableName(p.Restrictions)
 	}
-	slices.SortFunc(w.Search, func(a, b SearchQueue) int { return strings.Compare(a.Queue, b.Queue) })
-	w.SearchEnvironment = len(w.Search) > 0 && !sqlite && db.SearchesEnvironment()
-	for _, td := range db.AudienceTables() {
-		if q := td.Audience.Queue; q != "" && !slices.ContainsFunc(w.Audience, func(a SearchQueue) bool { return a.Queue == q }) {
-			w.Audience = append(w.Audience, SearchQueue{Queue: q, Const: rustgen.QueueConst(q)})
-		}
-	}
-	slices.SortFunc(w.Audience, func(a, b SearchQueue) int { return strings.Compare(a.Queue, b.Queue) })
-	if w.Notifier() {
-		for _, td := range db.MentionsTables() {
-			if q := td.Mentions.Queue; q != "" && !slices.ContainsFunc(w.Mentions, func(m SearchQueue) bool { return m.Queue == q }) {
-				w.Mentions = append(w.Mentions, SearchQueue{Queue: q, Const: rustgen.QueueConst(q)})
-			}
-		}
-		slices.SortFunc(w.Mentions, func(a, b SearchQueue) int { return strings.Compare(a.Queue, b.Queue) })
-	}
-	for _, td := range db.Types {
-		if td != nil && len(td.CalendarSources) > 0 {
-			w.Calendar = true
-		}
-	}
-	w.Grants = db.AccessGrantsTable() != nil && db.UserRoleTable() != nil
-	w.AccessLog = db.AccessLogTable() != nil
-	w.Teams = db.TeamMembersTable() != nil
-	w.Links = db.ShareLinksTable() != nil
-	if restr := db.ModerationTable(ir.ModerationRestrictions); restr != nil {
-		w.ModerationRestrictionsTable = sqlNameOf(restr)
-	}
-	if t := db.MCPTasksPart(ir.MCPTasksPartTasks); t != nil {
-		w.McpTasks, w.McpTasksTenant = sqlNameOf(t), mcpEventsTenant(t)
-		if q := db.MCPTasksPart(ir.MCPTasksPartWork); q != nil {
+	// Rust can expose a task table without a work queue. Webhook
+	// deliveries need both the event log and the subscriptions table.
+	if t := p.Tasks; t != nil {
+		w.McpTasks, w.McpTasksTenant = sqlutil.TableName(t), mcpEventsTenant(t)
+		if q := p.Work; q != nil {
 			w.McpWork, w.McpWorkConst = q.Name, rustgen.QueueConst(q.Name)
 		}
 	}
-	if t := db.MCPEventsPart(ir.MCPEventsPartLog); t != nil {
-		w.McpEventLog, w.McpEventLogTenant = sqlNameOf(t), mcpEventsTenant(t)
-		if s := db.MCPEventsPart(ir.MCPEventsPartSubscriptions); s != nil {
-			w.McpEventSubscriptions, w.McpEventSubscription = sqlNameOf(s), s.Name
+	if t := p.Log; t != nil {
+		w.McpEventLog, w.McpEventLogTenant = sqlutil.TableName(t), mcpEventsTenant(t)
+		if s := p.Subscriptions; s != nil {
+			w.McpEventSubscriptions, w.McpEventSubscription = sqlutil.TableName(s), s.Name
 			w.McpEventSubscriptionsTenant = mcpEventsTenant(s)
 			w.McpWebhookEndpoints = s.KeepsWebhookEndpoints()
-			if d := db.MCPEventsPart(ir.MCPEventsPartDeliveries); d != nil {
+			if d := p.Deliveries; d != nil {
 				w.McpDeliveries, w.McpDeliveriesConst = d.Name, rustgen.QueueConst(d.Name)
 			}
 		}
@@ -258,12 +241,12 @@ func wiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
 	return w
 }
 
-// sqlNameOf is td's SQL table name: its own, or its class's in snake case.
-func sqlNameOf(td *ir.TypeDef) string {
-	if td.SQLName != "" {
-		return td.SQLName
+func searchQueues(names []string) []SearchQueue {
+	var out []SearchQueue
+	for _, name := range names {
+		out = append(out, SearchQueue{Queue: name, Const: rustgen.QueueConst(name)})
 	}
-	return codegen.ToSnakeCase(td.Name)
+	return out
 }
 
 // McpStores reports whether the database keeps an MCP endpoint's tasks or
@@ -281,27 +264,41 @@ func HasRuntimeParts(db *ir.Schema) bool { return wiringOf(db, false) != nil }
 // dispatcher's when the database has the orchestration, and the
 // implementation's otherwise.
 func (w *DepsWiring) RuntimeOf(queue string) string {
-	switch {
-	case w == nil || queue == "":
-		return ""
-	case queue == w.Dispatch:
-		return RuntimeNotifier
-	case queue == w.Requests:
-		return RuntimeAgents
-	case queue == w.RunRequests && w.Agents() && w.Inbound:
+	return rustRuntime(w.runtimeQueues().RuntimeOf(queue))
+}
+
+func rustRuntime(handler string) string {
+	switch handler {
+	case sqlutil.RuntimeRunRequests:
 		return RuntimeRuns
-	case slices.ContainsFunc(w.Search, func(q SearchQueue) bool { return q.Queue == queue }):
-		return RuntimeSearch
-	case slices.ContainsFunc(w.Audience, func(q SearchQueue) bool { return q.Queue == queue }):
-		return RuntimeAudience
-	case slices.ContainsFunc(w.Mentions, func(q SearchQueue) bool { return q.Queue == queue }):
-		return RuntimeMentions
-	case queue == w.McpWork:
+	case sqlutil.RuntimeMCPTasks:
 		return RuntimeMcpTasks
-	case queue == w.McpDeliveries:
+	case sqlutil.RuntimeMCPDeliveries:
 		return RuntimeMcpWebhooks
 	}
-	return ""
+	return handler
+}
+
+func (w *DepsWiring) runtimeQueues() sqlutil.RuntimeQueues {
+	if w == nil {
+		return sqlutil.RuntimeQueues{}
+	}
+	names := func(queues []SearchQueue) []string {
+		out := make([]string, len(queues))
+		for i, q := range queues {
+			out[i] = q.Queue
+		}
+		return out
+	}
+	q := sqlutil.RuntimeQueues{
+		Notifier: w.Dispatch, Agents: w.Requests,
+		Search: names(w.Search), Audience: names(w.Audience), Mentions: names(w.Mentions),
+		MCPTasks: w.McpWork, MCPDeliveries: w.McpDeliveries,
+	}
+	if w.Agents() && w.Inbound {
+		q.RunRequests = w.RunRequests
+	}
+	return q
 }
 
 // RuntimeQueues are the queues of db whose @worker the runtime handles
@@ -309,53 +306,8 @@ func (w *DepsWiring) RuntimeOf(queue string) string {
 // Workers leaves out, on either dialect.
 func RuntimeQueues(db *ir.Schema) map[string]bool {
 	out := map[string]bool{}
-	w := wiringOf(db, false)
-	for _, q := range []string{w.dispatchOf(), w.requestsOf(), w.runRequestsOf(), w.mcpWorkOf(), w.mcpDeliveriesOf()} {
-		if q != "" && w.RuntimeOf(q) != "" {
-			out[q] = true
-		}
-	}
-	if w != nil {
-		for _, q := range slices.Concat(w.Search, w.Audience, w.Mentions) {
-			out[q.Queue] = true
-		}
-	}
+	wiringOf(db, false).runtimeQueues().AddTo(out)
 	return out
-}
-
-func (w *DepsWiring) mcpWorkOf() string {
-	if w == nil {
-		return ""
-	}
-	return w.McpWork
-}
-
-func (w *DepsWiring) mcpDeliveriesOf() string {
-	if w == nil {
-		return ""
-	}
-	return w.McpDeliveries
-}
-
-func (w *DepsWiring) dispatchOf() string {
-	if w == nil {
-		return ""
-	}
-	return w.Dispatch
-}
-
-func (w *DepsWiring) requestsOf() string {
-	if w == nil {
-		return ""
-	}
-	return w.Requests
-}
-
-func (w *DepsWiring) runRequestsOf() string {
-	if w == nil {
-		return ""
-	}
-	return w.RunRequests
 }
 
 // HasWiring reports whether the crate writes src/wiring.rs: its Deps'
@@ -423,8 +375,9 @@ func (o *APIOutput) setWiring(deps *DepsInfo) error {
 			deps.Wiring = &DepsWiring{SQLite: deps.SQLite}
 		}
 	}
+	queues := deps.Wiring.runtimeQueues()
 	for _, w := range workers {
-		runtime := deps.Wiring.RuntimeOf(w.Queue)
+		runtime := rustRuntime(queues.RuntimeOf(w.Queue))
 		if o.ImportsWork(w.Queue) {
 			runtime = RuntimeImports
 		}
@@ -461,7 +414,9 @@ func (s ImplementationScaffold) WiringStruct() string {
 
 // RunsRequests reports whether src/wiring.rs runs the run requests queue
 // through the agent dispatcher.
-func (w *DepsWiring) RunsRequests() bool { return w.RuntimeOf(w.runRequestsOf()) == RuntimeRuns }
+func (w *DepsWiring) RunsRequests() bool {
+	return w != nil && w.RuntimeOf(w.RunRequests) == RuntimeRuns
+}
 
 // RunsRuntime reports whether a RuntimeWorker of the API runs through the
 // part runtime names, so src/wiring.rs names what its run takes.

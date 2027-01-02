@@ -143,6 +143,16 @@ pub trait Host: Send + Sync + 'static {
 
     async fn tools(&self, namespace: String, caller: Caller) -> Result<Vec<Value>, Refusal>;
 
+    async fn tool(
+        &self,
+        namespace: String,
+        caller: Caller,
+        name: String,
+    ) -> Result<Option<Value>, Refusal> {
+        let entries = self.tools(namespace, caller).await?;
+        Ok(tools::offered(&entries, &name).cloned())
+    }
+
     async fn call_tool(
         &self,
         namespace: String,
@@ -407,6 +417,13 @@ impl<H: Host> HostTools<'_, H> {
             .map_err(|refusal| failed(refusal.message))
     }
 
+    async fn entry(&self, name: &str) -> Result<Option<Value>, ToolError> {
+        self.host
+            .tool(self.namespace.clone(), self.caller.clone(), name.to_owned())
+            .await
+            .map_err(|refusal| failed(refusal.message))
+    }
+
     fn unknown(name: &str) -> ToolError {
         ToolError::unknown(format!("{} mode has no tool \"{name}\"", H::MODE))
     }
@@ -421,10 +438,10 @@ impl<H: Host> ToolSet for HostTools<'_, H> {
     /// The tool the handler marks `"confirm": true`, its policy asking
     /// (D93); `None` for any other, and for one the caller is not offered.
     async fn confirms(&self, name: &str) -> Result<Option<Tool>, ToolError> {
-        self.entries()
+        self.entry(name)
             .await?
-            .iter()
-            .find(|entry| entry["tool"]["name"] == name && entry["confirm"] == true)
+            .as_ref()
+            .filter(|entry| entry["confirm"] == true)
             .map(tool_of)
             .transpose()
     }
@@ -437,8 +454,7 @@ impl<H: Host> ToolSet for HostTools<'_, H> {
         name: &str,
         arguments: &Map<String, Value>,
     ) -> Result<Option<CallOutcome>, ToolError> {
-        let entries = self.entries().await?;
-        let entry = tools::offered(&entries, name).ok_or_else(|| Self::unknown(name))?;
+        let entry = self.entry(name).await?.ok_or_else(|| Self::unknown(name))?;
         if entry["confirm"] != true {
             return Ok(None);
         }

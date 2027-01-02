@@ -16,10 +16,10 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     Along, AlongOf, AlongRow, Behavior, Change, ConfigError, ConfigTarget, Cursor, Cx, Declaration,
-    Hook, KeyedRow, TableDecl, Walk,
+    Hook, KeyedRow, Row, SubRow, TableDecl, Walk,
 };
 use superschematic_rules_handler::values::base62;
-use superschematic_rules_handler::{StoreAnswer, StoreRead};
+use superschematic_rules_handler::{serve, Context, StoreAnswer, StoreRead};
 
 use super::*;
 
@@ -54,12 +54,23 @@ impl Behavior for Nest {
     fn declaration(&self) -> Declaration {
         Declaration::new("Nest")
             .field("takenWith")
+            .computed("noteKeys")
             .sub_table(TableDecl::new("notes", "name", ["body"]))
             .arms_deadlines()
             .hears_changes()
             .purges("purge")
             .operation("note", true)
             .operation("see", false)
+    }
+
+    fn read_fields(
+        &self,
+        _: &Value,
+        _: &Row,
+        tables: &BTreeMap<String, Vec<SubRow>>,
+    ) -> Map<String, Value> {
+        let keys: Vec<_> = tables["notes"].iter().map(|row| &row.key).collect();
+        Map::from_iter([("noteKeys".into(), json!(keys))])
     }
 
     fn parse_config(&self, raw: &Value, _: &ConfigTarget<'_>) -> Result<Value, ConfigError> {
@@ -147,7 +158,7 @@ impl Behavior for Nest {
 fn declarations() -> Declarations {
     let nest = json!({
         "name": "Nest", "description": "A tree of rows.",
-        "fields": [{"name": "takenWith", "type": "string", "optional": true}],
+        "fields": [{"name": "takenWith", "type": "string", "optional": true}, {"name": "noteKeys"}],
         "tables": [{"name": "notes", "key": "name", "fields": [
             {"name": "name", "type": "string"}, {"name": "body", "type": "string", "optional": true}]}],
         "operations": [
@@ -934,5 +945,234 @@ fn a_page_of_a_sub_table_reads_the_rows_it_asks_for() {
         }
         let bare = read(json!({"after": "Z", "limit": 1, "without": ["body"]}));
         assert_eq!(json!(bare), json!([{"key": "a", "values": {}}]));
+    });
+}
+
+// Count actual SQL calls in the store, including any point reads the
+// bridge requested when computing a view.
+struct Counted<'a> {
+    db: &'a mut conn::Conn,
+    points_and_pages: usize,
+    notes: Vec<Vec<Value>>,
+}
+
+impl db::Db for Counted<'_> {
+    fn dialect(&self) -> Dialect {
+        self.db.dialect()
+    }
+
+    fn batch(&mut self, sql: &str) -> Result<(), Refusal> {
+        self.db.batch(sql)
+    }
+
+    fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Map<String, Value>>, Refusal> {
+        if sql.contains(r#"FROM "page""#) {
+            self.points_and_pages += 1;
+        }
+        if sql.contains(r#"FROM "page_nest_notes""#) {
+            self.notes.push(params.to_vec());
+        }
+        self.db.query(sql, params)
+    }
+
+    fn cells(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Vec<Value>>, Refusal> {
+        self.db.cells(sql, params)
+    }
+
+    fn execute(&mut self, sql: &str, params: &[Value]) -> Result<u64, Refusal> {
+        self.db.execute(sql, params)
+    }
+
+    fn begin(&mut self) -> Result<(), Refusal> {
+        self.db.begin()
+    }
+
+    fn commit(&mut self) -> Result<(), Refusal> {
+        self.db.commit()
+    }
+
+    fn rollback(&mut self) -> Result<(), Refusal> {
+        self.db.rollback()
+    }
+
+    fn has_table(&mut self, table: &str) -> Result<bool, Refusal> {
+        self.db.has_table(table)
+    }
+}
+
+#[test]
+fn a_list_computes_the_shown_rows_with_one_page_and_one_sub_table_read() {
+    on_both("computed", 2, |pages| {
+        pages.seed();
+        pages.share(1, Some(&[0xa]), Some(&[0xa]), "followRole");
+        for (n, key) in [
+            (1, "hidden"),
+            (2, "Z"),
+            (2, "B"),
+            (3, "filtered"),
+            (9, "past"),
+        ] {
+            pages.exec(
+                "INSERT INTO page_nest_notes (page_id, name) VALUES (%1, %2)",
+                &[json!(column(n)), json!(key)],
+            );
+        }
+
+        let runtime = &mut pages.runtime;
+        let handler = Handler::new(&runtime.core, &runtime.declarations)
+            .with_policy(&runtime.policy)
+            .with_reading(Reading::Queries);
+        let db = Counted {
+            db: &mut runtime.store.db,
+            points_and_pages: 0,
+            notes: Vec::new(),
+        };
+        let mut store = RuntimeStore::new(db, runtime.core.clone(), runtime.declarations.clone())
+            .expect("store");
+        let request = serde_json::from_value(json!({
+            "kind":"list", "type":"Page", "filter":{"title":{"ne":"p3"}},
+            "sort":[{"field":"title"}], "limit":2
+        }))
+        .expect("request");
+        let context = Context::new(bob(), 1_000_000, "list", 1);
+        let answer = serve(&handler, &mut store, &request, &context).expect("list");
+        let items = &answer["items"];
+        assert_eq!(items[0]["title"], "p2", "{answer}");
+        assert_eq!(items[0]["nestNoteKeys"], json!(["B", "Z", "n1"]));
+        assert_eq!(items[1]["title"], "p4");
+        assert_eq!(items[1]["nestNoteKeys"], json!([]));
+        assert!(answer["next"].is_string());
+        assert_eq!(store.db.points_and_pages, 1);
+        // Neither the invisible nor filtered row nor the extra one fetched
+        // to determine the next page belongs in the notes query.
+        assert_eq!(store.db.notes, [vec![json!(column(2)), json!(column(4))]]);
+
+        // A host may ask twice for the same parent. Its second lookup
+        // must not replace the first answer with an empty row set.
+        let read = StoreRead::sub_rows("Page", id(2), "Nest", "notes");
+        let mut answers = superschematic_rules_handler::StoreAnswers::new();
+        store
+            .read_page(vec![read.clone(), read.clone()], &mut answers)
+            .unwrap();
+        assert_eq!(answers.get(&read), Some(&store.read(&read).unwrap()));
+    });
+}
+
+#[test]
+fn one_publish_fence_per_request_and_its_idle_drain() {
+    on_both("follow", 2, |pages| {
+        pages.create(1, None).expect("first row");
+        let state_reads = |queries: &[String]| {
+            queries
+                .iter()
+                .filter(|q| q.contains("superschematic_schema_state") || q.contains(RECORD_TABLE))
+                .count()
+        };
+        let queries = conn::capture_queries(|| {
+            pages.write("get", 1);
+        });
+        assert_eq!(state_reads(&queries), 1, "{queries:?}");
+        assert!(queries
+            .iter()
+            .any(|sql| sql.contains("LEFT JOIN superschematic_schema_state")));
+        let explicit = conn::capture_queries(|| {
+            pages.runtime.run_due().expect("explicit drain");
+        });
+        assert_eq!(state_reads(&explicit), 1, "{explicit:?}");
+        let added = conn::capture_queries(|| {
+            pages.create(2, None).expect("second row");
+        });
+        assert!(
+            added
+                .iter()
+                .any(|sql| sql.starts_with("SELECT 1 AS present") && sql.ends_with("LIMIT 1")),
+            "{added:?}"
+        );
+
+        // Same timestamp and model, new configuration. A process that
+        // already served the previous snapshot must follow this publish.
+        let before = pages.runtime.store.types();
+        pages.exec(
+            &format!("UPDATE {RECORD_TABLE} SET versions = %1"),
+            &[json!("{\"Page\":9}")],
+        );
+        pages.write("get", 1);
+        let after = pages.runtime.store.types();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert_eq!(
+            after
+                .live
+                .iter()
+                .find(|v| v.type_name == "Page")
+                .unwrap()
+                .version,
+            9
+        );
+        pages.exec(
+            "UPDATE superschematic_schema_state SET plan_hash='running'",
+            &[],
+        );
+        let refused = pages
+            .ask(&alice(), json!({"kind":"get","type":"Page","id":id(1)}))
+            .unwrap_err();
+        assert_eq!(refused.code, Code::Busy);
+        pages.exec("UPDATE superschematic_schema_state SET plan_hash=''", &[]);
+        pages.write("get", 1);
+    });
+}
+
+#[test]
+fn queue_reads_stop_at_the_current_turn() {
+    on_both("turn", 2, |pages| {
+        pages.runtime.store.refresh().unwrap();
+        // A malformed message on a later page must not stop this turn.
+        for (at, write) in [(3, "bad"), (2, "update"), (1, "insert")] {
+            pages.exec(
+                r#"INSERT INTO page_change_queue (row_key, "write", at) VALUES (%1, %2, %3)"#,
+                &[json!(column(1)), json!(write), json!(at)],
+            );
+        }
+        let changes = pages.runtime.store.queued_batch(2).unwrap();
+        assert_eq!(
+            changes.iter().map(|c| c.change.at).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert!(pages.runtime.store.queued().is_err());
+    });
+}
+
+#[test]
+fn named_tools_follow_the_model_and_check_each_caller() {
+    on_both("lookup", 2, |pages| {
+        let runtime = &mut pages.runtime;
+        let ns = runtime.primary_namespace.clone();
+        let entry = |runtime: &mut Runtime, caller: &Caller, name: &str| {
+            runtime.tool_in(&ns, caller, name).expect("tool")
+        };
+        let tools = runtime.tools(&alice()).expect("list");
+        for tool in &tools {
+            let name = tool["tool"]["name"].as_str().unwrap();
+            assert_eq!(
+                entry(runtime, &alice(), name).as_ref(),
+                Some(tool),
+                "{name}"
+            );
+        }
+        assert!(entry(runtime, &alice(), "define_schema").is_none());
+        let queries = conn::capture_queries(|| {
+            assert!(entry(runtime, &alice(), "page_get").is_some());
+        });
+        assert_eq!(queries.len(), 1, "{queries:?}");
+        runtime.policy = Policy::Permission;
+        let reader = Caller::new(id(0xa), vec!["Page.read".to_owned()]);
+        assert!(entry(runtime, &reader, "page_get").is_some());
+        assert!(entry(runtime, &reader, "page_create").is_none());
+        assert!(entry(runtime, &alice(), "page_get").is_none());
+        assert!(entry(runtime, &reader, "page_get").is_some());
+        assert!(runtime
+            .tool_in(&ns, &Caller::default(), "page_get")
+            .is_err());
+        pages.exec(&format!("DELETE FROM {RECORD_TABLE}"), &[]);
+        assert!(entry(&mut pages.runtime, &reader, "page_get").is_none());
     });
 }

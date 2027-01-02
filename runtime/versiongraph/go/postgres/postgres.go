@@ -1103,8 +1103,19 @@ func micros(d time.Duration) int64 {
 }
 
 func (t *tx) DiscardedRefs(ctx context.Context, grace time.Duration) ([]storage.Ref, error) {
+	// Keep discarded refs as the audit trail. Only return candidates with
+	// rows still to collect, including tombstones. Sort for stable SQL.
+	var members []string
+	for _, k := range t.a.kinds {
+		members = append(members, `SELECT `+quote(k.ref)+` FROM `+quote(k.table))
+	}
+	if len(members) == 0 {
+		return nil, nil
+	}
+	sort.Strings(members)
 	return t.refs(ctx, `SELECT `+refColumns+` FROM `+t.a.refTable+
-		` WHERE deleted_at IS NOT NULL AND deleted_at < now() - $1::bigint * interval '1 microsecond' ORDER BY deleted_at, id`, micros(grace))
+		` WHERE deleted_at IS NOT NULL AND deleted_at < now() - $1::bigint * interval '1 microsecond'`+
+		` AND id IN (`+strings.Join(members, " UNION ALL ")+`) ORDER BY deleted_at, id`, micros(grace))
 }
 
 func (t *tx) IdleDrafts(ctx context.Context, idle time.Duration) ([]storage.Ref, error) {

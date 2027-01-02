@@ -1,14 +1,15 @@
 //! The core's operations over trees of canonical rows, called natively.
 //!
-//! The core (crate `superschematic-versiongraph`) takes one JSON document and
-//! returns one; this module builds each request from typed values and reads
-//! each result back into them.
+//! The descriptor is checked at engine construction. Each immutable tree
+//! keeps its parsed rows and the result of the core's structural checks.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
-use superschematic_versiongraph::Op;
+use superschematic_versiongraph::{self as graph, Op};
+pub use superschematic_versiongraph::{Resolution, Take};
 
 use crate::Error;
 
@@ -27,35 +28,6 @@ pub struct Finding {
     #[serde(rename = "entityKey", default, skip_serializing_if = "Option::is_none")]
     pub entity_key: Option<String>,
     pub message: String,
-}
-
-/// Which input a [`Resolution`] takes a unit's value from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Take {
-    Base,
-    Ours,
-    Theirs,
-}
-
-/// Settles the conflict at `path` of one entity, by taking one input's
-/// value (`take`) or by giving the value (`value`, where `Some(Value::Null)`
-/// is a value). A whole-entity conflict (path `""`) takes a side.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Resolution {
-    pub kind: String,
-    #[serde(rename = "entityKey")]
-    pub entity_key: String,
-    pub path: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub take: Option<Take>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub value: Option<Value>,
 }
 
 /// One unit both sides of a merge changed differently: a column
@@ -137,9 +109,9 @@ pub struct Change {
 
 /// A merge's result: the merged tree, the conflicts left, and every entity's
 /// outcome.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct MergeOutput {
-    pub merged: Tree,
+    pub merged: PreparedTree,
     pub conflicts: Vec<Conflict>,
     pub entities: Vec<Outcome>,
 }
@@ -149,25 +121,60 @@ fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, 
     Value::deserialize(deserializer).map(Some)
 }
 
-/// Runs one core operation on a request document.
-fn run(op: Op, request: &Value) -> Result<Value, Error> {
-    let input = serde_json::to_vec(request)
-        .map_err(|e| Error::Invalid(format!("encode the {} request: {e}", op.name())))?;
-    Ok(superschematic_versiongraph::run(op, &input)?)
-}
-
 fn decode<T: for<'de> Deserialize<'de>>(op: Op, value: Value) -> Result<T, Error> {
     serde_json::from_value(value)
         .map_err(|e| Error::Invalid(format!("decode the {} result: {e}", op.name())))
 }
 
-/// A tree as the core reads it.
-pub(crate) fn tree_json(tree: &Tree) -> Value {
-    Value::Object(
-        tree.iter()
-            .map(|(kind, rows)| (kind.clone(), Value::Array(rows.clone())))
-            .collect(),
-    )
+/// The engine retains the original rows to index their storage columns.
+/// Parse lazily so a refusal names the first operation's actual input side.
+#[derive(Debug, Default)]
+pub(crate) struct PreparedTree {
+    rows: Tree,
+    parsed: OnceLock<Result<graph::Tree, graph::Error>>,
+    checked: OnceLock<Result<(), graph::Error>>,
+}
+
+impl From<Tree> for PreparedTree {
+    fn from(rows: Tree) -> Self {
+        Self {
+            rows,
+            ..Self::default()
+        }
+    }
+}
+
+impl PreparedTree {
+    pub fn rows(&self) -> &Tree {
+        &self.rows
+    }
+
+    pub fn into_rows(self) -> Tree {
+        self.rows
+    }
+
+    fn parse(&self, graph: &graph::Graph, side: &str) -> Result<&graph::Tree, Error> {
+        let result = self.parsed.get_or_init(|| {
+            let rows = self
+                .rows
+                .iter()
+                .map(|(kind, rows)| (kind.clone(), Value::Array(rows.clone())))
+                .collect();
+            graph::parse(graph, side, Value::Object(rows))
+        });
+        Ok(result.as_ref().map_err(Clone::clone)?)
+    }
+
+    /// Validate reports duplicate keys and out-of-range orders as findings.
+    /// The other operations reject them, once per immutable tree.
+    fn checked(&self, graph: &graph::Graph, side: &str) -> Result<&graph::Tree, Error> {
+        let tree = self.parse(graph, side)?;
+        self.checked
+            .get_or_init(|| graph::check(graph, side, tree))
+            .as_ref()
+            .map_err(Clone::clone)?;
+        Ok(tree)
+    }
 }
 
 /// A tree the core returned, without the kinds that have no rows.
@@ -187,108 +194,118 @@ pub(crate) fn decode_tree(value: Value) -> Result<Tree, Error> {
     Ok(tree)
 }
 
-/// The core over one descriptor.
+/// The core over one descriptor, shared by the engine's storage bindings.
 #[derive(Debug, Clone)]
 pub(crate) struct Core {
-    pub descriptor: Value,
+    pub descriptor: Arc<Value>,
+    graph: Arc<graph::Graph>,
 }
 
 impl Core {
-    pub fn compose(&self, base: &Tree, overlay: &Tree) -> Result<(Tree, Vec<Finding>), Error> {
-        let mut out = run(
-            Op::Compose,
-            &json!({"descriptor": self.descriptor, "base": tree_json(base), "overlay": tree_json(overlay)}),
-        )?;
+    pub fn new(descriptor: Value) -> Result<Self, Error> {
+        let graph = graph::Graph::from_value(descriptor.clone())?;
+        Ok(Self {
+            descriptor: Arc::new(descriptor),
+            graph: Arc::new(graph),
+        })
+    }
+
+    pub fn compose(
+        &self,
+        base: &PreparedTree,
+        overlay: &PreparedTree,
+    ) -> Result<(PreparedTree, Vec<Finding>), Error> {
+        let mut out = graph::compose(
+            &self.graph,
+            base.checked(&self.graph, "base")?,
+            overlay.checked(&self.graph, "overlay")?,
+        );
         let tree = decode_tree(out["tree"].take())?;
         let findings = decode(Op::Compose, out["findings"].take())?;
-        Ok((tree, findings))
+        Ok((tree.into(), findings))
     }
 
     pub fn merge(
         &self,
-        base: &Tree,
-        ours: &Tree,
-        theirs: &Tree,
-        resolutions: &[Resolution],
+        base: &PreparedTree,
+        ours: &PreparedTree,
+        theirs: &PreparedTree,
+        resolutions: Vec<Resolution>,
     ) -> Result<MergeOutput, Error> {
-        let mut request = json!({
-            "descriptor": self.descriptor,
-            "base": tree_json(base),
-            "ours": tree_json(ours),
-            "theirs": tree_json(theirs),
-        });
-        if !resolutions.is_empty() {
-            request["resolutions"] = serde_json::to_value(resolutions)
-                .map_err(|e| Error::Invalid(format!("encode resolutions: {e}")))?;
-        }
-        let mut out = run(Op::Merge, &request)?;
+        let mut out = graph::merge(
+            &self.graph,
+            base.checked(&self.graph, "base")?,
+            ours.checked(&self.graph, "ours")?,
+            theirs.checked(&self.graph, "theirs")?,
+            resolutions,
+        )?;
         Ok(MergeOutput {
-            merged: decode_tree(out["merged"].take())?,
+            merged: decode_tree(out["merged"].take())?.into(),
             conflicts: decode(Op::Merge, out["conflicts"].take())?,
             entities: decode(Op::Merge, out["entities"].take())?,
         })
     }
 
-    pub fn diff(&self, from: &Tree, to: &Tree) -> Result<Vec<Change>, Error> {
-        let mut out = run(
-            Op::Diff,
-            &json!({"descriptor": self.descriptor, "from": tree_json(from), "to": tree_json(to)}),
-        )?;
+    pub fn diff(&self, from: &PreparedTree, to: &PreparedTree) -> Result<Vec<Change>, Error> {
+        let mut out = graph::diff(
+            &self.graph,
+            from.checked(&self.graph, "from")?,
+            to.checked(&self.graph, "to")?,
+        );
         decode(Op::Diff, out["changes"].take())
     }
 
-    pub fn content_hash(&self, tree: &Tree) -> Result<String, Error> {
-        let mut out = run(
-            Op::ContentHash,
-            &json!({"descriptor": self.descriptor, "tree": tree_json(tree)}),
-        )?;
+    pub fn content_hash(&self, tree: &PreparedTree) -> Result<String, Error> {
+        let mut out = graph::content_hash(&self.graph, tree.checked(&self.graph, "tree")?);
         decode(Op::ContentHash, out["contentHash"].take())
     }
 
-    pub fn validate(&self, tree: &Tree) -> Result<Vec<Finding>, Error> {
-        let mut out = run(
-            Op::Validate,
-            &json!({"descriptor": self.descriptor, "tree": tree_json(tree)}),
-        )?;
+    pub fn validate(&self, tree: &PreparedTree) -> Result<Vec<Finding>, Error> {
+        let mut out = graph::validate(&self.graph, tree.parse(&self.graph, "tree")?);
         decode(Op::Validate, out["findings"].take())
     }
 
-    /// The rows of one parent's children of `kind` that need a new order
-    /// key to read in the order `keys` gives, each as the engine writes it.
     pub fn arrange(
         &self,
-        tree: &Tree,
+        tree: &PreparedTree,
         kind: &str,
         parent: Option<&str>,
         keys: &[String],
     ) -> Result<Vec<Value>, Error> {
-        let mut out = run(
-            Op::Arrange,
-            &json!({
-                "descriptor": self.descriptor,
-                "tree": tree_json(tree),
-                "kind": kind,
-                "parent": parent,
-                "keys": keys,
-            }),
+        let mut out = graph::arrange(
+            &self.graph,
+            tree.checked(&self.graph, "tree")?,
+            &json!(kind),
+            Some(&json!(parent)),
+            &json!(keys),
         )?;
         decode(Op::Arrange, out["rows"].take())
     }
 
-    /// The tree of rows written at epoch `from`, as epoch `to` reads them,
-    /// through each of the graph's epoch steps (`epochs`) between.
-    pub fn upgrade(&self, epochs: &Value, from: i64, to: i64, tree: &Tree) -> Result<Tree, Error> {
-        let mut out = run(
-            Op::Upgrade,
-            &json!({
-                "descriptor": self.descriptor,
-                "epochs": epochs,
-                "from": from,
-                "to": to,
-                "tree": tree_json(tree),
-            }),
-        )?;
-        decode_tree(out["tree"].take())
+    pub fn steps(&self, epochs: Value, to: i64) -> Result<Vec<graph::Step>, Error> {
+        graph::epoch_range(&json!(to), &json!(to))?;
+        Ok(graph::parse_steps(&self.graph, epochs, to)?)
+    }
+
+    pub fn upgrade(
+        &self,
+        steps: &[graph::Step],
+        from: i64,
+        to: i64,
+        tree: Tree,
+    ) -> Result<PreparedTree, Error> {
+        let (from, to) = graph::epoch_range(&json!(from), &json!(to))?;
+        let rows = tree
+            .into_iter()
+            .map(|(kind, rows)| (kind, Value::Array(rows)))
+            .collect();
+        let (tree, rendered) =
+            graph::upgrade_tree(&self.graph, steps, from, to, Value::Object(rows))?;
+        Ok(PreparedTree {
+            rows: decode_tree(rendered)?,
+            parsed: OnceLock::from(Ok(tree)),
+            checked: OnceLock::from(Ok(())),
+        })
     }
 }
 
@@ -303,16 +320,107 @@ pub fn order_keys(
 ) -> Result<Vec<String>, Error> {
     let before = before.filter(|bound| !bound.is_empty());
     let after = after.filter(|bound| !bound.is_empty());
-    let mut out = run(
-        Op::OrderKeys,
-        &json!({"before": before, "after": after, "count": count}),
-    )?;
+    let mut out = graph::order_keys(serde_json::Map::from_iter([
+        ("before".to_owned(), json!(before)),
+        ("after".to_owned(), json!(after)),
+        ("count".to_owned(), json!(count)),
+    ]))?;
     decode(Op::OrderKeys, out["keys"].take())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture() -> Core {
+        let descriptor = serde_json::from_str(include_str!("../../testdata/fixture/recipe.json"))
+            .expect("recipe descriptor");
+        Core::new(descriptor).expect("checked graph")
+    }
+
+    fn step(position: i64) -> Value {
+        json!({"entity_key": "Mix", "position": position, "instruction": "Mix", "timings": {}})
+    }
+
+    #[test]
+    fn native_operations_match_the_document_binding_and_reuse_parsed_rows() {
+        let core = fixture();
+        let wire = |op, mut input: Value| {
+            input["descriptor"] = (*core.descriptor).clone();
+            graph::run(op, &serde_json::to_vec(&input).expect("input")).expect("wire operation")
+        };
+        let empty = PreparedTree::default();
+        let rows = json!({"step": [step(2)]});
+        let overlay = PreparedTree::from(decode_tree(rows.clone()).expect("rows"));
+        let (tree, findings) = core.compose(&empty, &overlay).expect("compose");
+        let composed = wire(Op::Compose, json!({"base": {}, "overlay": rows}));
+        assert_eq!(
+            tree.rows(),
+            &decode_tree(composed["tree"].clone()).expect("wire tree")
+        );
+        assert_eq!(json!(findings), composed["findings"]);
+        assert_eq!(
+            json!(core.validate(&tree).expect("validate")),
+            wire(Op::Validate, json!({"tree": rows}))["findings"]
+        );
+        let parsed = tree.parsed.get().expect("validated tree");
+        assert!(tree.checked.get().is_none());
+        assert_eq!(
+            json!(core.diff(&empty, &tree).expect("diff")),
+            wire(Op::Diff, json!({"from": {}, "to": rows}))["changes"]
+        );
+        let checked = tree.checked.get().expect("checked for diff");
+        assert_eq!(
+            core.content_hash(&tree).expect("hash"),
+            wire(Op::ContentHash, json!({"tree": rows}))["contentHash"]
+        );
+        assert!(std::ptr::eq(parsed, tree.parsed.get().expect("same parse")));
+        assert!(std::ptr::eq(
+            checked,
+            tree.checked.get().expect("same check")
+        ));
+        let merged = core.merge(&empty, &empty, &tree, vec![]).expect("merge");
+        let wire_merge = wire(Op::Merge, json!({"base": {}, "ours": {}, "theirs": rows}));
+        assert_eq!(
+            merged.merged.rows(),
+            &decode_tree(wire_merge["merged"].clone()).expect("merged")
+        );
+        assert_eq!(json!(merged.conflicts), wire_merge["conflicts"]);
+        assert_eq!(json!(merged.entities), wire_merge["entities"]);
+    }
+
+    #[test]
+    fn upgrade_keeps_the_checked_tree_for_later_reads() {
+        let core = fixture();
+        let rows = Tree::from([(
+            "step".to_owned(),
+            vec![step(3), json!({"entity_key":"Bake", "position":1})],
+        )]);
+        let upgraded = core.upgrade(&[], 1, 1, rows).expect("upgrade");
+        assert!(upgraded.parsed.get().is_some());
+        assert!(upgraded.checked.get().is_some());
+        assert_eq!(upgraded.rows()["step"][0]["entity_key"], "Bake");
+        let replay = PreparedTree::from(upgraded.rows().clone());
+        assert!(core.diff(&upgraded, &replay).expect("diff").is_empty());
+    }
+
+    #[test]
+    fn validation_reports_findings_but_checks_name_the_refused_side() {
+        let core = fixture();
+        for rows in [vec![step(1), step(1)], vec![step(9_007_199_254_740_992)]] {
+            let tree = PreparedTree::from(Tree::from([("step".to_owned(), rows)]));
+            let findings = core.validate(&tree).expect("findings");
+            assert_eq!(findings.len(), 1);
+            let error = core
+                .diff(&PreparedTree::default(), &tree)
+                .expect_err("invalid to");
+            let input = json!({"descriptor": &*core.descriptor, "from": {}, "to": tree.rows()});
+            let wire = graph::run(Op::Diff, &serde_json::to_vec(&input).expect("input"))
+                .expect_err("wire error");
+            assert_eq!(findings[0].code, wire.code);
+            assert!(matches!(error, Error::Core(actual) if actual == wire));
+        }
+    }
 
     /// The keys are the core's, as its vectors hold them: between the start
     /// and the end, past the last key, and between two neighbors. A refusal

@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use soft::Soft;
 use superschematic_rules::{
     Action, Behavior, Caller, ConfigError, ConfigTarget, ContractQuery, Declaration, FieldSpec,
-    GuardRequest, Hook, Outcome, SubRow, TableDecl, TypeSpec, UseSpec, Veto, View,
+    GuardRequest, Hook, Outcome, ReadRequest, SubRow, TableDecl, TypeSpec, UseSpec, Veto, View,
 };
 use superschematic_rules_behaviors::{
     budget, capacity, core, Budget, BudgetConfig, BudgetReset, INTEGER_SEGMENTS,
@@ -2193,4 +2193,98 @@ fn a_restore_brings_no_leased_reservation_back() {
     host.delete("Ledger", &alice(), T0, "l1").unwrap();
     let (code, _) = soft::vetoed(host.restore("Ledger", &alice(), T0, "l1", json!({"cap": 9})));
     assert_eq!(code, "not_configured");
+}
+
+#[test]
+fn check_reserve_reads_parallel_scopes_by_depth() {
+    let org = TypeSpec::new("Org").with(UseSpec::on_type(
+        "Budget",
+        json!({"meters": {
+            "calls":{"limit":10}, "bytes":{"limit":10}
+        }}),
+    ));
+    let workspace = TypeSpec::new("Workspace")
+        .with(UseSpec::on_type(
+            "Budget",
+            json!({"meters": {
+                "calls":{"limit":10, "reset":"hourly", "window":"rolling", "scope":"org"},
+                "bytes":{"limit":10, "scope":"org"}
+            }}),
+        ))
+        .with_field(FieldSpec::relation("orgId", "Identity.UUID", "org", "Org"));
+    let account = account(json!({"meters": {
+        "calls":{"reserve":1, "scope":"workspace"},
+        "bytes":{"reserve":1, "scope":"other"}
+    }}))
+    .with_field(FieldSpec::relation(
+        "otherId",
+        "Identity.UUID",
+        "other",
+        "Workspace",
+    ));
+    let mut host = Soft::new(core(), [org, workspace, account]);
+    let who = alice();
+    host.create("Org", &who, T0, "o1", json!({})).unwrap();
+    for id in ["w1", "w2"] {
+        host.create("Workspace", &who, T0, id, json!({"orgId":"o1"}))
+            .unwrap();
+    }
+    host.create(
+        "Account",
+        &who,
+        T0,
+        "a1",
+        json!({"workspaceId":"w1","otherId":"w2"}),
+    )
+    .unwrap();
+    let (steps, outcome) = host.steps(
+        "Account",
+        &who,
+        T0,
+        Action::Operation {
+            key: "a1".into(),
+            use_id: "Budget".into(),
+            operation: "checkReserve".into(),
+            params: json!({}),
+        },
+    );
+    // The two workspace rows share one spec read. Only w1's rolling
+    // meter needs buckets, and both chains share the last level.
+    assert_eq!(steps.len(), 5, "{steps:?}");
+    assert_eq!(
+        steps[1].reads(),
+        [
+            ReadRequest::sub_rows("Account", "a1", "Budget", "meters"),
+            ReadRequest::sub_rows("Account", "a1", "Budget", "buckets"),
+        ]
+    );
+    assert_eq!(
+        steps[2].reads(),
+        [
+            ReadRequest::row("Workspace", "w2"),
+            ReadRequest::spec("Workspace"),
+            ReadRequest::row("Workspace", "w1"),
+        ]
+    );
+    assert_eq!(
+        steps[3].reads(),
+        [
+            ReadRequest::sub_rows("Workspace", "w2", "Budget", "meters"),
+            ReadRequest::row("Org", "o1"),
+            ReadRequest::spec("Org"),
+            ReadRequest::sub_rows("Workspace", "w1", "Budget", "meters"),
+            ReadRequest::sub_rows("Workspace", "w1", "Budget", "buckets"),
+        ]
+    );
+    assert_eq!(
+        steps[4].reads(),
+        [ReadRequest::sub_rows("Org", "o1", "Budget", "meters")]
+    );
+    let answer = result(outcome);
+    assert_eq!(answer["fits"], true);
+    let scopes = answer["scopes"].as_array().unwrap();
+    assert_eq!(
+        scopes.iter().map(|scope| &scope["id"]).collect::<Vec<_>>(),
+        ["w2", "o1", "w1"]
+    );
 }

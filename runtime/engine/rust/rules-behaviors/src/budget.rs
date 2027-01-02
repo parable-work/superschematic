@@ -137,6 +137,7 @@
 //! Messages name a row `{Type} {key}` where the engine named `{schema}
 //! {id}`.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde_json::{json, Map, Value};
@@ -145,6 +146,7 @@ use superschematic_rules::{
     Declaration, GuardRequest, Hook, Refusal, Row, SchemaIssue, Stop, SubRow, Veto, View,
 };
 
+use crate::asked::Asked;
 use crate::capacity::{self, Room};
 use crate::declared;
 use crate::moves::{self, StatusMove};
@@ -520,37 +522,14 @@ fn scope_relation(
     meter: &str,
     relation: &str,
 ) -> Result<BudgetScope, ConfigError> {
-    let found = target.fields().iter().find_map(|field| {
-        field
-            .relation
-            .as_ref()
-            .filter(|known| known.name == relation)
-            .map(|known| (field, known))
-    });
-    match found {
-        Some((field, known)) => Ok(BudgetScope {
-            relation: relation.to_owned(),
-            field: field.name.clone(),
-            target: known.type_name.clone(),
-        }),
-        None => {
-            let names: Vec<&str> = target
-                .fields()
-                .iter()
-                .filter_map(|field| field.relation.as_ref().map(|known| known.name.as_str()))
-                .collect();
-            Err(format!(
-                "meter {meter}: scope {relation} is not a to-one relation of {} (its relations: {})",
-                target.type_name(),
-                if names.is_empty() {
-                    "none".to_owned()
-                } else {
-                    names.join(", ")
-                }
-            )
-            .into())
-        }
-    }
+    let (field, known) = target
+        .to_one(relation)
+        .map_err(|missing| format!("meter {meter}: scope {missing}"))?;
+    Ok(BudgetScope {
+        relation: relation.to_owned(),
+        field: field.name.clone(),
+        target: known.type_name.clone(),
+    })
 }
 
 /// Budget: reserve-then-settle meters on a row and its enclosing scopes.
@@ -818,12 +797,12 @@ fn room_of(
                 0
             };
             Reading {
-                spec: spec.clone(),
-                meter: name.clone(),
+                spec: Cow::Borrowed(spec),
+                meter: name,
                 reserved: meter.reserved - stale,
                 row: meter,
-                buckets: buckets.to_vec(),
-                own: row.own.clone(),
+                buckets: Cow::Borrowed(buckets),
+                own: Cow::Borrowed(&row.own),
                 amount: 1,
             }
         })
@@ -937,9 +916,12 @@ struct State {
 }
 
 fn state_of<C>(view: &View<'_, C>) -> Hook<State> {
+    // Neither sub-table depends on the other. Ask both before waiting.
+    let meters = view.sub_rows(METERS);
+    let buckets = view.sub_rows(BUCKETS);
     Ok(State {
-        meters: view.sub_rows(METERS)?,
-        buckets: view.sub_rows(BUCKETS)?,
+        meters: meters?,
+        buckets: buckets?,
     })
 }
 
@@ -1964,22 +1946,16 @@ fn draws_here(cx: &Cx<'_, BudgetConfig>, meter: &str, inner: &Target) -> Hook<bo
     else {
         return Ok(false);
     };
-    let Some((field, target_type)) = spec.fields.iter().find_map(|field| {
-        field
-            .relation
-            .as_ref()
-            .filter(|known| known.name == relation)
-            .map(|known| (field.name.clone(), known.type_name.clone()))
-    }) else {
+    let Some((field, target)) = spec.to_one(relation) else {
         return Ok(false);
     };
-    if target_type != cx.type_name() {
+    if target.type_name != cx.type_name() {
         return Ok(false);
     }
     let Some(row) = cx.row_of(&inner.type_name, &inner.key)? else {
         return Ok(false);
     };
-    Ok(row.own.get(&field).and_then(key_of).as_deref() == cx.key())
+    Ok(row.own.get(&field.name).and_then(key_of).as_deref() == cx.key())
 }
 
 // inner_reserved is what an inner row has reserved of a meter, as the run
@@ -2072,23 +2048,25 @@ fn hear(scope: &mut ScopeRead, path: String, crosses: Option<i64>) {
 /// A meter of one row of a chain checkReserve reads, as it reads it: its
 /// spec, its row, its rolling buckets, the row's own fields, and what its
 /// reservations count as after an ended lease is settled.
-struct Reading {
-    spec: BudgetMeter,
-    meter: String,
+struct Reading<'a> {
+    // Local meters all borrow the same row and buckets. Only an enclosing
+    // scope needs to keep what its reads returned.
+    spec: Cow<'a, BudgetMeter>,
+    meter: &'a str,
     row: Meter,
-    buckets: Vec<SubRow>,
-    own: Map<String, Value>,
+    buckets: Cow<'a, [SubRow]>,
+    own: Cow<'a, Map<String, Value>>,
     reserved: i64,
     amount: i64,
 }
 
-impl Reading {
+impl Reading<'_> {
     // fits reports whether the plan's amount fits the meter at a time,
     // with every reservation as it is.
     fn fits(&self, at: i64) -> bool {
         match limit_at(&self.spec, &self.row, &self.own, at) {
             Some(limit) => {
-                used_at(&self.spec, &self.meter, &self.row, &self.buckets, at)
+                used_at(&self.spec, self.meter, &self.row, &self.buckets, at)
                     + self.reserved
                     + self.amount
                     <= limit
@@ -2112,7 +2090,7 @@ impl Reading {
         }
         if let Some(bucket) = self.spec.window() {
             at.extend(
-                buckets_of(&self.buckets, &self.meter)
+                buckets_of(&self.buckets, self.meter)
                     .map(|(starts_at, _)| starts_at + BUCKETS_COUNTED * bucket),
             );
         }
@@ -2140,6 +2118,7 @@ fn check_reserve(cx: &Cx<'_, BudgetConfig>, plan: &[(String, i64)]) -> Hook<Valu
     let own = cx.own();
     let mut scopes: Vec<ScopeRead> = Vec::new();
     let mut readings: Vec<Reading> = Vec::new();
+    let mut asked = Asked::default();
     let mut moved = false;
     for (meter, amount) in plan {
         let (meter, amount) = (meter.as_str(), *amount);
@@ -2165,11 +2144,11 @@ fn check_reserve(cx: &Cx<'_, BudgetConfig>, plan: &[(String, i64)]) -> Hook<Valu
             0
         };
         readings.push(Reading {
-            spec: spec.clone(),
-            meter: meter.to_owned(),
+            spec: Cow::Borrowed(spec),
+            meter,
             row,
-            buckets: state.buckets.clone(),
-            own: own.clone(),
+            buckets: Cow::Borrowed(&state.buckets),
+            own: Cow::Borrowed(&own),
             reserved,
             amount,
         });
@@ -2180,17 +2159,25 @@ fn check_reserve(cx: &Cx<'_, BudgetConfig>, plan: &[(String, i64)]) -> Hook<Valu
                 break;
             }
             walked.push(at.clone());
-            let Some(record) = cx.row_of(&at.type_name, &at.key)? else {
+            // All meters advance together. The scope row and its type are
+            // independent, and a row already known to be gone ends the walk.
+            let record = asked.take(cx.row_of(&at.type_name, &at.key))?;
+            if matches!(record, Some(None)) {
                 break;
-            };
-            let Some(scope_spec) = cx.read_spec(&at.type_name)? else {
+            }
+            let scope_spec = asked.take(cx.read_spec(&at.type_name))?;
+            let (Some(Some(record)), Some(Some(scope_spec))) = (record, scope_spec) else {
                 break;
             };
             let Some(entry) = scope_spec.uses.iter().find(|entry| entry.behavior == NAME) else {
                 break;
             };
-            let config = entry.config_or_empty();
-            let Some(theirs) = config.get("meters").and_then(|meters| meters.get(meter)) else {
+            let Some(theirs) = entry
+                .config
+                .as_ref()
+                .and_then(|c| c.get("meters"))
+                .and_then(|meters| meters.get(meter))
+            else {
                 break;
             };
             let theirs = BudgetMeter::from_raw(theirs);
@@ -2208,11 +2195,25 @@ fn check_reserve(cx: &Cx<'_, BudgetConfig>, plan: &[(String, i64)]) -> Hook<Valu
                     scopes.len() - 1
                 }
             };
-            let rows = cx.sub_rows_of(&at.type_name, &at.key, entry.id(), METERS)?;
+            let rows = asked.take(cx.sub_rows_of(&at.type_name, &at.key, entry.id(), METERS))?;
             let buckets = if theirs.rolling {
-                cx.sub_rows_of(&at.type_name, &at.key, entry.id(), BUCKETS)?
+                asked.take(cx.sub_rows_of(&at.type_name, &at.key, entry.id(), BUCKETS))?
             } else {
-                Vec::new()
+                Some(Vec::new())
+            };
+            // The relation can lead us to the next level while this level's
+            // meter and rolling buckets are still being read.
+            let relation = theirs.scope.as_ref().map(|scope| scope.relation.clone());
+            if let Some(relation) = &relation {
+                target = scope_spec.to_one(relation).and_then(|(field, known)| {
+                    Some(Target {
+                        type_name: known.type_name.clone(),
+                        key: key_of(record.own.get(&field.name)?)?,
+                    })
+                });
+            }
+            let (Some(rows), Some(buckets)) = (rows, buckets) else {
+                continue;
             };
             let counted = meter_row(&rows, meter);
             let scope = &mut scopes[index];
@@ -2225,15 +2226,15 @@ fn check_reserve(cx: &Cx<'_, BudgetConfig>, plan: &[(String, i64)]) -> Hook<Valu
             }
             let reading = Reading {
                 reserved: (counted.reserved - released).max(0),
-                spec: theirs.clone(),
-                meter: meter.to_owned(),
+                spec: Cow::Owned(theirs),
+                meter,
                 row: counted,
-                buckets,
-                own: record.own.clone(),
+                buckets: Cow::Owned(buckets),
+                own: Cow::Owned(record.own),
                 amount,
             };
             if let Some(limit) = limit_at(&reading.spec, &reading.row, &reading.own, now) {
-                if theirs.fixed().is_some() && !reading.fits(now) {
+                if reading.spec.fixed().is_some() && !reading.fits(now) {
                     for unsettled in unsettled {
                         hear(
                             scope,
@@ -2249,21 +2250,12 @@ fn check_reserve(cx: &Cx<'_, BudgetConfig>, plan: &[(String, i64)]) -> Hook<Valu
                 }
             }
             readings.push(reading);
-            if let Some(relation) = theirs.scope.as_ref().map(|scope| scope.relation.clone()) {
+            if let Some(relation) = relation {
                 hear(scope, format!("/behaviors/Links/targets/{relation}"), None);
-                target = scope_spec.fields.iter().find_map(|field| {
-                    let known = field
-                        .relation
-                        .as_ref()
-                        .filter(|known| known.name == relation)?;
-                    Some(Target {
-                        type_name: known.type_name.clone(),
-                        key: key_of(record.own.get(&field.name)?)?,
-                    })
-                });
             }
         }
     }
+    asked.done()?;
     let fits = !moved && readings.iter().all(|reading| reading.fits(now));
     let until = if fits || moved {
         None

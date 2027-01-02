@@ -1,0 +1,12 @@
+[package]
+name = "superschematic-order-keys"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.99.0"
+description = "Fractional order keys for version graphs and Ordered rows"
+license = "Apache-2.0"
+publish = false
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+cognitive_complexity = "warn"

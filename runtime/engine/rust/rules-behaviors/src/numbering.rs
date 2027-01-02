@@ -179,7 +179,12 @@ impl NumberingConfig {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let scope_field = match &scope {
-            Some(link) => Some(scope_field(target, link)?),
+            Some(link) => {
+                let (field, _) = target.to_one_link(link).map_err(|missing| {
+                    format!("scope.link {missing}, so a row has no one target to count by")
+                })?;
+                Some(field.name.clone())
+            }
             None => None,
         };
         Ok(NumberingConfig {
@@ -425,41 +430,6 @@ fn created_at(view: &View<'_, NumberingConfig>) -> Option<i64> {
         Value::String(text) => parse_date_time(&text),
         value => whole(&value),
     }
-}
-
-// scope_field is the own field holding the key of a to-one relation of the
-// type by the relation's name, which a scope's link names on a table.
-fn scope_field(target: &ConfigTarget<'_>, link: &str) -> Result<String, ConfigError> {
-    let relations: Vec<(&str, &str)> = target
-        .fields()
-        .iter()
-        .filter_map(|field| {
-            field
-                .relation
-                .as_ref()
-                .map(|relation| (relation.name.as_str(), field.name.as_str()))
-        })
-        .collect();
-    if let Some((_, field)) = relations.iter().find(|(name, _)| *name == link) {
-        return Ok((*field).to_owned());
-    }
-    let listed = if relations.is_empty() {
-        "it has none".to_owned()
-    } else {
-        format!(
-            "its to-one relations: {}",
-            relations
-                .iter()
-                .map(|(name, _)| *name)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
-    Err(format!(
-        "scope.link {link} is not a to-one relation of {} ({listed}), so a row has no one target to count by",
-        target.type_name()
-    )
-    .into())
 }
 
 /// Splits a format into its parts, refusing a brace outside a token, a

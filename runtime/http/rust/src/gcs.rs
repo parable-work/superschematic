@@ -110,7 +110,12 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A larger JSON answer is refused: a page of a thousand objects, as the
 /// list asks for them, is a fraction of it.
-const MAX_JSON_BYTES: usize = 16 << 20;
+const GCS: crate::http_client::Policy = crate::http_client::Policy {
+    // Transferring an object can take arbitrarily long. Keep the connect
+    // and per-read deadlines, plus AUTH_TIMEOUT for the credential calls.
+    timeout: None,
+    max_body: 16 << 20,
+};
 
 /// How many times a read is tried, and the wait before the second try,
 /// which doubles before each one after it.
@@ -276,7 +281,7 @@ impl GcsClient {
     pub fn with_options(options: GcsOptions) -> Result<Self, BucketError> {
         let http = match options.client {
             Some(client) => client,
-            None => reqwest::Client::builder()
+            None => crate::http_client::builder(GCS)
                 .connect_timeout(CONNECT_TIMEOUT)
                 .read_timeout(READ_TIMEOUT)
                 .build()
@@ -1067,22 +1072,15 @@ fn text_of(value: &Value) -> Option<String> {
     }
 }
 
-/// The JSON of `response`'s body, refusing more than MAX_JSON_BYTES.
+/// The JSON of `response`'s body, refusing more than 16 MiB.
 async fn read_json<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, String> {
     let body = read_limited(response).await?;
     serde_json::from_slice(&body)
         .map_err(|err| format!("the answer is not the JSON expected: {err}"))
 }
 
-async fn read_limited(mut response: reqwest::Response) -> Result<Vec<u8>, String> {
-    let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|err| causes(&err))? {
-        if body.len() + chunk.len() > MAX_JSON_BYTES {
-            return Err("the answer is too large".to_string());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
+async fn read_limited(response: reqwest::Response) -> Result<Vec<u8>, String> {
+    GCS.read(response).await.map_err(|err| causes(&err))
 }
 
 /// A refusal: its status and the message the API's error names, or the
@@ -1163,6 +1161,15 @@ mod tests {
             endpoint: endpoint.map(str::to_string),
             ..stackconfig::Bucket::default()
         }
+    }
+
+    #[tokio::test]
+    async fn json_pages_keep_their_own_larger_limit() {
+        let response = |size| reqwest::Response::from(http::Response::new(vec![0u8; size]));
+        let page = read_limited(response(16 << 20)).await.unwrap();
+        assert_eq!(page.len(), 16 << 20);
+        let err = read_limited(response((16 << 20) + 1)).await.unwrap_err();
+        assert!(err.contains("too large"));
     }
 
     #[test]

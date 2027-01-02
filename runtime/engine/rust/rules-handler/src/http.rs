@@ -48,6 +48,7 @@ use superschematic_rules::{Caller, Code, Refusal};
 use crate::aggregate::{Bucket, GroupBy, Measure, Op};
 use crate::filter::{Sort, QUERY};
 use crate::handler::Request;
+use crate::row_request::{operation, Kind as RowKind, Source};
 
 /// The request header a caller names the subject it acts for in (D77).
 pub const ACTING_FOR_HEADER: &str = "acting-for";
@@ -507,15 +508,6 @@ pub fn caller_with_acting_for(
     Ok(out)
 }
 
-// operation splits `<use>.<operation>`, or names the operation alone, its
-// use left to the handler.
-fn operation(segment: &str) -> (String, String) {
-    match segment.rsplit_once('.') {
-        Some((use_id, operation)) => (use_id.to_owned(), operation.to_owned()),
-        None => (String::new(), segment.to_owned()),
-    }
-}
-
 // bracket reads `filter[field]` and `filter[field][op]`.
 fn bracket(name: &str) -> Option<(String, String)> {
     let rest = name.strip_prefix("filter[")?;
@@ -794,6 +786,21 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
             answer,
         })
     };
+    // A write of an existing row takes its id from the path and its
+    // guards from the headers. Its body remains the patch or params
+    // themselves, even if they have fields named like the guards.
+    let row_write = |kind: RowKind, name: &str, id: &str, mut members: Map<String, Value>| {
+        members.insert("id".into(), Value::from(id));
+        members.insert(
+            "preconditions".into(),
+            Value::Object(preconditions(request, request_id)?),
+        );
+        if let Some(version) = if_match(request, request_id)? {
+            members.insert("expectedVersion".into(), Value::from(version));
+        }
+        kind.decode(Source::Http(name), members)
+            .map_err(|err| bad_request(err, request_id))
+    };
     match (method.as_str(), rest) {
         ("GET", ["schemas"]) => handle(Request::Types, Answer::Data),
         ("POST", ["schemas"]) => {
@@ -865,47 +872,10 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
                     request_id,
                 ));
             };
-            if let Some(key) = members
-                .keys()
-                .find(|key| !matches!(key.as_str(), "id" | "data" | "behaviors"))
-            {
-                return Err(bad_request(
-                    format!(
-                        "A create body has only \"id\", \"data\" and \"behaviors\", not \"{key}\""
-                    ),
-                    request_id,
-                ));
-            }
-            let Some(Value::Object(mut data)) = members.get("data").cloned() else {
-                return Err(bad_request(
-                    "A create body needs the row as \"data\", an object",
-                    request_id,
-                ));
-            };
-            match members.get("id") {
-                None | Some(Value::Null) => {}
-                Some(Value::String(id)) => {
-                    data.entry("id")
-                        .or_insert_with(|| Value::String(id.clone()));
-                }
-                Some(_) => return Err(bad_request("\"id\" is a string", request_id)),
-            }
-            let params = match members.get("behaviors") {
-                None | Some(Value::Null) => Map::new(),
-                Some(Value::Object(params)) => params.clone(),
-                Some(_) => {
-                    return Err(bad_request(
-                        "\"behaviors\" is an object of each use's create parameters",
-                        request_id,
-                    ))
-                }
-            };
             handle(
-                Request::Create {
-                    type_name: (*name).to_owned(),
-                    data,
-                    params,
-                },
+                RowKind::Create
+                    .decode(Source::Http(name), members)
+                    .map_err(|err| bad_request(err, request_id))?,
                 Answer::Created {
                     path: request.path.trim_end_matches('/').to_owned(),
                 },
@@ -927,23 +897,17 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
                 ));
             };
             handle(
-                Request::Update {
-                    type_name: (*name).to_owned(),
-                    id: (*id).to_owned(),
-                    patch,
-                    preconditions: preconditions(request, request_id)?,
-                    expected_version: if_match(request, request_id)?,
-                },
+                row_write(
+                    RowKind::Update,
+                    name,
+                    id,
+                    Map::from_iter([("patch".into(), Value::Object(patch))]),
+                )?,
                 Answer::Row,
             )
         }
         ("DELETE", ["schemas", name, "instances", id]) => handle(
-            Request::Delete {
-                type_name: (*name).to_owned(),
-                id: (*id).to_owned(),
-                preconditions: preconditions(request, request_id)?,
-                expected_version: if_match(request, request_id)?,
-            },
+            row_write(RowKind::Delete, name, id, Map::new())?,
             Answer::Data,
         ),
         ("POST", ["schemas", name, "instances", id, "restore"]) => {
@@ -958,29 +922,27 @@ fn route_inner(request: &HttpRequest, request_id: &str) -> Result<Routed, HttpRe
                 }
             };
             handle(
-                Request::Restore {
-                    type_name: (*name).to_owned(),
-                    id: (*id).to_owned(),
-                    patch,
-                    preconditions: preconditions(request, request_id)?,
-                    expected_version: if_match(request, request_id)?,
-                },
+                row_write(
+                    RowKind::Restore,
+                    name,
+                    id,
+                    Map::from_iter([("patch".into(), Value::Object(patch))]),
+                )?,
                 Answer::Row,
             )
         }
         ("POST", ["schemas", name, "instances", id, "operations", op]) => {
             let params = optional_body(request, request_id)?;
-            let (use_id, operation) = operation(op);
             handle(
-                Request::Operation {
-                    type_name: (*name).to_owned(),
-                    id: (*id).to_owned(),
-                    use_id,
-                    operation,
-                    params,
-                    preconditions: preconditions(request, request_id)?,
-                    expected_version: if_match(request, request_id)?,
-                },
+                row_write(
+                    RowKind::Operation,
+                    name,
+                    id,
+                    Map::from_iter([
+                        ("operation".into(), Value::from(*op)),
+                        ("params".into(), params),
+                    ]),
+                )?,
                 Answer::Data,
             )
         }

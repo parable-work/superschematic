@@ -2,8 +2,11 @@ package gke_test
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"io"
 	"strings"
 	"testing"
 
@@ -134,7 +137,7 @@ func TestGKEMigrationRunnerSecretModeRunsHardenedApplyJob(t *testing.T) {
 	var deletedJob, deletedCM bool
 	for _, c := range calls {
 		joined := strings.Join(c.args, " ")
-		if strings.Contains(joined, "apply -f -") {
+		if strings.Contains(joined, "create -f -") {
 			var obj map[string]any
 			if err := json.Unmarshal(c.stdin, &obj); err != nil {
 				t.Fatalf("unmarshal applied manifest: %v", err)
@@ -195,7 +198,7 @@ func TestGKEMigrationRunnerCloudSQLIAMModeAndFailureLogs(t *testing.T) {
 	ext := gke.Extension{
 		Kubectl: func(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
 			joined := strings.Join(args, " ")
-			if strings.Contains(joined, "apply -f -") {
+			if strings.Contains(joined, "create -f -") {
 				var obj map[string]any
 				_ = json.Unmarshal(stdin, &obj)
 				if obj["kind"] == "ConfigMap" {
@@ -244,5 +247,87 @@ func TestGKEMigrationRunnerCloudSQLIAMModeAndFailureLogs(t *testing.T) {
 	jobText, _ := appliedCM["data"].(map[string]any)["job.json"].(string)
 	if !strings.Contains(jobText, `"instance": "acme-shop:us-east1:shop-db"`) || !strings.Contains(jobText, `"user": "shop-api@acme-shop.iam"`) {
 		t.Fatalf("unexpected job.json:\n%s", jobText)
+	}
+}
+
+func TestGKEMigrationRunnerGzipsLargePlanIntoBinaryData(t *testing.T) {
+	img := "us-east1-docker.pkg.dev/acme-shop/shop/superschematic-migrate@sha256:" + strings.Repeat("d", 64)
+	t.Setenv(gcp.MigrateImageEnv, img)
+
+	var createdCM map[string]any
+	ext := gke.Extension{
+		Kubectl: func(_ context.Context, stdin []byte, args ...string) ([]byte, error) {
+			joined := strings.Join(args, " ")
+			if strings.Contains(joined, "create -f -") {
+				var obj map[string]any
+				_ = json.Unmarshal(stdin, &obj)
+				if obj["kind"] == "ConfigMap" {
+					createdCM = obj
+				}
+			}
+			if strings.Contains(joined, " get job ") {
+				return []byte("1,"), nil
+			}
+			return []byte("ok"), nil
+		},
+	}
+	reg := registry.New(naming.Default())
+	if err := (gcp.Extension{}).Register(reg); err != nil {
+		t.Fatal(err)
+	}
+	if err := ext.Register(reg); err != nil {
+		t.Fatal(err)
+	}
+	target, _ := reg.Target(gke.Target)
+
+	env := testGKEEnv(map[string]any{
+		"existingInstance":    "acme-shop:us-east1:shop-db",
+		"existingDatabase":    "shop",
+		"migrationSecretName": "shop-api-secrets",
+		"migrationSecretKey":  "SHOP_DB_DATABASE_URL",
+	})
+	largePlan := []byte(`{"version":1,"service":"shop-db","pad":"` + strings.Repeat("CREATE TABLE t (id UUID PRIMARY KEY); ", 12000) + `"}`)
+	if err := target.Migrations.Migrate(context.Background(), registry.MigrationRequest{
+		Run:      registry.Run{Environment: env},
+		Database: "shop-db",
+		Phase:    ir.MigrationPhase("expand"),
+		Plans: []registry.MigrationPlan{{
+			Service: "shop-db",
+			Plan:    largePlan,
+			Steps:   100,
+			Servers: []string{"shop-api"},
+		}},
+	}); err != nil {
+		t.Fatalf("Migrate large plan: %v", err)
+	}
+	if createdCM == nil {
+		t.Fatal("expected ConfigMap to be created")
+	}
+	if _, hasPlain := createdCM["data"]; hasPlain {
+		t.Fatalf("expected large plan in binaryData, not plain data: %v", createdCM["data"])
+	}
+	binData, _ := createdCM["binaryData"].(map[string]any)
+	b64, _ := binData["plan.json"].(string)
+	if b64 == "" {
+		t.Fatalf("expected binaryData[plan.json], got %v", binData)
+	}
+	gzBytes, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		t.Fatalf("decode base64 binaryData: %v", err)
+	}
+	if len(gzBytes) >= len(largePlan)/5 {
+		t.Fatalf("expected strong gzip compression: compressed=%d raw=%d", len(gzBytes), len(largePlan))
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(gzBytes))
+	if err != nil {
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	defer func() { _ = zr.Close() }()
+	roundTrip, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatalf("gunzip: %v", err)
+	}
+	if !bytes.Equal(roundTrip, largePlan) {
+		t.Fatalf("decompressed plan length %d != original %d", len(roundTrip), len(largePlan))
 	}
 }

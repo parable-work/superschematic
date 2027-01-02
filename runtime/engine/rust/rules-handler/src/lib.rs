@@ -76,6 +76,7 @@ pub mod jit;
 mod live;
 mod memory;
 mod publish;
+mod row_request;
 mod serve;
 mod settle;
 pub mod signals;

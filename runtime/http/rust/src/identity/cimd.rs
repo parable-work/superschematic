@@ -376,6 +376,11 @@ mod http_fetch {
     };
     use crate::identity::cross_origin::{hostname_of, origin_parts};
 
+    const METADATA: crate::http_client::Policy = crate::http_client::Policy {
+        timeout: Some(Duration::from_millis(METADATA_DOCUMENT_TIMEOUT_MS)),
+        max_body: METADATA_DOCUMENT_MAX_BYTES,
+    };
+
     /// SSRF-guarded HTTP fetcher for Client ID Metadata Documents (`http-client`
     /// feature).
     #[derive(Clone, Debug)]
@@ -386,9 +391,7 @@ mod http_fetch {
     impl HttpClientMetadataFetcher {
         pub fn new() -> Self {
             Self {
-                client: reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .timeout(Duration::from_millis(METADATA_DOCUMENT_TIMEOUT_MS))
+                client: crate::http_client::builder(METADATA)
                     .build()
                     .map_err(|err| format!("building the metadata HTTP client: {err}")),
             }
@@ -463,23 +466,30 @@ mod http_fetch {
     }
 
     async fn read_capped_body(
-        mut response: reqwest::Response,
+        response: reqwest::Response,
         url: &str,
     ) -> Result<Vec<u8>, ClientMetadataError> {
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|err| ClientMetadataError::new(format!("fetching {url} failed: {err}")))?
-        {
-            if body.len() + chunk.len() > METADATA_DOCUMENT_MAX_BYTES {
-                return Err(ClientMetadataError::new(format!(
-                    "the document is larger than {METADATA_DOCUMENT_MAX_BYTES} bytes"
-                )));
+        METADATA.read(response).await.map_err(|err| match err {
+            crate::http_client::ReadError::TooLarge => ClientMetadataError::new(format!(
+                "the document is larger than {METADATA_DOCUMENT_MAX_BYTES} bytes"
+            )),
+            crate::http_client::ReadError::Read(err) => {
+                ClientMetadataError::new(format!("fetching {url} failed: {err}"))
             }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(body)
+        })
+    }
+
+    #[tokio::test]
+    async fn metadata_keeps_its_smaller_response_limit() {
+        let response = |size| reqwest::Response::from(http::Response::new(vec![0u8; size]));
+        let url = "https://example.test/client.json";
+        assert!(read_capped_body(response(METADATA_DOCUMENT_MAX_BYTES), url)
+            .await
+            .is_ok());
+        let err = read_capped_body(response(METADATA_DOCUMENT_MAX_BYTES + 1), url)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("larger than 16384 bytes"));
     }
 
     #[async_trait]

@@ -2041,6 +2041,92 @@ fn a_cores_id_is_its_own_and_changes_when_it_adds_a_behavior() {
 // ---- the read exchange ----
 
 #[test]
+fn one_binding_per_command_and_one_per_other_type_in_each_round() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct Probe(Arc<AtomicUsize>, &'static str);
+    impl Behavior for Probe {
+        type Config = Value;
+
+        fn declaration(&self) -> Declaration {
+            Declaration::new("Probe")
+                .operation("batch", false)
+                .operation("read", false)
+        }
+
+        fn parse_config(&self, raw: &Value, _: &ConfigTarget<'_>) -> Result<Value, ConfigError> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(json!([self.1, raw["version"]]))
+        }
+
+        fn operation(&self, cx: &Cx<'_, Value>, name: &str, _: &Value) -> Hook<Value> {
+            if name == "read" {
+                return Ok(cx.config().clone());
+            }
+            let mut result = Value::Null;
+            for i in 0..64 {
+                result = cx.call_on("Item", &i.to_string(), "Probe", "read", &json!({}))?;
+            }
+            Ok(json!([cx.config(), result]))
+        }
+    }
+
+    fn send_sync<T: Send + Sync>() {}
+    send_sync::<superschematic_rules::BoundCommand<'_>>();
+    send_sync::<Answers>();
+    let parses = Arc::new(AtomicUsize::new(0));
+    let mut core = superschematic_rules::Core::new().with(Probe(parses.clone(), "original"));
+    let spec = |name, version| {
+        TypeSpec::new(name).with(UseSpec::on_type("Probe", json!({"version": version})))
+    };
+    let order = spec("Order", 1);
+    let command = command(alice(), invoke("o1", "Probe", "batch", json!({})));
+    let mut answers = Answers::new();
+    let bound = core.command(&order, &command);
+    assert!(matches!(bound.run(&answers), Step::Read(_)));
+    answers.answer(
+        ReadRequest::row("Order", "o1"),
+        Answer::Row(Some(Row::default())),
+    );
+    assert!(matches!(bound.run(&answers), Step::Read(_)));
+    assert_eq!(parses.load(Ordering::Relaxed), 1);
+
+    for i in 0..64 {
+        answers.answer(
+            ReadRequest::row("Item", i.to_string()),
+            Answer::Row(Some(Row::default())),
+        );
+    }
+    let result = |step| {
+        let Step::Done(outcome) = step else {
+            panic!("expected outcome")
+        };
+        changed(outcome).result
+    };
+    for version in [2, 3] {
+        answers.answer(
+            ReadRequest::spec("Item"),
+            Answer::Spec(Some(spec("Item", version))),
+        );
+        assert_eq!(
+            result(bound.run(&answers)),
+            json!([["original", 1], ["original", version]])
+        );
+        assert_eq!(parses.load(Ordering::Relaxed), version);
+    }
+
+    // A fresh command under a republished schema and a replaced behavior.
+    core.push(Probe(parses.clone(), "replacement"));
+    let next = spec("Order", 4);
+    assert_eq!(
+        result(core.command(&next, &command).run(&answers)),
+        json!([["replacement", 4], ["replacement", 3]])
+    );
+    assert_eq!(parses.load(Ordering::Relaxed), 5);
+}
+
+#[test]
 fn a_run_that_needs_a_read_completes_once_answered() {
     let core = core();
     let spec = counter_spec(json!({"max": 10}));
@@ -5224,6 +5310,23 @@ impl Behavior for Meter {
         }
         Ok(Map::new())
     }
+}
+
+#[test]
+fn a_page_binding_is_only_for_reads_and_rechecks_the_next_spec() {
+    let core = core();
+    let spec = counter_spec(json!({"max": 10}));
+    let bound = core.bind_reads(&spec).unwrap();
+    let answers = Answers::new();
+    let read = command(alice(), Action::Read { key: "o1".into() });
+    assert_eq!(bound.run(&read, &answers), core.run(&spec, &read, &answers));
+    let write = command(alice(), invoke("o1", "Counter", "add", json!({"by": 1})));
+    let Step::Done(Outcome::Refused(refusal)) = bound.run(&write, &answers) else {
+        panic!("a read binding ran a write");
+    };
+    assert_eq!(refusal.code, Code::InvalidArgument);
+    let invalid = counter_spec(json!({"max": "bad"}));
+    assert!(core.bind_reads(&invalid).is_err());
 }
 
 /// A read gives each use's fields computed from its row and its sub-tables

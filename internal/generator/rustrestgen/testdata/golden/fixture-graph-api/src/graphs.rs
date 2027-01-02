@@ -28,7 +28,6 @@ use crate::interfaces::{
     RecipeRevertArgs, RecipeSaveArgs, RecipeSealArgs,
 };
 use crate::runtime::graph_routes::{self, GraphSet};
-use crate::runtime::postgres::tokio_postgres::types::{ToSql, Type};
 use crate::runtime::postgres::{deadpool_postgres, Pool};
 use crate::runtime::{ApiError, Principal};
 use crate::types;
@@ -78,7 +77,7 @@ struct GraphPool(Pool);
 impl engine::postgres::Client for GraphPool {
     async fn begin(&self) -> Result<Box<dyn engine::postgres::Conn + '_>, ClientError> {
         let client = self.0.get().await.map_err(ClientError::new)?;
-        client.batch_execute("BEGIN").await.map_err(client_error)?;
+        client.batch_execute("BEGIN").await?;
         Ok(Box::new(GraphConn { client: Some(client) }))
     }
 }
@@ -88,7 +87,7 @@ struct GraphConn {
 }
 
 impl GraphConn {
-    fn client(&self) -> &deadpool_postgres::Object {
+    fn client(&self) -> &crate::runtime::postgres::tokio_postgres::Client {
         self.client.as_ref().expect("an open transaction's connection")
     }
 
@@ -100,7 +99,7 @@ impl GraphConn {
             // A connection whose transaction did not end is not handed back.
             let _ = deadpool_postgres::Object::take(client);
         }
-        result.map_err(client_error)
+        result.map_err(ClientError::from)
     }
 }
 
@@ -112,71 +111,14 @@ impl Drop for GraphConn {
     }
 }
 
-fn client_error(error: crate::runtime::postgres::tokio_postgres::Error) -> ClientError {
-    ClientError {
-        code: error.code().map(|code| code.code().to_owned()),
-        source: Box::new(error),
-    }
-}
-
-/// A statement's arguments with the type each is sent as: a text as
-/// `text`, which the statement casts.
-fn typed(args: &[SqlValue]) -> (Vec<Type>, Vec<Box<dyn ToSql + Sync + Send>>) {
-    let mut types = Vec::with_capacity(args.len());
-    let mut values: Vec<Box<dyn ToSql + Sync + Send>> = Vec::with_capacity(args.len());
-    for arg in args {
-        let (ty, value): (Type, Box<dyn ToSql + Sync + Send>) = match arg {
-            SqlValue::Text(s) => (Type::TEXT, Box::new(s.clone())),
-            SqlValue::Int(n) => (Type::INT8, Box::new(*n)),
-            SqlValue::Bool(b) => (Type::BOOL, Box::new(*b)),
-            SqlValue::TextList(list) => (Type::TEXT_ARRAY, Box::new(list.clone())),
-            SqlValue::IntList(list) => (Type::INT8_ARRAY, Box::new(list.clone())),
-            SqlValue::Null => (Type::TEXT, Box::new(None::<String>)),
-        };
-        types.push(ty);
-        values.push(value);
-    }
-    (types, values)
-}
-
-fn cell(row: &crate::runtime::postgres::tokio_postgres::Row, i: usize) -> Result<SqlValue, ClientError> {
-    let value = match *row.columns()[i].type_() {
-        Type::BOOL => row
-            .try_get::<_, Option<bool>>(i)
-            .map(|v| v.map_or(SqlValue::Null, SqlValue::Bool)),
-        Type::INT2 => row
-            .try_get::<_, Option<i16>>(i)
-            .map(|v| v.map_or(SqlValue::Null, |n| SqlValue::Int(n.into()))),
-        Type::INT4 => row
-            .try_get::<_, Option<i32>>(i)
-            .map(|v| v.map_or(SqlValue::Null, |n| SqlValue::Int(n.into()))),
-        Type::INT8 => row
-            .try_get::<_, Option<i64>>(i)
-            .map(|v| v.map_or(SqlValue::Null, SqlValue::Int)),
-        _ => row
-            .try_get::<_, Option<String>>(i)
-            .map(|v| v.map_or(SqlValue::Null, SqlValue::Text)),
-    };
-    value.map_err(client_error)
-}
-
 #[async_trait]
 impl engine::postgres::Conn for GraphConn {
     async fn query(&mut self, sql: &str, args: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, ClientError> {
-        let (types, values) = typed(args);
-        let client = self.client();
-        let statement = client.prepare_typed(sql, &types).await.map_err(client_error)?;
-        let params: Vec<&(dyn ToSql + Sync)> = values.iter().map(|v| v.as_ref() as &(dyn ToSql + Sync)).collect();
-        let rows = client.query(&statement, &params).await.map_err(client_error)?;
-        rows.iter().map(|row| (0..row.len()).map(|i| cell(row, i)).collect()).collect()
+        engine::postgres::query_on(self.client(), sql, args).await
     }
 
     async fn execute(&mut self, sql: &str, args: &[SqlValue]) -> Result<u64, ClientError> {
-        let (types, values) = typed(args);
-        let client = self.client();
-        let statement = client.prepare_typed(sql, &types).await.map_err(client_error)?;
-        let params: Vec<&(dyn ToSql + Sync)> = values.iter().map(|v| v.as_ref() as &(dyn ToSql + Sync)).collect();
-        client.execute(&statement, &params).await.map_err(client_error)
+        engine::postgres::execute_on(self.client(), sql, args).await
     }
 
     async fn commit(self: Box<Self>) -> Result<(), ClientError> {

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -900,38 +899,22 @@ func servesIdentityRoutes(schema *ir.Schema) bool {
 // operations. A stack's build reads the same output for each API its
 // TypeScript servers serve (generateServers).
 func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error) {
-	var apiOutput *apigen.APIOutput
-	if err := r.measure("output.api.prepare", func() error {
-		var err error
-		apiOutput, err = r.APIOutput()
-		return err
-	}); err != nil {
-		return nil, nil, err
-	}
-	deps, err := r.loadDependencySchemas()
+	in, err := r.restInputs()
 	if err != nil {
 		return nil, nil, err
 	}
-	authDB, err := r.authDB()
-	if err != nil {
-		return nil, nil, err
-	}
-	importers, err := r.importPlan()
-	if err != nil {
-		return nil, nil, err
-	}
-	output, err := tsrestgen.Generate(r.Schema, apiOutput, tsrestgen.Options{
+	output, err := tsrestgen.Generate(r.Schema, in.api, tsrestgen.Options{
 		SchemaName:   r.Config.Name,
-		Dependencies: deps,
+		Dependencies: in.schemas,
 		Naming:       r.Options.Naming,
 		Clock:        r.Options.Clock,
-		AuthDB:       authDB,
+		AuthDB:       in.authDB,
 		// The router serves the visible @mcp tools at POST /api/mcp (D81).
 		MCP:              r.Outputs.APIEnabled() && r.Outputs.API.MCP,
 		MCPInstructions:  r.Outputs.MCPInstructions(),
 		ConformanceTrace: r.Outputs.APIConformanceTrace(),
 		Subscriptions:    r.apiSubscriptionsConfig(),
-		Importers:        importers,
+		Importers:        in.importers,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("generator: typescript api for %s: %w", r.Config.Name, err)
@@ -940,16 +923,9 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 	if err != nil {
 		return nil, nil, err
 	}
-	envOutput, err := envgen.GenerateWithOptions(r.Schema, envgen.Options{
-		SchemaName:      r.Config.Name,
-		Dependencies:    deps,
-		Naming:          r.Options.Naming,
-		Derived:         true,
-		Callers:         true,
-		DatabaseDialect: dialect,
-	})
+	envOutput, err := r.restEnv(in, envgen.Options{DatabaseDialect: dialect})
 	if err != nil {
-		return nil, nil, fmt.Errorf("generator: env config for %s: %w", r.Config.Name, err)
+		return nil, nil, err
 	}
 	if output == nil {
 		return nil, envOutput, nil
@@ -990,21 +966,8 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 			if keys != nil {
 				tsDeps.ORMFieldKeys = keys.Name
 			}
-			// A table whose Formulas field gives its source (#1314): the
-			// entrypoints make the evaluator and open Deps.orm with it.
-			if table, field, ok := firstFormulaSource(schema); ok {
-				tsDeps.FormulaSource = table + "." + field
-			}
-			// A database that uses the agent orchestration puts its
-			// dispatcher in Deps, over the repositories (D158, D183).
-			if requests := schema.AgentsTable(ir.AgentRequests); requests != nil {
-				tsDeps.Agents = &tsrestgen.DepsAgents{Requests: requests.Name}
-				if runs := schema.RunRequestsQueue(); runs != nil {
-					tsDeps.Agents.RunRequests = runs.Name
-				}
-			}
-			// The rest of the runtime pieces the server wires over the
-			// repositories (typescript_runtime.go).
+			tsDeps.FormulaSource = formulaSource(schema)
+			// Runtime pieces wired over the repositories (typescript_runtime.go).
 			typeScriptRuntime(&tsDeps, schema)
 		}
 	}
@@ -1025,7 +988,7 @@ func (r run) typeScriptAPI() (*tsrestgen.APIOutput, *envgen.ConfigOutput, error)
 		return nil, nil, fmt.Errorf("generator: %w", err)
 	}
 	// Deps.ts declares the derivers, typed by the database's types (D146).
-	if err := output.SetDerivers(apiOutput.TableDerivers); err != nil {
+	if err := output.SetDerivers(in.api.TableDerivers); err != nil {
 		return nil, nil, fmt.Errorf("generator: %w", err)
 	}
 	output.HasEnvConfig = envOutput != nil
@@ -1091,45 +1054,24 @@ func (r run) importPlan() (*importplan.Plan, error) {
 // is pg's.
 func (r run) typeScriptDeps() (tsrestgen.DepsInfo, error) {
 	var deps tsrestgen.DepsInfo
-	if db, _, ok := r.Schema.Database(); ok {
-		deps.Database = db
-		pkg, err := r.typeScriptQueuesPackage(db)
+	d := apiDepsBuilder{run: r, language: LangTypeScript, field: tsutil.ToCamelCase}
+	if err := d.database(); err != nil {
+		return deps, err
+	}
+	if d.Database != "" {
+		pkg, err := r.typeScriptQueuesPackage(d.Database)
 		if err != nil {
 			return deps, err
 		}
 		deps.DatabaseTypesPackage = pkg
-	} else if len(r.Schema.Workers) > 0 {
-		return deps, fmt.Errorf("generator: %s declares workers, and connects to no database, which holds their queues; set its authDb to the DB service that declares them (D53)", r.Config.Name)
 	}
-	for _, call := range r.Schema.Calls {
-		if err := r.checkClientOutput(call.Name, LangTypeScript); err != nil {
-			return deps, err
-		}
-		deps.Calls = append(deps.Calls, tsrestgen.DepsCall{
-			Service: call.Name,
-			Field:   tsutil.ToCamelCase(call.Name),
-			Package: r.Options.Naming.NpmSDKPackage(call.Name),
-			Client:  sdkgen.ClassName(call.Name),
-		})
+	if err := d.clients(); err != nil {
+		return deps, err
 	}
-	for _, b := range r.Schema.Buckets {
-		contentAddressed, maxBytes := r.contentBucket(b.Name)
-		deps.Buckets = append(deps.Buckets, tsrestgen.DepsBucket{Service: b.Name, Field: tsutil.ToCamelCase(b.Name), ContentAddressed: contentAddressed, MaxBytes: maxBytes})
+	if err := d.stores(); err != nil {
+		return deps, err
 	}
-	for _, m := range r.Schema.MemoryStores {
-		store := tsrestgen.DepsMemoryStore{Service: m.Name, Field: tsutil.ToCamelCase(m.Name)}
-		definitions, _, err := r.memoryStoreDefinitions(m.Name, LangTypeScript)
-		if err != nil {
-			return deps, err
-		}
-		if definitions {
-			store.Definitions = r.Options.Naming.NpmTypesPackage(m.Name)
-		}
-		deps.MemoryStores = append(deps.MemoryStores, store)
-	}
-	if r.Schema.RateLimitStore != nil {
-		deps.RateLimitStore = r.Schema.RateLimitStore.Name
-	}
+	deps.SetCore(d.Core)
 	return deps, nil
 }
 
@@ -1541,11 +1483,14 @@ func (r run) goServerOutput() (*apigen.APIOutput, error) {
 // (DepsInfo.Rules).
 func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, error) {
 	var deps apigen.DepsInfo
-	var roots []*ir.Schema
+	d := apiDepsBuilder{run: r, language: LangGo, field: goutil.GoPublicIdentifier}
+	if err := d.database(); err != nil {
+		return deps, nil, err
+	}
 	// database is the API's database's schema, whose @attachments the
 	// file processor's pass reads (apigen.WithFiles).
 	var database *ir.Schema
-	if db, _, ok := r.Schema.Database(); ok {
+	if db := d.Database; db != "" {
 		if err := r.checkGoORMOutput(db); err != nil {
 			return deps, nil, err
 		}
@@ -1553,15 +1498,10 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		if err != nil {
 			return deps, nil, fmt.Errorf("generator: load %s, the database of %s: %w", db, r.Config.Name, err)
 		}
-		deps.Database = db
 		deps.ORMModule = r.Options.Naming.GoORMModule(db)
 		deps.VersionGraph = apigen.DeclaresVersionGraph(schema)
 		deps.Rules = apigen.DeclaresTableBehaviors(schema)
-		// A table whose Formulas field gives its source (#1314): the
-		// entrypoints start the evaluator.
-		if table, field, ok := firstFormulaSource(schema); ok {
-			deps.FormulaSource = table + "." + field
-		}
+		d.FormulaSource = formulaSource(schema)
 		if deps.StateEnums, err = behaviortypes.FieldEnumNames(schema, r.Registry); err != nil {
 			return deps, nil, fmt.Errorf("generator: the state fields of %s: %w", db, err)
 		}
@@ -1603,7 +1543,7 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 			}
 		}
 		if db != output.UpstreamSchema {
-			roots = append(roots, schema)
+			d.roots = append(d.roots, schema)
 		}
 		if len(r.Schema.Workers) > 0 {
 			if err := checkWorkerQueues(r.Schema, db, schema); err != nil {
@@ -1617,38 +1557,14 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 			deps.DatabaseTypesAlias = toGoPackageName(db)
 			output.AddIndirectModules([]string{deps.DatabaseTypes})
 		}
-	} else if len(r.Schema.Workers) > 0 {
-		return deps, nil, fmt.Errorf("generator: %s declares workers, and connects to no database, which holds their queues; set its authDb to the DB service that declares them (D53)", r.Config.Name)
 	}
-	for _, call := range r.Schema.Calls {
-		if err := r.checkClientOutput(call.Name, LangGo); err != nil {
-			return deps, nil, err
-		}
-		schema, err := r.LoadDependency(call.Name)
-		if err != nil {
-			return deps, nil, fmt.Errorf("generator: load %s, which %s calls: %w", call.Name, r.Config.Name, err)
-		}
-		roots = append(roots, schema)
-		deps.Calls = append(deps.Calls, apigen.DepsCall{
-			Service: call.Name,
-			Field:   goutil.GoPublicIdentifier(call.Name),
-			Module:  r.Options.Naming.GoSDKModule(call.Name),
-			Alias:   toGoPackageName(call.Name) + "sdk",
-			Client:  gosdkgen.ClientTypeName(call.Name),
-		})
-	}
-	for _, b := range r.Schema.Buckets {
-		contentAddressed, maxBytes := r.contentBucket(b.Name)
-		deps.Buckets = append(deps.Buckets, apigen.DepsBucket{Service: b.Name, Field: goutil.GoPublicIdentifier(b.Name), ContentAddressed: contentAddressed, MaxBytes: maxBytes})
-	}
-	stores, err := r.goMemoryStores()
-	if err != nil {
+	if err := d.clients(); err != nil {
 		return deps, nil, err
 	}
-	deps.MemoryStores = stores
-	if ref := r.Schema.RateLimitStore; ref != nil {
-		deps.RateLimitStore = ref.Name
+	if err := d.stores(); err != nil {
+		return deps, nil, err
 	}
+	deps.SetCore(d.Core)
 	// The runtime providers of the API's slots (D159, D184), whose Go
 	// modules go.mod replaces with their directories, but for one listed
 	// by its module path from the module cache, which it requires at its
@@ -1677,7 +1593,7 @@ func (r run) goDeps(output *apigen.APIOutput) (apigen.DepsInfo, []*ir.Schema, er
 		return deps, nil, err
 	}
 	deps.Wiring = apigen.WithFiles(deps.Wiring, database, providers, deps.SQLite)
-	return deps, roots, nil
+	return deps, d.roots, nil
 }
 
 // goImporters is what the Go server's importers.go holds of the API's
@@ -1699,45 +1615,6 @@ func (r run) goImporters(deps apigen.DepsInfo, database *ir.Schema) (*apigen.Dep
 		return nil, fmt.Errorf("generator: %w", err)
 	}
 	return out, nil
-}
-
-// goMemoryStores are the memory stores the API lists, its rateLimitStore
-// among them, each a memorystore.Store in Deps (D75), with the module of
-// the store's Go definitions when its outputs write them, and the Go types
-// modules those reach.
-func (r run) goMemoryStores() ([]apigen.DepsMemoryStore, error) {
-	var stores []apigen.DepsMemoryStore
-	seen := map[string]bool{}
-	refs := slices.Clone(r.Schema.MemoryStores)
-	if ref := r.Schema.RateLimitStore; ref != nil {
-		refs = append(refs, *ref)
-	}
-	for _, ref := range refs {
-		if seen[ref.Name] {
-			continue
-		}
-		seen[ref.Name] = true
-		m := apigen.DepsMemoryStore{Service: ref.Name, Field: goutil.GoPublicIdentifier(ref.Name)}
-		// A build that cannot see the store's config takes its Go
-		// definitions all the same, as Go's always have.
-		enabled, known, err := r.memoryStoreDefinitions(ref.Name, LangGo)
-		if err != nil {
-			return nil, err
-		}
-		if (enabled || !known) && r.Options.LoadDependency != nil {
-			schema, err := r.LoadDependency(ref.Name)
-			if err != nil {
-				return nil, fmt.Errorf("generator: load %s, a memory store %s lists: %w", ref.Name, r.Config.Name, err)
-			}
-			if m.Modules, err = r.goTypesClosure(schema); err != nil {
-				return nil, err
-			}
-			m.Definitions = r.Options.Naming.GoTypesModule(ref.Name)
-		}
-		stores = append(stores, m)
-	}
-	slices.SortFunc(stores, func(a, b apigen.DepsMemoryStore) int { return strings.Compare(a.Service, b.Service) })
-	return stores, nil
 }
 
 // memoryStoreDefinitions reports whether the build of store, a memory
@@ -1910,42 +1787,26 @@ func RustAPIOfService(c registry.GenerateContext, service string) (*rustrestgen.
 // its identity config field (D57). It is nil without operations. A stack's
 // build reads the same output for each API its Rust servers serve.
 func (r run) rustAPI() (*rustrestgen.APIOutput, *envgen.ConfigOutput, error) {
-	var apiOutput *apigen.APIOutput
-	if err := r.measure("output.api.prepare", func() error {
-		var err error
-		apiOutput, err = r.APIOutput()
-		return err
-	}); err != nil {
-		return nil, nil, err
-	}
-	deps, err := r.loadDependencySchemas()
+	in, err := r.restInputs()
 	if err != nil {
 		return nil, nil, err
 	}
-	authDB, err := r.authDB()
-	if err != nil {
-		return nil, nil, err
-	}
-	importers, err := r.importPlan()
-	if err != nil {
-		return nil, nil, err
-	}
-	output, err := rustrestgen.Generate(r.Schema, apiOutput, rustrestgen.Options{
+	output, err := rustrestgen.Generate(r.Schema, in.api, rustrestgen.Options{
 		SchemaName:   r.Config.Name,
-		Dependencies: deps,
+		Dependencies: in.schemas,
 		TypesCrate:   r.Options.Naming.RustTypesCrate(r.Config.Name),
 		TypesDir:     TypesDir(r.Options.OutputRoot, "rust", r.Config.Name),
 		OutputDir:    APIDir(r.Options.OutputRoot, r.Config.Name),
 		Naming:       r.Options.Naming,
 		Clock:        r.Options.Clock,
-		AuthDB:       authDB,
+		AuthDB:       in.authDB,
 		// The router serves the visible @mcp tools at POST /api/mcp (D81,
 		// D116).
 		MCP:              r.Outputs.APIEnabled() && r.Outputs.API.MCP,
 		MCPInstructions:  r.Outputs.MCPInstructions(),
 		ConformanceTrace: r.Outputs.APIConformanceTrace(),
 		Subscriptions:    r.apiSubscriptionsConfig(),
-		Importers:        importers,
+		Importers:        in.importers,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("generator: rust api for %s: %w", r.Config.Name, err)
@@ -1965,7 +1826,7 @@ func (r run) rustAPI() (*rustrestgen.APIOutput, *envgen.ConfigOutput, error) {
 			output.MCP.ConfirmationKey = confirmationKey.Name
 		}
 	}
-	rustDeps, err := r.rustDeps(deps)
+	rustDeps, err := r.rustDeps(in.schemas)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1978,23 +1839,15 @@ func (r run) rustAPI() (*rustrestgen.APIOutput, *envgen.ConfigOutput, error) {
 		}
 		return rustgen.FieldTypes(db, schema, rustrestgen.DatabaseTypesModule+"::")
 	}
-	if err := output.SetDerivers(apiOutput.TableDerivers, fieldTypes); err != nil {
+	if err := output.SetDerivers(in.api.TableDerivers, fieldTypes); err != nil {
 		return nil, nil, fmt.Errorf("generator: %w", err)
 	}
 	if err := output.SetDeps(rustDeps); err != nil {
 		return nil, nil, fmt.Errorf("generator: %w", err)
 	}
-	envOutput, err := envgen.GenerateWithOptions(r.Schema, envgen.Options{
-		SchemaName:   r.Config.Name,
-		Dependencies: deps,
-		Naming:       r.Options.Naming,
-		Derived:      true,
-		Callers:      true,
-		CORS:         true,
-		Identity:     output.Identity != nil,
-	})
+	envOutput, err := r.restEnv(in, envgen.Options{CORS: true, Identity: output.Identity != nil})
 	if err != nil {
-		return nil, nil, fmt.Errorf("generator: env config for %s: %w", r.Config.Name, err)
+		return nil, nil, err
 	}
 	output.HasEnvConfig = envOutput != nil
 	return output, envOutput, nil
@@ -2013,31 +1866,15 @@ func (r run) rustAPI() (*rustrestgen.APIOutput, *envgen.ConfigOutput, error) {
 // scaffold depends on, when its outputs write them.
 func (r run) rustDeps(schemas map[string]*ir.Schema) (rustrestgen.DepsInfo, error) {
 	var deps rustrestgen.DepsInfo
-	for _, b := range r.Schema.Buckets {
-		contentAddressed, maxBytes := r.contentBucket(b.Name)
-		deps.Buckets = append(deps.Buckets, rustrestgen.DepsBucket{Service: b.Name, Field: rustrestgen.DepsField(b.Name), ContentAddressed: contentAddressed, MaxBytes: maxBytes})
+	d := apiDepsBuilder{run: r, language: LangRust, field: rustrestgen.DepsField}
+	if err := d.stores(); err != nil {
+		return deps, err
+	}
+	if err := d.database(); err != nil {
+		return deps, err
 	}
 	apiDir := APIDir(r.Options.OutputRoot, r.Config.Name)
-	for _, m := range r.Schema.MemoryStores {
-		store := rustrestgen.DepsMemoryStore{Service: m.Name, Field: rustrestgen.DepsField(m.Name)}
-		definitions, _, err := r.memoryStoreDefinitions(m.Name, LangRust)
-		if err != nil {
-			return deps, err
-		}
-		if definitions {
-			path, err := naming.RelPath(apiDir, TypesDir(r.Options.OutputRoot, LangRust, m.Name))
-			if err != nil {
-				return deps, fmt.Errorf("generator: the Rust definitions of %s from %s: %w", m.Name, r.Config.Name, err)
-			}
-			store.Definitions, store.DefinitionsPath = r.Options.Naming.RustTypesCrate(m.Name), path
-		}
-		deps.MemoryStores = append(deps.MemoryStores, store)
-	}
-	if r.Schema.RateLimitStore != nil {
-		deps.RateLimitStore = r.Schema.RateLimitStore.Name
-	}
-	if db, _, ok := r.Schema.Database(); ok {
-		deps.Database = db
+	if db := d.Database; db != "" {
 		// A Rust API's Deps.db is the client of its database's first
 		// dialect (D116): a pool, or the SQLite file.
 		outputs, _, err := r.dependencyOutputs(db)
@@ -2054,11 +1891,7 @@ func (r run) rustDeps(schemas map[string]*ir.Schema) (rustrestgen.DepsInfo, erro
 			return deps, err
 		}
 		if schema, err := r.LoadDependency(db); err == nil && schema != nil {
-			// A table whose Formulas field gives its source (#1314): the
-			// entrypoints start the evaluator.
-			if table, field, ok := firstFormulaSource(schema); ok {
-				deps.FormulaSource = table + "." + field
-			}
+			d.FormulaSource = formulaSource(schema)
 		}
 		if deps.DatabaseTypesCrate == "" && dbRustTypes && r.schemaHasSourceFilter(db) {
 			path, err := naming.RelPath(apiDir, TypesDir(r.Options.OutputRoot, LangRust, db))
@@ -2068,28 +1901,15 @@ func (r run) rustDeps(schemas map[string]*ir.Schema) (rustrestgen.DepsInfo, erro
 			deps.DatabaseTypesCrate = r.Options.Naming.RustTypesCrate(db)
 			deps.DatabaseTypesPath = path
 		}
-	} else if len(r.Schema.Workers) > 0 {
-		return deps, fmt.Errorf("generator: %s declares workers, and connects to no database, which holds their queues; set its authDb to the DB service that declares them (D53)", r.Config.Name)
 	}
+	deps.SetCore(d.Core)
 	if err := r.rustBehaviorDeps(apiDir, &deps); err != nil {
 		return deps, err
 	}
-	for _, call := range r.Schema.Calls {
-		if err := r.checkClientOutput(call.Name, LangRust); err != nil {
-			return deps, err
-		}
-		path, err := naming.RelPath(apiDir, SDKDir(r.Options.OutputRoot, LangRust, call.Name))
-		if err != nil {
-			return deps, fmt.Errorf("generator: the Rust SDK of %s from %s: %w", call.Name, r.Config.Name, err)
-		}
-		deps.Calls = append(deps.Calls, rustrestgen.DepsCall{
-			Service: call.Name,
-			Field:   rustrestgen.DepsField(call.Name),
-			Crate:   r.Options.Naming.RustSDKCrate(call.Name),
-			Path:    path,
-			Client:  rustsdkgen.SDKStructName(call.Name),
-		})
+	if err := d.clients(); err != nil {
+		return deps, err
 	}
+	deps.Calls = d.Calls
 	return deps, nil
 }
 

@@ -48,7 +48,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
-from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
 
 from . import run as _core_run
 from .canonical import CanonicalError, date_time_micros, micros_date_time, uuid_canonical
@@ -298,6 +298,8 @@ class SweepOptions:
     discard_grace: timedelta = timedelta(0)
     abandon_after: timedelta = timedelta(0)
     prune_batch: int = 0
+    #: Scan commit history to repair missing snapshots. Normal commits write their own.
+    backfill_snapshots: bool = False
 
 
 @dataclass
@@ -364,6 +366,21 @@ class _Resolved:
     distance: int
     epoch: int
     oldest: int
+
+
+_T = TypeVar("_T")
+
+
+class _Operation:
+    """One invocation of a storage callback, even if the adapter reuses
+    its Tx. Only immutable commits are cached, never refs or own rows."""
+
+    def __init__(self, tx: Tx) -> None:
+        self._tx = tx
+        self.materialized: Dict[str, Tuple[Tree, _Resolved]] = {}
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._tx, name)
 
 
 @dataclass
@@ -524,6 +541,10 @@ class Engine:
         DEFAULT_WALK_CEILING."""
         return self._copy(self._storage, n if n > 0 else DEFAULT_WALK_CEILING)
 
+    def _transact(self, fn: Callable[[Tx], _T]) -> _T:
+        """Run a tree operation with a fresh memo for each transaction attempt."""
+        return self._storage.transact(lambda tx: fn(cast(Tx, _Operation(tx))))
+
     def _kind(self, name: str) -> _KindRoles:
         k = self._by_name.get(name)
         if k is None:
@@ -673,7 +694,7 @@ class Engine:
             moved = tx.update_ref(RefUpdate(r.id, r.version, None, None, False, actor))
             return SaveResult(moved, saved)
 
-        return self._storage.transact(run)
+        return self._transact(run)
 
     def arrange(
         self, actor: str, ref: str, version: int, kind: str, parent: Optional[str], keys: Sequence[str]
@@ -716,7 +737,7 @@ class Engine:
             moved = tx.update_ref(RefUpdate(r.id, r.version, None, None, False, actor))
             return SaveResult(moved, saved)
 
-        return self._storage.transact(run)
+        return self._transact(run)
 
     def commit(self, actor: str, ref: str, version: int, options: CommitOptions = CommitOptions()) -> CommitResult:
         """Composes a change set at version, diffs it against its last commit
@@ -748,7 +769,7 @@ class Engine:
             self._follows(tx, named, r.head if r.head is not None else r.base, "the commit it follows")
             return self._commit_and_move(tx, r, options, allow_empty, seal, actor, _time_of(named))
 
-        return self._storage.transact(run)
+        return self._transact(run)
 
     def merge(
         self,
@@ -788,7 +809,7 @@ class Engine:
             moved = self._commit_and_move(tx, t, options, True, False, actor, at)
             return MergeResult(moved.ref, moved.commit, [])
 
-        return self._storage.transact(run)
+        return self._transact(run)
 
     def rebase(self, actor: str, draft: str, version: int, resolutions: Sequence[Resolution] = ()) -> MergeResult:
         """Moves a change set at version onto its parent's head. It merges
@@ -832,7 +853,7 @@ class Engine:
             )
             return MergeResult(moved, written, [])
 
-        return self._storage.transact(run)
+        return self._transact(run)
 
     def revert(self, actor: str, ref: str, version: int, to_commit: str) -> CommitResult:
         """Writes the rows that make a change set at version compose to the
@@ -851,7 +872,7 @@ class Engine:
             self._revert(tx, r, self._materialize(tx, to_commit), actor)
             return self._commit_and_move(tx, r, CommitOptions(), True, False, actor, None)
 
-        return self._storage.transact(run)
+        return self._transact(run)
 
     def release(self, actor: str, root: str, commit: str, version: int) -> Release:
         """Points root's release at commit, a tagged commit of root, fenced by
@@ -884,7 +905,7 @@ class Engine:
             self._write_released(tx, before, c)
             return release
 
-        return self._storage.transact(run)
+        return self._transact(run)
 
     def _released_before(self, tx: Tx, root: str) -> Optional[str]:
         """Reads the commit root's release names before a release moves it,
@@ -935,14 +956,14 @@ class Engine:
             tree = self._order(self._materialize(tx, release.commit))
             return ReleasedResult(release, self._tree_result(tree, []))
 
-        return self._storage.transact(run)
+        return self._transact(run)
 
     def materialize(self, commit: str) -> TreeResult:
         """Reads a commit's tree: the nearest snapshot on its chain with each
         later commit's patches laid over it, the nearest winning and a DELETE
         removing the entity."""
         commit = _id("id", commit)
-        return self._storage.transact(
+        return self._transact(
             lambda tx: self._tree_result(self._order(self._materialize(tx, commit)), [])
         )
 
@@ -956,13 +977,13 @@ class Engine:
             tree, findings, _ = self._compose(tx, r)
             return self._tree_result(tree, findings)
 
-        return self._storage.transact(run)
+        return self._transact(run)
 
     def diff(self, from_commit: str, to_commit: str) -> List[Change]:
         """Lists the entities the trees of two commits differ on."""
         from_commit = _id("id", from_commit)
         to_commit = _id("id", to_commit)
-        return self._storage.transact(
+        return self._transact(
             lambda tx: self._diff(self._materialize(tx, from_commit), self._materialize(tx, to_commit))
         )
 
@@ -1052,9 +1073,8 @@ class Engine:
         it; deletes the member rows of refs discarded longer ago than
         discard_grace, keeping their ref rows and commits as the audit trail;
         prunes each kind's history past its declared retention, keeping every
-        row version a patch or a snapshot pins; and writes each snapshot the
-        graph's rules call for and it lacks. Nothing calls sweep unless a
-        service does."""
+        row version a patch or a snapshot pins. With backfill_snapshots
+        the pass also scans commit history to repair missing snapshots."""
         actor = _actor_id(options.actor)
         grace = options.discard_grace if options.discard_grace != timedelta(0) else DEFAULT_DISCARD_GRACE
 
@@ -1086,7 +1106,8 @@ class Engine:
                 n = tx.prune(k.name, 0, options.prune_batch)
                 if n > 0:
                     report.pruned[k.name] = n
-            report.snapshots = self._backfill(tx)
+            if options.backfill_snapshots:
+                report.snapshots = self._backfill(tx)
             return report
 
         return self._storage.transact(run)
@@ -1311,13 +1332,20 @@ class Engine:
         written past a step without an epoch boundary is SchemaEpochError.
         The tree is then read through every step above its commit's
         epoch."""
+        # Trees of row strings and pin sets are borrowed read-only.
+        # A child snapshot applies patches to a copy of the pins.
+        if commit and isinstance(tx, _Operation) and commit in tx.materialized:
+            return tx.materialized[commit]
         r = self._resolve(tx, commit)
         if self._transforms_between(r.oldest, r.epoch):
             raise SchemaEpochError(
                 f"the commit is from a newer schema epoch: commit {commit}, of epoch {r.epoch}, holds rows a "
                 f"commit of epoch {r.oldest} pinned, with an epoch step between them"
             )
-        return self._upgrade(self._images(tx, r.pins), r.epoch), r
+        tree = self._upgrade(self._images(tx, r.pins), r.epoch)
+        if commit and isinstance(tx, _Operation):
+            tx.materialized[commit] = tree, r
+        return tree, r
 
     def _ensure_snapshot(self, tx: Tx, commit: str, snapshotted: bool) -> bool:
         """Snapshots a commit that has no snapshot yet. Reports whether it
@@ -1488,10 +1516,10 @@ class Engine:
         # own patches laid over them. An epoch boundary is snapshotted with
         # the rows it wrote, so no later read walks past it.
         if options.tag or boundary.full or prior.distance + 1 >= self._snapshot_every:
-            pins = prior.pins
             if boundary.full:
                 pins = self._pins_of(boundary.written)
             else:
+                pins = prior.pins.copy()
                 _apply_patches(pins, nearest)
             if pins:
                 tx.insert_snapshot(written.id, _pin_entries(pins))

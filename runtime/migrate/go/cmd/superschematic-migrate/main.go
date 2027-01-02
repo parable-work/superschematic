@@ -25,6 +25,8 @@
 package main
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"errors"
 	"flag"
@@ -421,15 +423,46 @@ func (o options) runner(driver migrate.Driver) *migrate.Runner {
 	return &migrate.Runner{Driver: driver, Log: o.stdout, Waits: o.waits, Sleep: o.sleep}
 }
 
+const maxGunzipBytes = 128 << 20
+
+// maybeGunzip transparently decompresses gzip-encoded documents (magic bytes
+// 0x1f 0x8b) so callers such as Kubernetes ConfigMaps with binaryData can
+// deliver large plans within object size limits. Plain JSON passes through.
+func maybeGunzip(data []byte) ([]byte, error) {
+	if len(data) < 2 || data[0] != 0x1f || data[1] != 0x8b {
+		return data, nil
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("gunzip document: %w", err)
+	}
+	defer func() { _ = zr.Close() }()
+	out, err := io.ReadAll(io.LimitReader(zr, maxGunzipBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("gunzip document: %w", err)
+	}
+	if int64(len(out)) > maxGunzipBytes {
+		return nil, fmt.Errorf("gunzip document: decompressed size exceeds %d bytes", maxGunzipBytes)
+	}
+	return out, nil
+}
+
 // readPlanDocument reads the plan at path, or the whole of stdin for -.
 func readPlanDocument(path string, o options) ([]byte, error) {
+	var raw []byte
+	var err error
 	if path != "-" {
-		return os.ReadFile(path)
+		raw, err = os.ReadFile(path)
+	} else {
+		if o.stdin == nil {
+			return nil, errors.New("--plan -: no stdin to read the plan from")
+		}
+		raw, err = io.ReadAll(o.stdin)
 	}
-	if o.stdin == nil {
-		return nil, errors.New("--plan -: no stdin to read the plan from")
+	if err != nil {
+		return nil, err
 	}
-	return io.ReadAll(o.stdin)
+	return maybeGunzip(raw)
 }
 
 func apply(ctx context.Context, args []string, o options) error {

@@ -288,6 +288,19 @@ pub fn upgrade(
     to: i64,
     value: Value,
 ) -> Result<Value, Error> {
+    let (_, rendered) = upgrade_tree(graph, steps, from, to, value)?;
+    Ok(serde_json::json!({ "tree": rendered }))
+}
+
+/// Upgrade while retaining the checked rows as well as their ordered
+/// representation, so subsequent native operations need not parse them again.
+pub fn upgrade_tree(
+    graph: &Graph,
+    steps: &[Step],
+    from: i64,
+    to: i64,
+    value: Value,
+) -> Result<(tree::Tree, Value), Error> {
     let mut rows = raw_tree(graph, value)?;
     for step in steps.iter().filter(|s| s.epoch > from && s.epoch <= to) {
         for (index, transforms) in &step.kinds {
@@ -312,7 +325,8 @@ pub fn upgrade(
         .iter()
         .map(|rows| rows.iter().collect())
         .collect();
-    Ok(serde_json::json!({ "tree": tree::render(graph, kinds) }))
+    let rendered = tree::render(graph, kinds);
+    Ok((tree, rendered))
 }
 
 /// A tree's rows by kind index, as JSON objects: a row is read by its role

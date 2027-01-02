@@ -2720,8 +2720,9 @@ impl Tx for FixedTx<'_> {
 
     async fn discarded_refs(&mut self, grace: Duration) -> Result<Vec<Ref>, Error> {
         let sql = format!(
-            "SELECT {REF_COLUMNS} FROM {} WHERE graph = ?1 AND deleted_at IS NOT NULL AND deleted_at < ?2 ORDER BY deleted_at, id",
-            self.a.tables.ref_
+            "SELECT {REF_COLUMNS} FROM {} WHERE graph = ?1 AND deleted_at IS NOT NULL AND deleted_at < ?2 \
+             AND id IN (SELECT ref_id FROM {} WHERE graph = ?1) ORDER BY deleted_at, id",
+            self.a.tables.ref_,self.a.tables.member
         );
         let args = [self.graph(), self.time.saturating_sub(micros(grace)).into()];
         self.refs(&sql, &args).await

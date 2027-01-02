@@ -90,6 +90,7 @@ use superschematic_rules::{
 };
 use superschematic_rules_document::{Block, Body, Doc, Inline, MarkKey, Piece, Spec};
 
+use crate::asked::Asked;
 use crate::blueprint::child_key;
 use crate::subjects::{holds_uuid, row_key};
 use crate::{ajv, declared, ordered, richtext};
@@ -362,30 +363,6 @@ impl Behavior for Tree {
             }
         }
         Ok(())
-    }
-}
-
-// ---- asking for several things at once ----
-
-// Asked goes on past the answers the host has not given, so that all a hook
-// asks for is asked in one round, and gives back the first of them.
-#[derive(Default)]
-struct Asked(Option<Stop>);
-
-impl Asked {
-    fn take<T>(&mut self, answer: Hook<T>) -> Hook<Option<T>> {
-        match answer {
-            Ok(value) => Ok(Some(value)),
-            Err(stop) if stop.is_waiting() => {
-                self.0.get_or_insert(stop);
-                Ok(None)
-            }
-            Err(stop) => Err(stop),
-        }
-    }
-
-    fn done(&mut self) -> Hook<()> {
-        self.0.take().map_or(Ok(()), Err)
     }
 }
 

@@ -563,12 +563,17 @@ impl Store for MemoryStore {
     }
 
     fn queued(&mut self) -> Result<Vec<QueuedChange>, Refusal> {
+        self.queued_batch(usize::MAX)
+    }
+
+    fn queued_batch(&mut self, limit: usize) -> Result<Vec<QueuedChange>, Refusal> {
         let Some(state) = self.state() else {
             return Ok(Vec::new());
         };
         Ok(state
             .changes
             .iter()
+            .take(limit)
             .map(|(seq, (type_name, id, change))| QueuedChange {
                 seq: *seq,
                 type_name: type_name.clone(),

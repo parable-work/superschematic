@@ -492,7 +492,7 @@ fn field_renames(
 }
 
 fn waiting(reads: &mut Reads<'_>) -> HandlerStep {
-    HandlerStep::Read(std::mem::take(&mut reads.need))
+    HandlerStep::Read(std::mem::take(&mut reads.need).into())
 }
 
 /// formulas_source_check refuses a Formulas field that gives its source
