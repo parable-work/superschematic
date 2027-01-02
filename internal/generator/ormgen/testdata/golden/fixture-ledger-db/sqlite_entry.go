@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	types "example.com/schemas/types/go/fixture-ledger-db"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
+	sqlitert "github.com/parable-work/superschematic/runtime/schema/go/sqlite"
 )
 
 // EntrySQLiteRepository is Entry's repository on SQLite (D116), the
@@ -350,15 +352,15 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.Tags != nil {
 		if f.Tags.Contains != nil {
-			*args = append(*args, sqliteListJSON(f.Tags.Contains))
+			*args = append(*args, sqlitert.ListJSON(f.Tags.Contains))
 			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_tree(entry.tags) AS _r WHERE CASE WHEN _r.parent IS NULL THEN NOT EXISTS (SELECT 1 FROM json_each(?%d) AS _w WHERE NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _c WHERE _c.value = _w.value)) ELSE 0 END)`, len(*args)))
 		}
 		if f.Tags.Overlaps != nil {
-			*args = append(*args, sqliteListJSON(f.Tags.Overlaps))
+			*args = append(*args, sqlitert.ListJSON(f.Tags.Overlaps))
 			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(entry.tags) AS _a JOIN json_each(?%d) AS _b ON _a.value = _b.value)`, len(*args)))
 		}
 		if f.Tags.Eq != nil {
-			*args = append(*args, sqliteListJSON(f.Tags.Eq))
+			*args = append(*args, sqlitert.ListJSON(f.Tags.Eq))
 			conditions = append(conditions, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_tree(entry.tags) AS _r JOIN json_tree(?%d) AS _w ON _r.parent IS NULL AND _w.parent IS NULL WHERE CASE WHEN _r.parent IS NULL AND _w.parent IS NULL THEN json_array_length(_r.value) = json_array_length(_w.value) AND NOT EXISTS (SELECT 1 FROM json_each(_r.value) AS _a JOIN json_each(_w.value) AS _b ON _a.key = _b.key WHERE _a.value IS NOT _b.value) ELSE 0 END)`, len(*args)))
 		}
 		if f.Tags.IsNull != nil {
@@ -408,39 +410,39 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.ReviewedAt != nil {
 		if f.ReviewedAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.ReviewedAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.ReviewedAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`entry.reviewed_at = ?%d`, len(*args)))
 		}
 		if f.ReviewedAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.ReviewedAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.ReviewedAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`entry.reviewed_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.ReviewedAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.ReviewedAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.ReviewedAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`entry.reviewed_at > ?%d`, len(*args)))
 		}
 		if f.ReviewedAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.ReviewedAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.ReviewedAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`entry.reviewed_at >= ?%d`, len(*args)))
 		}
 		if f.ReviewedAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.ReviewedAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.ReviewedAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`entry.reviewed_at < ?%d`, len(*args)))
 		}
 		if f.ReviewedAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.ReviewedAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.ReviewedAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`entry.reviewed_at <= ?%d`, len(*args)))
 		}
 		if f.ReviewedAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.ReviewedAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.ReviewedAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`entry.reviewed_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.ReviewedAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.ReviewedAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`entry.reviewed_at <= ?%d`, len(*args)))
 		}
 		if len(f.ReviewedAt.In) > 0 {
 			placeholders := make([]string, len(f.ReviewedAt.In))
 			for i, value := range f.ReviewedAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`entry.reviewed_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -448,7 +450,7 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 		if len(f.ReviewedAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.ReviewedAt.NotIn))
 			for i, value := range f.ReviewedAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(entry.reviewed_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -518,39 +520,39 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.CreatedAt != nil {
 		if f.CreatedAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`entry.created_at = ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`entry.created_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`entry.created_at > ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`entry.created_at >= ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`entry.created_at < ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`entry.created_at <= ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.CreatedAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.CreatedAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`entry.created_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.CreatedAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.CreatedAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`entry.created_at <= ?%d`, len(*args)))
 		}
 		if len(f.CreatedAt.In) > 0 {
 			placeholders := make([]string, len(f.CreatedAt.In))
 			for i, value := range f.CreatedAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`entry.created_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -558,7 +560,7 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 		if len(f.CreatedAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.CreatedAt.NotIn))
 			for i, value := range f.CreatedAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(entry.created_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -606,39 +608,39 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.UpdatedAt != nil {
 		if f.UpdatedAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`entry.updated_at = ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`entry.updated_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`entry.updated_at > ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`entry.updated_at >= ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`entry.updated_at < ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`entry.updated_at <= ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.UpdatedAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.UpdatedAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`entry.updated_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.UpdatedAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.UpdatedAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`entry.updated_at <= ?%d`, len(*args)))
 		}
 		if len(f.UpdatedAt.In) > 0 {
 			placeholders := make([]string, len(f.UpdatedAt.In))
 			for i, value := range f.UpdatedAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`entry.updated_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -646,7 +648,7 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 		if len(f.UpdatedAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.UpdatedAt.NotIn))
 			for i, value := range f.UpdatedAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(entry.updated_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -694,39 +696,39 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.DeletedAt != nil {
 		if f.DeletedAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`entry.deleted_at = ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`entry.deleted_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`entry.deleted_at > ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`entry.deleted_at >= ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`entry.deleted_at < ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`entry.deleted_at <= ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.DeletedAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.DeletedAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`entry.deleted_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.DeletedAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.DeletedAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`entry.deleted_at <= ?%d`, len(*args)))
 		}
 		if len(f.DeletedAt.In) > 0 {
 			placeholders := make([]string, len(f.DeletedAt.In))
 			for i, value := range f.DeletedAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`entry.deleted_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -734,7 +736,7 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 		if len(f.DeletedAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.DeletedAt.NotIn))
 			for i, value := range f.DeletedAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(entry.deleted_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -773,11 +775,7 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 	// a null among them none.
 	if f.Not != nil {
 		inner := f.Not.sqliteConditions(args)
-		if len(inner) == 0 {
-			conditions = append(conditions, "FALSE")
-		} else {
-			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
-		}
+		conditions = append(conditions, sqlitert.Not(inner))
 	}
 	// AllOf's filters' conditions are the filter's own, ANDed (D99).
 	for i := range f.AllOf {
@@ -809,79 +807,80 @@ func (f *EntryFilter) sqliteConditions(args *[]any) []string {
 
 // entrySQLite is Entry's table on SQLite: its columns, as the row's JSON
 // holds each, and sqlutil's statements.
-var entrySQLite = &sqliteTable{
-	typeName:   "Entry",
-	plan:       sqliteScalarPlan[types.Entry](),
-	quoted:     `entry`,
-	key:        0,
-	softDelete: true,
-	deletedBy:  true,
-	hasVersion: false,
-	columns: []sqliteColumn{
-		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
-		{name: "account_id", quoted: `"account_id"`, member: "account", relationKey: "id", references: "account", probe: `SELECT 1 FROM account WHERE id = ?1`, uuid: true},
-		{name: "transfer_id", quoted: `"transfer_id"`, member: "transfer", relationKey: "id", references: "account", probe: `SELECT 1 FROM account WHERE id = ?1`, uuid: true},
-		{name: "amount_cents", quoted: `"amount_cents"`, member: "amountCents"},
-		{name: "booked_on", quoted: `"booked_on"`, member: "bookedOn"},
-		{name: "kind", quoted: `"kind"`, member: "kind", enumDefault: "debit"},
-		{name: "memo", quoted: `"memo"`, member: "memo", nullZero: true},
-		{name: "external_id", quoted: `"external_id"`, member: "externalId", nullZero: true},
-		{name: "tags", quoted: `"tags"`, member: "tags", list: true},
-		{name: "metadata", quoted: `"metadata"`, member: "metadata", json: true, nullZero: true},
-		{name: "reviewed_at", quoted: `"reviewed_at"`, member: "reviewedAt", timestamp: true, nullZero: true},
-		{name: "settles_at", quoted: `"settles_at"`, member: "settlesAt", nullZero: true},
-		{name: "created_at", quoted: `"created_at"`, member: "createdAt", timestamp: true, auto: true},
-		{name: "created_by", quoted: `"created_by"`, member: "createdBy", uuid: true},
-		{name: "updated_at", quoted: `"updated_at"`, member: "updatedAt", timestamp: true, auto: true},
-		{name: "updated_by", quoted: `"updated_by"`, member: "updatedBy", uuid: true},
-		{name: "deleted_at", quoted: `"deleted_at"`, member: "deletedAt", timestamp: true, nullZero: true},
-		{name: "deleted_by", quoted: `"deleted_by"`, member: "deletedBy", uuid: true, nullZero: true},
+var entrySQLite = &sqlitert.Table{
+	Engine:     &sqliteEngine,
+	TypeName:   "Entry",
+	Plan:       sqlitert.ScalarPlan[types.Entry](),
+	Quoted:     `entry`,
+	Key:        0,
+	SoftDelete: true,
+	DeletedBy:  true,
+	HasVersion: false,
+	Columns: []sqlitert.Column{
+		{Name: "id", Quoted: `"id"`, Member: "id", UUID: true, Key: true},
+		{Name: "account_id", Quoted: `"account_id"`, Member: "account", RelationKey: "id", References: "account", Probe: `SELECT 1 FROM account WHERE id = ?1`, UUID: true},
+		{Name: "transfer_id", Quoted: `"transfer_id"`, Member: "transfer", RelationKey: "id", References: "account", Probe: `SELECT 1 FROM account WHERE id = ?1`, UUID: true},
+		{Name: "amount_cents", Quoted: `"amount_cents"`, Member: "amountCents"},
+		{Name: "booked_on", Quoted: `"booked_on"`, Member: "bookedOn"},
+		{Name: "kind", Quoted: `"kind"`, Member: "kind", EnumDefault: "debit"},
+		{Name: "memo", Quoted: `"memo"`, Member: "memo", NullZero: true},
+		{Name: "external_id", Quoted: `"external_id"`, Member: "externalId", NullZero: true},
+		{Name: "tags", Quoted: `"tags"`, Member: "tags", List: true},
+		{Name: "metadata", Quoted: `"metadata"`, Member: "metadata", JSON: true, NullZero: true},
+		{Name: "reviewed_at", Quoted: `"reviewed_at"`, Member: "reviewedAt", Timestamp: true, NullZero: true},
+		{Name: "settles_at", Quoted: `"settles_at"`, Member: "settlesAt", NullZero: true},
+		{Name: "created_at", Quoted: `"created_at"`, Member: "createdAt", Timestamp: true, Auto: true},
+		{Name: "created_by", Quoted: `"created_by"`, Member: "createdBy", UUID: true},
+		{Name: "updated_at", Quoted: `"updated_at"`, Member: "updatedAt", Timestamp: true, Auto: true},
+		{Name: "updated_by", Quoted: `"updated_by"`, Member: "updatedBy", UUID: true},
+		{Name: "deleted_at", Quoted: `"deleted_at"`, Member: "deletedAt", Timestamp: true, NullZero: true},
+		{Name: "deleted_by", Quoted: `"deleted_by"`, Member: "deletedBy", UUID: true, NullZero: true},
 	},
-	st: sqliteStatements{
-		columns:             `"id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`,
-		qualifiedColumns:    `"entry"."id", "entry"."account_id", "entry"."transfer_id", "entry"."amount_cents", "entry"."booked_on", "entry"."kind", "entry"."memo", "entry"."external_id", "entry"."tags", "entry"."metadata", "entry"."reviewed_at", "entry"."settles_at", "entry"."created_at", "entry"."created_by", "entry"."updated_at", "entry"."updated_by", "entry"."deleted_at", "entry"."deleted_by"`,
-		getOne:              `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE id = ?1`,
-		getMany:             `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE id IN (%s)`,
-		live:                ` AND deleted_at IS NULL`,
-		liveWhere:           ` WHERE deleted_at IS NULL`,
-		liveCondition:       `entry.deleted_at IS NULL`,
-		deleted:             ` AND deleted_at IS NOT NULL`,
-		deletedCondition:    `entry.deleted_at IS NOT NULL`,
-		findOne:             `SELECT %s FROM entry%s%s LIMIT 1`,
-		findMany:            `SELECT %s FROM entry%s%s%s`,
-		count:               `SELECT COUNT(*) FROM entry%s`,
-		page:                `SELECT %s FROM entry%s%s LIMIT %d`,
-		pageAfterKey:        `entry.id %s %s`,
-		pageAfter:           `(%s, entry.id) %s ((SELECT %s FROM entry AS page_key WHERE page_key.id = %s), %s)`,
-		pageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM entry AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, entry.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS entry`,
-		pageOrder:           ` ORDER BY %s %s`,
-		pageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
-		pageTiebreak:        `, entry.id %s`,
-		pageKeyExists:       `SELECT EXISTS (SELECT 1 FROM entry WHERE entry.id = ?1)`,
-		insert:              `INSERT INTO entry (%s) VALUES (%s) RETURNING %s`,
-		insertMany:          `INSERT INTO entry (%s) VALUES %s RETURNING %s`,
-		update:              `UPDATE entry SET %s WHERE id = ?%d`,
-		versionFence:        ` AND _version = ?%d`,
-		returning:           ` RETURNING "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`,
-		updateMany:          `UPDATE entry SET %s%s`,
-		updatedAt:           `updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-		updatedBy:           `updated_by = ?%d`,
-		upsert:              `INSERT INTO entry (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`,
-		softDelete:          `UPDATE entry SET deleted_at = ?1, deleted_by = ?2 WHERE id = ?3 AND deleted_at IS NULL`,
-		softDeleteIfVersion: `UPDATE entry SET deleted_at = ?1, deleted_by = ?2 WHERE id = ?3 AND _version = ?4 AND deleted_at IS NULL`,
-		softDeleteMany:      `UPDATE entry SET deleted_at = ?1, deleted_by = ?2%s`,
-		delete:              `DELETE FROM entry WHERE id = ?1`,
-		deleteIfVersion:     `DELETE FROM entry WHERE id = ?1 AND _version = ?2`,
-		deleteMany:          `DELETE FROM entry%s`,
-		version:             `SELECT _version FROM entry WHERE id = ?1 AND deleted_at IS NULL`,
+	Statements: sqlitert.Statements{
+		Columns:             `"id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`,
+		QualifiedColumns:    `"entry"."id", "entry"."account_id", "entry"."transfer_id", "entry"."amount_cents", "entry"."booked_on", "entry"."kind", "entry"."memo", "entry"."external_id", "entry"."tags", "entry"."metadata", "entry"."reviewed_at", "entry"."settles_at", "entry"."created_at", "entry"."created_by", "entry"."updated_at", "entry"."updated_by", "entry"."deleted_at", "entry"."deleted_by"`,
+		GetOne:              `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE id = ?1`,
+		GetMany:             `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE id IN (%s)`,
+		Live:                ` AND deleted_at IS NULL`,
+		LiveWhere:           ` WHERE deleted_at IS NULL`,
+		LiveCondition:       `entry.deleted_at IS NULL`,
+		Deleted:             ` AND deleted_at IS NOT NULL`,
+		DeletedCondition:    `entry.deleted_at IS NOT NULL`,
+		FindOne:             `SELECT %s FROM entry%s%s LIMIT 1`,
+		FindMany:            `SELECT %s FROM entry%s%s%s`,
+		Count:               `SELECT COUNT(*) FROM entry%s`,
+		Page:                `SELECT %s FROM entry%s%s LIMIT %d`,
+		PageAfterKey:        `entry.id %s %s`,
+		PageAfter:           `(%s, entry.id) %s ((SELECT %s FROM entry AS page_key WHERE page_key.id = %s), %s)`,
+		PageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM entry AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, entry.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, entry.id AS _page_key FROM entry WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS entry`,
+		PageOrder:           ` ORDER BY %s %s`,
+		PageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
+		PageTiebreak:        `, entry.id %s`,
+		PageKeyExists:       `SELECT EXISTS (SELECT 1 FROM entry WHERE entry.id = ?1)`,
+		Insert:              `INSERT INTO entry (%s) VALUES (%s) RETURNING %s`,
+		InsertMany:          `INSERT INTO entry (%s) VALUES %s RETURNING %s`,
+		Update:              `UPDATE entry SET %s WHERE id = ?%d`,
+		VersionFence:        ` AND _version = ?%d`,
+		Returning:           ` RETURNING "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`,
+		UpdateMany:          `UPDATE entry SET %s%s`,
+		UpdatedAt:           `updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		UpdatedBy:           `updated_by = ?%d`,
+		Upsert:              `INSERT INTO entry (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by"`,
+		SoftDelete:          `UPDATE entry SET deleted_at = ?1, deleted_by = ?2 WHERE id = ?3 AND deleted_at IS NULL`,
+		SoftDeleteIfVersion: `UPDATE entry SET deleted_at = ?1, deleted_by = ?2 WHERE id = ?3 AND _version = ?4 AND deleted_at IS NULL`,
+		SoftDeleteMany:      `UPDATE entry SET deleted_at = ?1, deleted_by = ?2%s`,
+		Delete:              `DELETE FROM entry WHERE id = ?1`,
+		DeleteIfVersion:     `DELETE FROM entry WHERE id = ?1 AND _version = ?2`,
+		DeleteMany:          `DELETE FROM entry%s`,
+		Version:             `SELECT _version FROM entry WHERE id = ?1 AND deleted_at IS NULL`,
 	},
 }
 
 // entrySQLiteUniqueKeys are the keys an upsert of Entry is keyed by on
 // SQLite, as sqlutil writes them (UniqueKey.SQLite).
-var entrySQLiteUniqueKeys = map[EntryUniqueKey]sqliteUniqueKey{
-	EntryUniqueById:                {conflict: `(id)`, keep: `id = entry.id`, rows: `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE (id) IN (VALUES %s)`, held: ``, columns: []string{`id`}},
-	EntryUniqueByAccountExternalId: {conflict: `(account_id, external_id) WHERE deleted_at IS NULL`, keep: `account_id = entry.account_id`, rows: `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE (account_id, external_id) IN (VALUES %s) AND (deleted_at IS NULL)`, held: ``, columns: []string{`account_id`, `external_id`}},
+var entrySQLiteUniqueKeys = map[EntryUniqueKey]sqlitert.UniqueKey{
+	EntryUniqueById:                {Conflict: `(id)`, Keep: `id = entry.id`, Rows: `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE (id) IN (VALUES %s)`, Held: ``, Columns: []string{`id`}},
+	EntryUniqueByAccountExternalId: {Conflict: `(account_id, external_id) WHERE deleted_at IS NULL`, Keep: `account_id = entry.account_id`, Rows: `SELECT "id", "account_id", "transfer_id", "amount_cents", "booked_on", "kind", "memo", "external_id", "tags", "metadata", "reviewed_at", "settles_at", "created_at", "created_by", "updated_at", "updated_by", "deleted_at", "deleted_by" FROM entry WHERE (account_id, external_id) IN (VALUES %s) AND (deleted_at IS NULL)`, Held: ``, Columns: []string{`account_id`, `external_id`}},
 }
 
 // q is what the repository reads and writes through: the open
@@ -964,12 +963,12 @@ func entrySQLiteMembers(fields EntryFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *EntrySQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields EntryFields, selected bool) ([]*types.Entry, error) {
+func (r *EntrySQLiteRepository) decode(ctx context.Context, records []*sqlitert.Row, fields EntryFields, selected bool) ([]*types.Entry, error) {
 	var keep map[string]bool
 	if selected {
 		keep = entrySQLiteMembers(fields)
 	}
-	rows, err := sqliteDecodeAll[types.Entry](records, keep)
+	rows, err := sqlitert.DecodeAll[types.Entry](records, keep)
 	if err != nil {
 		return nil, fmt.Errorf("read Entry: %w", err)
 	}
@@ -1076,11 +1075,11 @@ func (r *EntrySQLiteRepository) hydrate(ctx context.Context, rows []*types.Entry
 
 // GetOne retrieves a single Entry by ID
 func (r *EntrySQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *EntryGetOptions) (*types.Entry, error) {
-	key, err := entrySQLite.keyArg(id)
+	key, err := entrySQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
-	record, err := entrySQLite.one(ctx, r.q(), entrySQLite.st.getOne+entrySQLite.st.live, key)
+	record, err := entrySQLite.One(ctx, r.q(), entrySQLite.Statements.GetOne+entrySQLite.Statements.Live, key)
 	if err != nil {
 		return nil, err
 	}
@@ -1088,7 +1087,7 @@ func (r *EntrySQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUI
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -1110,13 +1109,13 @@ func (r *EntrySQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.Id
 			continue
 		}
 		seen[id] = true
-		key, err := entrySQLite.keyArg(id)
+		key, err := entrySQLite.KeyArg(id)
 		if err != nil {
 			return nil, err
 		}
 		keys = append(keys, key)
 	}
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -1124,8 +1123,8 @@ func (r *EntrySQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.Id
 		for i := range args {
 			placeholders[i] = fmt.Sprintf("?%d", i+1)
 		}
-		query := fmt.Sprintf(entrySQLite.st.getMany, strings.Join(placeholders, ", ")) + entrySQLite.st.live
-		read, err := entrySQLite.query(ctx, r.q(), query, args...)
+		query := fmt.Sprintf(entrySQLite.Statements.GetMany, strings.Join(placeholders, ", ")) + entrySQLite.Statements.Live
+		read, err := entrySQLite.Query(ctx, r.q(), query, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -1146,12 +1145,12 @@ func (r *EntrySQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.Id
 // where is the WHERE of filter, and the live rows alone unless
 // includeDeleted.
 func (r *EntrySQLiteRepository) where(filter *EntryFilter, args *[]any, includeDeleted bool) string {
-	return entrySQLite.where(filter.sqliteConditions(args), includeDeleted)
+	return entrySQLite.Where(filter.sqliteConditions(args), includeDeleted)
 }
 
 // orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
 func (r *EntrySQLiteRepository) orderByPlan(orderBy []EntryOrderBy) (string, string) {
-	return buildEntryOrderByPlan(orderBy, entrySQLite.quoted)
+	return buildEntryOrderByPlan(orderBy, entrySQLite.Quoted)
 }
 
 // FindOne retrieves the first Entry matching the filter
@@ -1165,16 +1164,16 @@ func (r *EntrySQLiteRepository) FindOne(ctx context.Context, filter *EntryFilter
 	if opts.DeletedOnly {
 		// The deleted rows alone, the last deleted first unless the options
 		// name an order (#1360).
-		where = entrySQLite.deletedWhere(where)
+		where = entrySQLite.DeletedWhere(where)
 		if len(opts.OrderBy) == 0 {
 			orderByClause = ` ORDER BY entry.deleted_at DESC, entry.id DESC`
 		}
 	}
-	record, err := entrySQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
+	record, err := entrySQLite.FindOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -1195,11 +1194,37 @@ func (r *EntrySQLiteRepository) findMany(ctx context.Context, partitionBy string
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted || opts.DeletedOnly)
+	if partitionBy != "" && opts.Limit == 0 {
+		// No per-parent cap. Read bounded pages, retaining the key just
+		// long enough to place the next page in the requested order.
+		joins, terms := buildEntryOrderByTerms(opts.OrderBy, entrySQLite.Quoted)
+		fields := opts.Fields
+		fields.Id = true
+		read := func(where, order string, args []any, limit int) ([]*types.Entry, error) {
+			records, _, err := entrySQLite.FindMany(ctx, r.q(), joins, where, order, "", args, limit, 0, true)
+			if err != nil {
+				return nil, err
+			}
+			return r.decode(ctx, records, fields, true)
+		}
+		rows, err := ormutil.ReadRelated(ormutil.Relation{
+			Table: entrySQLite.Quoted, Key: `entry.id`,
+			Joins: joins, Where: where, Terms: terms, SQLite: true,
+		}, args, read, func(last *types.Entry) (any, error) {
+			return entrySQLite.KeyArg(*last.Id)
+		})
+		if !entrySQLiteMembers(opts.Fields)["id"] {
+			for _, row := range rows {
+				row.Id = (types.Entry{}).Id
+			}
+		}
+		return rows, len(rows), err
+	}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
 	if opts.DeletedOnly {
 		// The deleted rows alone, the last deleted first unless the options
 		// name an order (#1360).
-		where = entrySQLite.deletedWhere(where)
+		where = entrySQLite.DeletedWhere(where)
 		if len(opts.OrderBy) == 0 {
 			orderByClause = ` ORDER BY entry.deleted_at DESC, entry.id DESC`
 		}
@@ -1207,7 +1232,7 @@ func (r *EntrySQLiteRepository) findMany(ctx context.Context, partitionBy string
 	if partitionBy != "" && orderByClause == "" {
 		orderByClause = " ORDER BY " + `entry.id` + " ASC"
 	}
-	records, total, err := entrySQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
+	records, total, err := entrySQLite.FindMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1218,7 +1243,8 @@ func (r *EntrySQLiteRepository) findMany(ctx context.Context, partitionBy string
 	return rows, total, nil
 }
 
-// findRelated reads a relation's rows with no count. Its callers set a Limit.
+// findRelated reads a relation's rows with no count. A zero Limit on a
+// has-many relation reads every page.
 func (r *EntrySQLiteRepository) findRelated(ctx context.Context, partitionBy string, filter *EntryFilter, opts *EntryFindOptions) ([]*types.Entry, error) {
 	related := *opts
 	related.SkipCount = true
@@ -1294,7 +1320,7 @@ func (r *EntrySQLiteRepository) FindPage(ctx context.Context, filter *EntryFilte
 		if _, err := opts.After.arg(); err != nil {
 			return nil, err
 		}
-		key, err := entrySQLite.keyArg(opts.After.Id)
+		key, err := entrySQLite.KeyArg(opts.After.Id)
 		if err != nil {
 			return nil, err
 		}
@@ -1304,15 +1330,15 @@ func (r *EntrySQLiteRepository) FindPage(ctx context.Context, filter *EntryFilte
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
 	if opts.DeletedOnly {
-		conditions = append(conditions, entrySQLite.st.deletedCondition)
+		conditions = append(conditions, entrySQLite.Statements.DeletedCondition)
 	}
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	var err error
 	if len(terms) == 1 {
-		records, err = entrySQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, includeDeleted, pageKeyTenant)
+		records, err = entrySQLite.Page(ctx, r.q(), conditions, args, sqlitert.Sort{SQL: terms[0].sql, Key: terms[0].key, Nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, includeDeleted, pageKeyTenant)
 	} else {
-		if entrySQLite.softDelete && !includeDeleted {
-			conditions = append(conditions, entrySQLite.st.liveCondition)
+		if entrySQLite.SoftDelete && !includeDeleted {
+			conditions = append(conditions, entrySQLite.Statements.LiveCondition)
 		}
 		if after != nil {
 			args = append(args, after)
@@ -1322,9 +1348,9 @@ func (r *EntrySQLiteRepository) FindPage(ctx context.Context, filter *EntryFilte
 				if terms[0].desc {
 					cmp = "<"
 				}
-				conditions = append(conditions, fmt.Sprintf(entrySQLite.st.pageAfterKey, cmp, placeholder))
+				conditions = append(conditions, fmt.Sprintf(entrySQLite.Statements.PageAfterKey, cmp, placeholder))
 			} else {
-				conditions = append(conditions, pageMultiAfter(entrySQLite.quoted, `page_key.id`, placeholder, keysetTerms))
+				conditions = append(conditions, pageMultiAfter(entrySQLite.Quoted, `page_key.id`, placeholder, keysetTerms))
 			}
 		}
 		where := ""
@@ -1332,9 +1358,9 @@ func (r *EntrySQLiteRepository) FindPage(ctx context.Context, filter *EntryFilte
 			where = " WHERE " + strings.Join(conditions, " AND ")
 		}
 		order := pageMultiOrder(terms, hasKey, `entry.id`)
-		records, err = entrySQLite.query(ctx, r.q(), fmt.Sprintf(entrySQLite.st.page, entrySQLite.st.qualifiedColumns, where, order, limit+1), args...)
+		records, err = entrySQLite.Query(ctx, r.q(), fmt.Sprintf(entrySQLite.Statements.Page, entrySQLite.Statements.QualifiedColumns, where, order, limit+1), args...)
 		if err == nil && len(records) == 0 && after != nil && !firstIsKey {
-			existsRows, existsErr := r.q().QueryContext(ctx, entrySQLite.st.pageKeyExists, after)
+			existsRows, existsErr := r.q().QueryContext(ctx, entrySQLite.Statements.PageKeyExists, after)
 			if existsErr != nil {
 				return nil, sqliteFailure(existsErr)
 			}
@@ -1359,7 +1385,7 @@ func (r *EntrySQLiteRepository) FindPage(ctx context.Context, filter *EntryFilte
 	if byDeletedAt && after != nil && len(records) == 0 {
 		// In the order of the deletes, a key whose row was restored since
 		// places no row, as one that no longer exists.
-		if err := entrySQLite.requireDeletedKey(ctx, r.q(), after); err != nil {
+		if err := entrySQLite.RequireDeletedKey(ctx, r.q(), after); err != nil {
 			return nil, err
 		}
 	}
@@ -1384,7 +1410,7 @@ func (r *EntrySQLiteRepository) FindPage(ctx context.Context, filter *EntryFilte
 // order; the SQL is run verbatim without appending automatic @audience or
 // soft-delete predicates.
 func (r *EntrySQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Entry, error) {
-	records, err := entrySQLite.query(ctx, r.q(), query, args...)
+	records, err := entrySQLite.Query(ctx, r.q(), query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query Entry rows: %w", err)
 	}
@@ -1414,15 +1440,15 @@ func (r *EntrySQLiteRepository) CreateOne(ctx context.Context, input *types.Entr
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
-	record, err := entrySQLite.inputOf(input)
+	record, err := entrySQLite.InputOf(input)
 	if err != nil {
 		return nil, fmt.Errorf("create Entry: %w", err)
 	}
-	written, err := entrySQLite.insert(ctx, r.q(), record)
+	written, err := entrySQLite.Insert(ctx, r.q(), record)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{written}, EntryFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{written}, EntryFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1432,25 +1458,25 @@ func (r *EntrySQLiteRepository) CreateOne(ctx context.Context, input *types.Entr
 // CreateMany inserts the rows in the inputs' order and returns them, in one
 // transaction: a statement per run of consecutive rows that write the same
 // columns, since a VALUES list on SQLite takes no DEFAULT, of at most 2047
-// rows, as many as SQLite binds the parameters of (sqliteTable.insertMany).
+// rows, as many as SQLite binds the parameters of (sqlitert.Table.InsertMany).
 func (r *EntrySQLiteRepository) CreateMany(ctx context.Context, inputs []*types.Entry) ([]*types.Entry, error) {
 	out := make([]*types.Entry, 0, len(inputs))
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]*sqliteRow, len(inputs))
+	records := make([]*sqlitert.Row, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
 		}
-		record, err := entrySQLite.inputOf(input)
+		record, err := entrySQLite.InputOf(input)
 		if err != nil {
 			return nil, fmt.Errorf("create Entry %d: %w", i, err)
 		}
 		records[i] = record
 	}
 	err := r.within(ctx, func(q sqliteQuerier) error {
-		written, err := entrySQLite.insertMany(ctx, q, records, 2047)
+		written, err := entrySQLite.InsertMany(ctx, q, records, 2047)
 		if err != nil {
 			return err
 		}
@@ -1475,7 +1501,7 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 		return nil, nil, nil, nil
 	}
 	if update.AccountID != nil {
-		value, err := entrySQLite.arg(*update.AccountID, 1)
+		value, err := entrySQLite.Arg(*update.AccountID, 1)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1490,7 +1516,7 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 		sets = append(sets, `transfer_id = NULL`)
 		compare, next = append(compare, `entry.transfer_id`), append(next, `NULL`)
 	} else if update.TransferID != nil {
-		value, err := entrySQLite.arg(*update.TransferID, 2)
+		value, err := entrySQLite.Arg(*update.TransferID, 2)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1499,7 +1525,7 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 		compare, next = append(compare, `entry.transfer_id`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.AmountCents != nil {
-		value, err := entrySQLite.arg(*update.AmountCents, 3)
+		value, err := entrySQLite.Arg(*update.AmountCents, 3)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1508,7 +1534,7 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 		compare, next = append(compare, `entry.amount_cents`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.BookedOn != nil {
-		value, err := entrySQLite.arg(*update.BookedOn, 4)
+		value, err := entrySQLite.Arg(*update.BookedOn, 4)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1517,7 +1543,7 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 		compare, next = append(compare, `entry.booked_on`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.Kind != nil {
-		value, err := entrySQLite.arg(*update.Kind, 5)
+		value, err := entrySQLite.Arg(*update.Kind, 5)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1532,7 +1558,7 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 		sets = append(sets, `memo = NULL`)
 		compare, next = append(compare, `entry.memo`), append(next, `NULL`)
 	} else if update.Memo != nil {
-		value, err := entrySQLite.arg(*update.Memo, 6)
+		value, err := entrySQLite.Arg(*update.Memo, 6)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1547,7 +1573,7 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 		sets = append(sets, `external_id = NULL`)
 		compare, next = append(compare, `entry.external_id`), append(next, `NULL`)
 	} else if update.ExternalId != nil {
-		value, err := entrySQLite.arg(*update.ExternalId, 7)
+		value, err := entrySQLite.Arg(*update.ExternalId, 7)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1556,7 +1582,7 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 		compare, next = append(compare, `entry.external_id`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.Tags != nil {
-		value, err := entrySQLite.arg(*update.Tags, 8)
+		value, err := entrySQLite.Arg(*update.Tags, 8)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1571,7 +1597,7 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 		sets = append(sets, `metadata = NULL`)
 		compare, next = append(compare, `entry.metadata`), append(next, `NULL`)
 	} else if update.Metadata != nil {
-		value, err := entrySQLite.arg(*update.Metadata, 9)
+		value, err := entrySQLite.Arg(*update.Metadata, 9)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1586,7 +1612,7 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 		sets = append(sets, `reviewed_at = NULL`)
 		compare, next = append(compare, `entry.reviewed_at`), append(next, `NULL`)
 	} else if update.ReviewedAt != nil {
-		value, err := entrySQLite.arg(*update.ReviewedAt, 10)
+		value, err := entrySQLite.Arg(*update.ReviewedAt, 10)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1601,7 +1627,7 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 		sets = append(sets, `settles_at = NULL`)
 		compare, next = append(compare, `entry.settles_at`), append(next, `NULL`)
 	} else if update.SettlesAt != nil {
-		value, err := entrySQLite.arg(*update.SettlesAt, 11)
+		value, err := entrySQLite.Arg(*update.SettlesAt, 11)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1616,10 +1642,10 @@ func (r *EntrySQLiteRepository) sets(update *EntryUpdate, args *[]any) (sets, co
 // acting user, or nil.
 func (r *EntrySQLiteRepository) updatedBy(ctx context.Context, update *EntryUpdate) (any, error) {
 	if update != nil && update.UpdatedBy != nil {
-		return entrySQLite.arg(*update.UpdatedBy, 15)
+		return entrySQLite.Arg(*update.UpdatedBy, 15)
 	}
 	if HasUserID(ctx) {
-		return entrySQLite.arg(GetUserID(ctx), 15)
+		return entrySQLite.Arg(GetUserID(ctx), 15)
 	}
 	return nil, nil
 }
@@ -1631,7 +1657,7 @@ func (r *EntrySQLiteRepository) stamped(ctx context.Context, update *EntryUpdate
 	if err != nil {
 		return nil, nil, err
 	}
-	sets, args = entrySQLite.stamp(sets, args, by)
+	sets, args = entrySQLite.Stamp(sets, args, by)
 	return sets, args, nil
 }
 
@@ -1652,15 +1678,15 @@ func (r *EntrySQLiteRepository) updateOne(ctx context.Context, id types.Identity
 	if len(sets) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
-	key, err := entrySQLite.keyArg(id)
+	key, err := entrySQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
-	record, err := entrySQLite.update(ctx, r.q(), key, sets, args, version, "")
+	record, err := entrySQLite.Update(ctx, r.q(), key, sets, args, version, "")
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, EntryFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, EntryFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1682,7 +1708,7 @@ func (r *EntrySQLiteRepository) UpdateMany(ctx context.Context, filter *EntryFil
 		return 0, fmt.Errorf("no fields to update")
 	}
 	where := r.where(filter, &args, false)
-	n, err := entrySQLite.exec(ctx, r.q(), fmt.Sprintf(entrySQLite.st.updateMany, strings.Join(sets, ", "), where), args...)
+	n, err := entrySQLite.Exec(ctx, r.q(), fmt.Sprintf(entrySQLite.Statements.UpdateMany, strings.Join(sets, ", "), where), args...)
 	if err != nil {
 		return 0, fmt.Errorf("failed to execute update: %w", err)
 	}
@@ -1696,7 +1722,7 @@ func (r *EntrySQLiteRepository) deletedBy(ctx context.Context) (any, error) {
 	if !HasUserID(ctx) {
 		return nil, ErrNoUserInContext
 	}
-	return entrySQLite.arg(GetUserID(ctx), 17)
+	return entrySQLite.Arg(GetUserID(ctx), 17)
 }
 
 // DeleteOne deletes the live row whose key is id, stamping it deleted.
@@ -1709,11 +1735,11 @@ func (r *EntrySQLiteRepository) deleteOne(ctx context.Context, id types.Identity
 	if err != nil {
 		return err
 	}
-	key, err := entrySQLite.keyArg(id)
+	key, err := entrySQLite.KeyArg(id)
 	if err != nil {
 		return err
 	}
-	return entrySQLite.deleteOne(ctx, r.q(), key, by, version)
+	return entrySQLite.DeleteOne(ctx, r.q(), key, by, version)
 }
 
 // DeleteMany deletes the live rows filter finds, stamping them deleted, and
@@ -1723,7 +1749,7 @@ func (r *EntrySQLiteRepository) DeleteMany(ctx context.Context, filter *EntryFil
 	if err != nil {
 		return 0, err
 	}
-	return entrySQLite.deleteMany(ctx, r.q(), filter.sqliteConditions, by)
+	return entrySQLite.DeleteMany(ctx, r.q(), filter.sqliteConditions, by)
 }
 
 // Restore brings back the deleted row whose key is id, with patch, own
@@ -1737,7 +1763,7 @@ func (r *EntrySQLiteRepository) restore(ctx context.Context, id types.IdentityUU
 	if patch == nil {
 		patch = &EntryUpdate{}
 	}
-	key, err := entrySQLite.keyArg(id)
+	key, err := entrySQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
@@ -1757,14 +1783,14 @@ func (r *EntrySQLiteRepository) restore(ctx context.Context, id types.IdentityUU
 		if err != nil {
 			return nil, err
 		}
-		sets, args = entrySQLite.stamp(sets, args, by)
+		sets, args = entrySQLite.Stamp(sets, args, by)
 	}
 	sets = append(sets, `deleted_at = NULL`, `deleted_by = NULL`)
-	record, err := entrySQLite.restore(ctx, r.q(), key, sets, args, version)
+	record, err := entrySQLite.Restore(ctx, r.q(), key, sets, args, version)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, EntryFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, EntryFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1773,11 +1799,11 @@ func (r *EntrySQLiteRepository) restore(ctx context.Context, id types.IdentityUU
 
 // HardDeleteOne removes the row whose key is id, deleted or not.
 func (r *EntrySQLiteRepository) HardDeleteOne(ctx context.Context, id types.IdentityUUID) error {
-	key, err := entrySQLite.keyArg(id)
+	key, err := entrySQLite.KeyArg(id)
 	if err != nil {
 		return err
 	}
-	return entrySQLite.hardDelete(ctx, r.q(), key)
+	return entrySQLite.HardDelete(ctx, r.q(), key)
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1803,7 +1829,7 @@ func (r *EntrySQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 			return err
 		}
 		plainUpdate := update
-		record, err := entrySQLite.inputOf(input)
+		record, err := entrySQLite.InputOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert Entry: %w", err)
 		}
@@ -1817,15 +1843,15 @@ func (r *EntrySQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 				return err
 			}
 		}
-		upserted, err := entrySQLite.upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
+		upserted, err := entrySQLite.Upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, EntryFields{}, false)
+		rows, err := r.decode(ctx, []*sqlitert.Row{upserted.Record}, EntryFields{}, false)
 		if err != nil {
 			return err
 		}
-		row, status := rows[0], upserted.status
+		row, status := rows[0], upserted.Status
 		out = UpsertResult[*types.Entry]{Row: row, Status: status}
 		return nil
 	})
@@ -1838,7 +1864,7 @@ func (r *EntrySQLiteRepository) UpsertOneResult(ctx context.Context, input *type
 // did with it, in the inputs' order (D89): sqlutil's SQLite upsert, a batch
 // of opts.Batch rows or as many as SQLite binds the parameters of, in one
 // transaction, which the rows that hold each batch's keys are read in
-// before and after it (sqliteTable.upsertMany). One whose update names no
+// before and after it (sqlitert.Table.UpsertMany). One whose update names no
 // field updates nothing, and reads each row a key holds back. A
 // soft-deleted row that holds a key is left as it is, and UpsertMany
 // returns ErrNotFound. Two inputs of one batch that hold one key are refused,
@@ -1883,39 +1909,39 @@ func (r *EntrySQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.
 	// The columns update names, a relation by its key's column.
 	named := entrySQLiteMembers(update)
 	var set []int
-	for i := range entrySQLite.columns {
-		if c := &entrySQLite.columns[i]; named[c.member] && !c.key && !c.auto {
+	for i := range entrySQLite.Columns {
+		if c := &entrySQLite.Columns[i]; named[c.Member] && !c.Key && !c.Auto {
 			set = append(set, i)
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]*sqliteRow, len(inputs))
+		records := make([]*sqlitert.Row, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
 			}
-			record, err := sqliteMembersOf(input)
+			record, err := sqlitert.MembersOf(input)
 			if err != nil {
 				return fmt.Errorf("upsert Entry %d: %w", i, err)
 			}
 			records[i] = record
 		}
-		upserted, err := entrySQLite.upsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
+		upserted, err := entrySQLite.UpsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
 			return r.stamped(ctx, nil, sets, args)
 		})
 		if err != nil {
 			return err
 		}
-		written := make([]*sqliteRow, len(upserted))
+		written := make([]*sqlitert.Row, len(upserted))
 		for i, u := range upserted {
-			written[i] = u.record
+			written[i] = u.Record
 		}
 		rows, err := r.decode(ctx, written, EntryFields{}, false)
 		if err != nil {
 			return err
 		}
 		for i, row := range rows {
-			status := upserted[i].status
+			status := upserted[i].Status
 			out = append(out, UpsertResult[*types.Entry]{Row: row, Status: status})
 		}
 		return nil

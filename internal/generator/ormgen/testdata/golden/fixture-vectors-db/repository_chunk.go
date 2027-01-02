@@ -13,6 +13,7 @@ import (
 	types "example.com/schemas/types/go/fixture-vectors-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // ChunkRepository provides database operations for Chunk
@@ -89,8 +90,16 @@ func resolveChunkOrderBy(order ChunkOrderBy, parentAlias, pathPrefix string, inh
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildChunkOrderByPlan(orderBy []ChunkOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildChunkOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildChunkOrderByTerms(orderBy []ChunkOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -100,9 +109,9 @@ func buildChunkOrderByPlan(orderBy []ChunkOrderBy, quotedTable string) (string, 
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildChunkOrderByClause builds an ORDER BY clause for Chunk.
@@ -368,19 +377,46 @@ func (r *ChunkRepository) findRelated(ctx context.Context, filter *ChunkFilter, 
 	if err := validateFields(fieldStrings, ChunkAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "NoteChunk")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildChunkOrderByPlan(opts.OrderBy, `"NoteChunk"`)
+	orderJoins, terms := buildChunkOrderByTerms(opts.OrderBy, `"NoteChunk"`)
 	if !opts.IncludeDeleted {
 		whereClause = appendLiveWhere(whereClause, " WHERE \"removedAt\" IS NULL", " AND \"removedAt\" IS NULL", `"NoteChunk"."removedAt" IS NULL`, orderJoins != "")
 	}
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM "NoteChunk"%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields, nil)
+	read := func(where, order string, values []any, limit int) ([]*types.Chunk, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM "NoteChunk"%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields, nil)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `"NoteChunk"`, Key: `"NoteChunk".id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Chunk) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Chunk{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -735,38 +771,38 @@ func (r *ChunkRepository) insertColumns(input *types.Chunk, operation string, in
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := chunkUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"chunkText"`}
-		cell.value = input.Text
-		cell.set = true
+		cell := batchInsertCell{Column: `"chunkText"`}
+		cell.Value = input.Text
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"chunkVector"`}
-		cell.value = vectorValue(input.Embedding)
-		cell.set = true
+		cell := batchInsertCell{Column: `"chunkVector"`}
+		cell.Value = vectorValue(input.Embedding)
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `note`}
+		cell := batchInsertCell{Column: `note`}
 		if !reflect.ValueOf(input.Note).IsZero() {
-			cell.value = input.Note
-			cell.set = true
+			cell.Value = input.Note
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"removedAt"`}
+		cell := batchInsertCell{Column: `"removedAt"`}
 		if input.DeletedAt != nil {
-			cell.value = time.Time(*input.DeletedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.DeletedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -779,30 +815,30 @@ func (r *ChunkRepository) insertColumns(input *types.Chunk, operation string, in
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *ChunkRepository) updateSets(ctx context.Context, update *ChunkUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Text != nil {
-		out.set(`"chunkText" = $%d`, `"NoteChunk"."chunkText"`, `$%d`, *update.Text)
+		out.Set(`"chunkText" = $%d`, `"NoteChunk"."chunkText"`, `$%d`, *update.Text)
 	}
 	if update.Embedding != nil {
-		out.set(`"chunkVector" = $%d`, `"NoteChunk"."chunkVector"`, `$%d`, vectorValue(*update.Embedding))
+		out.Set(`"chunkVector" = $%d`, `"NoteChunk"."chunkVector"`, `$%d`, vectorValue(*update.Embedding))
 	}
 	if update.Note != nil && update.NoteSetNull {
 		return nil, fmt.Errorf("note cannot be updated with both value and null assignment")
 	}
 	if update.NoteSetNull {
-		out.setNull(`note = NULL`, `"NoteChunk".note`, `NULL`)
+		out.SetNull(`note = NULL`, `"NoteChunk".note`, `NULL`)
 	} else if update.Note != nil {
-		out.set(`note = $%d`, `"NoteChunk".note`, `$%d`, *update.Note)
+		out.Set(`note = $%d`, `"NoteChunk".note`, `$%d`, *update.Note)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	if mode == restoreUpdate {
-		out.clauses = append(out.clauses, `"removedAt" = NULL`)
+		out.Clauses = append(out.Clauses, `"removedAt" = NULL`)
 	}
 	return out, nil
 }
@@ -1036,9 +1072,9 @@ func (r *ChunkRepository) upsertRow(ctx context.Context, input *types.Chunk, on 
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1206,7 +1242,7 @@ func (r *ChunkRepository) upsertBatches(ctx context.Context, inputs []*types.Chu
 		matched := make([]*UpsertResult[*types.Chunk], len(prepared))
 		for n, row := range returned {
 			text, ok := chunkKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Chunk wrote a row whose %s no input holds", string(on))
 			}
@@ -1622,14 +1658,17 @@ func (r *ChunkRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	if update == nil {
 		update = &ChunkUpdate{}
 	}
+	invalid := func(err error) (*types.Chunk, error) {
+		return nil, err
+	}
 	// A restore is a delete undone, so it asks for who does it as one does.
 	if restore && !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+		return invalid(ErrNoUserInContext)
 	}
 	// Each encrypted field the update sets, sealed for the row (D85).
 	sealedUpdate, sealErr := r.sealUpdate(id, update)
 	if sealErr != nil {
-		return nil, fmt.Errorf("update Chunk: %w", sealErr)
+		return invalid(fmt.Errorf("update Chunk: %w", sealErr))
 	}
 	update = sealedUpdate
 	mode := singleUpdate
@@ -1638,11 +1677,11 @@ func (r *ChunkRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	}
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1659,7 +1698,6 @@ func (r *ChunkRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	} else {
 		query += " AND \"removedAt\" IS NULL"
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "chunkText", "chunkVector", "note", "removedAt"`
 
@@ -1694,7 +1732,7 @@ func (r *ChunkRepository) UpdateMany(ctx context.Context, filter *ChunkFilter, u
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1736,7 +1774,6 @@ func (r *ChunkRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) 
 	}
 	query := `UPDATE "NoteChunk" SET "removedAt" = $1 WHERE id = $2 AND "removedAt" IS NULL`
 	queryArgs := []interface{}{time.Now(), id.ToUUID()}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
@@ -1790,7 +1827,6 @@ func (r *ChunkRepository) DeleteMany(ctx context.Context, filter *ChunkFilter) (
 func (r *ChunkRepository) HardDeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM "NoteChunk" WHERE id = $1`
 	queryArgs := []interface{}{id.ToUUID()}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {

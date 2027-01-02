@@ -10,6 +10,7 @@ import (
 	types "example.com/schemas/types/go/fixture-merge-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // CustomerProfileRepository provides database operations for CustomerProfile
@@ -79,7 +80,7 @@ func resolveCustomerProfileOrderBy(order CustomerProfileOrderBy, parentAlias, pa
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `customer_id`, `customer`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `customer_id`, `customer`, `id`, ``)
 		return resolveCustomerOrderBy(*order.Customer, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -90,8 +91,16 @@ func resolveCustomerProfileOrderBy(order CustomerProfileOrderBy, parentAlias, pa
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildCustomerProfileOrderByPlan(orderBy []CustomerProfileOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildCustomerProfileOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildCustomerProfileOrderByTerms(orderBy []CustomerProfileOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -101,9 +110,9 @@ func buildCustomerProfileOrderByPlan(orderBy []CustomerProfileOrderBy, quotedTab
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildCustomerProfileOrderByClause builds an ORDER BY clause for CustomerProfile.
@@ -431,16 +440,43 @@ func (r *CustomerProfileRepository) findRelated(ctx context.Context, filter *Cus
 	if err := validateFields(fieldStrings, CustomerProfileAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "customer_profile")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildCustomerProfileOrderByPlan(opts.OrderBy, `customer_profile`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM customer_profile%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildCustomerProfileOrderByTerms(opts.OrderBy, `customer_profile`)
+	read := func(where, order string, values []any, limit int) ([]*types.CustomerProfile, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM customer_profile%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `customer_profile`, Key: `customer_profile.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.CustomerProfile) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.CustomerProfile{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -782,27 +818,27 @@ func (r *CustomerProfileRepository) insertColumns(input *types.CustomerProfile) 
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := customerProfileUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `bio`}
-		cell.value = input.Bio
-		cell.set = true
+		cell := batchInsertCell{Column: `bio`}
+		cell.Value = input.Bio
+		cell.Set = true
 		row = append(row, cell)
 	}
 
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: customer (FK: customer_id)
 	{
-		cell := batchInsertCell{column: `customer_id`}
+		cell := batchInsertCell{Column: `customer_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := customerProfileUUIDValue(input.Customer.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -813,19 +849,19 @@ func (r *CustomerProfileRepository) insertColumns(input *types.CustomerProfile) 
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *CustomerProfileRepository) updateSets(ctx context.Context, update *CustomerProfileUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Bio != nil {
-		out.set(`bio = $%d`, `customer_profile.bio`, `$%d`, *update.Bio)
+		out.Set(`bio = $%d`, `customer_profile.bio`, `$%d`, *update.Bio)
 	}
 	// Handle relationship foreign key: customer
 	if update.CustomerID != nil {
-		out.set(`customer_id = $%d`, `customer_profile.customer_id`, `$%d`, update.CustomerID.ToUUID())
+		out.Set(`customer_id = $%d`, `customer_profile.customer_id`, `$%d`, update.CustomerID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1041,9 +1077,9 @@ func (r *CustomerProfileRepository) upsertRow(ctx context.Context, input *types.
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1206,7 +1242,7 @@ func (r *CustomerProfileRepository) upsertBatches(ctx context.Context, inputs []
 		matched := make([]*UpsertResult[*types.CustomerProfile], len(prepared))
 		for n, row := range returned {
 			text, ok := customerProfileKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of CustomerProfile wrote a row whose %s no input holds", string(on))
 			}
@@ -1440,14 +1476,17 @@ func (r *CustomerProfileRepository) UpdateOne(ctx context.Context, id types.Iden
 	if update == nil {
 		update = &CustomerProfileUpdate{}
 	}
+	invalid := func(err error) (*types.CustomerProfile, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1459,7 +1498,6 @@ func (r *CustomerProfileRepository) UpdateOne(ctx context.Context, id types.Iden
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "customer_id", "bio"`
 
@@ -1489,7 +1527,7 @@ func (r *CustomerProfileRepository) UpdateMany(ctx context.Context, filter *Cust
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1522,13 +1560,13 @@ func (r *CustomerProfileRepository) UpdateMany(ctx context.Context, filter *Cust
 // DeleteOne permanently deletes a single CustomerProfile record by ID
 func (r *CustomerProfileRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM customer_profile WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

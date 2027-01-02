@@ -102,7 +102,7 @@ const documentPageQuery = "SELECT d.id, d.title\n    FROM document d\n    WHERE 
 
 // documentPageAudience are the :audience marks of the query documentPage (#735), by the n of their %A{n}: each table's audience through its alias.
 var documentPageAudience = []accessTable{
-	{effective: `d.effective_audience`, agents: `d.effective_agents`},
+	{Effective: `d.effective_audience`, Agents: `d.effective_agents`},
 }
 
 // documentPageFirstPage and documentPagePageAfter read a page of the query documentPage, the first and the one after a key, their %d the rows to read.
@@ -196,8 +196,8 @@ const folderDocumentsQuery = "SELECT d.id, d.title, f.\"name\" AS folder_name\n 
 
 // folderDocumentsAudience are the :audience marks of the query folderDocuments (#735), by the n of their %A{n}: each table's audience through its alias.
 var folderDocumentsAudience = []accessTable{
-	{effective: `f.effective_audience`, agents: `f.effective_agents`},
-	{effective: `d.effective_audience`, agents: `d.effective_agents`},
+	{Effective: `f.effective_audience`, Agents: `f.effective_agents`},
+	{Effective: `d.effective_audience`, Agents: `d.effective_agents`},
 }
 
 // FolderDocuments runs the query folderDocuments.
@@ -250,7 +250,7 @@ const listedDocumentsQuery = "SELECT l.id, l.title\n    FROM document_list l\n  
 
 // listedDocumentsAudience are the :audience marks of the query listedDocuments (#735), by the n of their %A{n}: each table's audience through its alias.
 var listedDocumentsAudience = []accessTable{
-	{effective: `document.effective_audience`, agents: `document.effective_agents`, probe: `l.id IN (SELECT document.id FROM document%s)`},
+	{Effective: `document.effective_audience`, Agents: `document.effective_agents`, Probe: `l.id IN (SELECT document.id FROM document%s)`},
 }
 
 // ListedDocuments runs the query listedDocuments.
@@ -301,7 +301,7 @@ const visibleDocumentsQuery = "SELECT d.id, d.title\n    FROM document d\n    WH
 
 // visibleDocumentsAudience are the :audience marks of the query visibleDocuments (#735), by the n of their %A{n}: each table's audience through its alias.
 var visibleDocumentsAudience = []accessTable{
-	{effective: `d.effective_audience`, agents: `d.effective_agents`},
+	{Effective: `d.effective_audience`, Agents: `d.effective_agents`},
 }
 
 // VisibleDocuments runs the query visibleDocuments.

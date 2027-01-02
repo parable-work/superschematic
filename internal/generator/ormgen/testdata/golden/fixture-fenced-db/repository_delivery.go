@@ -12,6 +12,7 @@ import (
 	types "example.com/schemas/types/go/fixture-fenced-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // DeliveryRepository provides database operations for Delivery
@@ -99,7 +100,7 @@ func resolveDeliveryOrderBy(order DeliveryOrderBy, parentAlias, pathPrefix strin
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `courier_id`, `courier`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `courier_id`, `courier`, `id`, ``)
 		return resolveCourierOrderBy(*order.Courier, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -110,8 +111,16 @@ func resolveDeliveryOrderBy(order DeliveryOrderBy, parentAlias, pathPrefix strin
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildDeliveryOrderByPlan(orderBy []DeliveryOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildDeliveryOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildDeliveryOrderByTerms(orderBy []DeliveryOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -121,9 +130,9 @@ func buildDeliveryOrderByPlan(orderBy []DeliveryOrderBy, quotedTable string) (st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildDeliveryOrderByClause builds an ORDER BY clause for Delivery.
@@ -451,16 +460,43 @@ func (r *DeliveryRepository) findRelated(ctx context.Context, filter *DeliveryFi
 	if err := validateFields(fieldStrings, DeliveryAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "delivery")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildDeliveryOrderByPlan(opts.OrderBy, `delivery`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM delivery%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildDeliveryOrderByTerms(opts.OrderBy, `delivery`)
+	read := func(where, order string, values []any, limit int) ([]*types.Delivery, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM delivery%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `delivery`, Key: `delivery.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Delivery) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Delivery{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -838,50 +874,50 @@ func (r *DeliveryRepository) insertColumns(input *types.Delivery) (*types.Delive
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := deliveryUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `address`}
-		cell.value = input.Address
-		cell.set = true
+		cell := batchInsertCell{Column: `address`}
+		cell.Value = input.Address
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `plan_version`}
-		cell.value = input.PlanVersion
-		cell.set = true
+		cell := batchInsertCell{Column: `plan_version`}
+		cell.Value = input.PlanVersion
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `attempts`}
-		cell.value = input.Attempts
-		cell.set = true
+		cell := batchInsertCell{Column: `attempts`}
+		cell.Value = input.Attempts
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `proof`}
+		cell := batchInsertCell{Column: `proof`}
 		if !reflect.ValueOf(input.Proof).IsZero() {
-			cell.value = input.Proof
-			cell.set = true
+			cell.Value = input.Proof
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `run_version`}
-		cell.value = input.RunVersion
-		cell.set = true
+		cell := batchInsertCell{Column: `run_version`}
+		cell.Value = input.RunVersion
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `note`}
+		cell := batchInsertCell{Column: `note`}
 		if !reflect.ValueOf(input.Note).IsZero() {
-			cell.value = input.Note
-			cell.set = true
+			cell.Value = input.Note
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -889,11 +925,11 @@ func (r *DeliveryRepository) insertColumns(input *types.Delivery) (*types.Delive
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: courier (FK: courier_id)
 	{
-		cell := batchInsertCell{column: `courier_id`}
+		cell := batchInsertCell{Column: `courier_id`}
 		var zeroId types.IdentityUUID
 		if input.Courier != nil {
 			if relID, ok := deliveryUUIDValue(input.Courier.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		row = append(row, cell)
@@ -905,56 +941,56 @@ func (r *DeliveryRepository) insertColumns(input *types.Delivery) (*types.Delive
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *DeliveryRepository) updateSets(ctx context.Context, update *DeliveryUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Address != nil {
-		out.set(`address = $%d`, `delivery.address`, `$%d`, *update.Address)
+		out.Set(`address = $%d`, `delivery.address`, `$%d`, *update.Address)
 	}
 	if update.PlanVersion != nil {
-		out.set(`plan_version = $%d`, `delivery.plan_version`, `$%d`, *update.PlanVersion)
+		out.Set(`plan_version = $%d`, `delivery.plan_version`, `$%d`, *update.PlanVersion)
 	}
 	if update.Attempts != nil {
-		out.set(`attempts = $%d`, `delivery.attempts`, `$%d`, *update.Attempts)
+		out.Set(`attempts = $%d`, `delivery.attempts`, `$%d`, *update.Attempts)
 	}
 	if update.Proof != nil && update.ProofSetNull {
 		return nil, fmt.Errorf("proof cannot be updated with both value and null assignment")
 	}
 	if update.ProofSetNull {
-		out.setNull(`proof = NULL`, `delivery.proof`, `NULL`)
+		out.SetNull(`proof = NULL`, `delivery.proof`, `NULL`)
 	} else if update.Proof != nil {
-		out.set(`proof = $%d`, `delivery.proof`, `$%d`, *update.Proof)
+		out.Set(`proof = $%d`, `delivery.proof`, `$%d`, *update.Proof)
 	}
 	if update.RunVersion != nil {
-		out.set(`run_version = $%d`, `delivery.run_version`, `$%d`, *update.RunVersion)
+		out.Set(`run_version = $%d`, `delivery.run_version`, `$%d`, *update.RunVersion)
 	}
 	if update.Note != nil && update.NoteSetNull {
 		return nil, fmt.Errorf("note cannot be updated with both value and null assignment")
 	}
 	if update.NoteSetNull {
-		out.setNull(`note = NULL`, `delivery.note`, `NULL`)
+		out.SetNull(`note = NULL`, `delivery.note`, `NULL`)
 	} else if update.Note != nil {
-		out.set(`note = $%d`, `delivery.note`, `$%d`, *update.Note)
+		out.Set(`note = $%d`, `delivery.note`, `$%d`, *update.Note)
 	}
 	// Handle relationship foreign key: courier
 	if update.CourierID != nil && update.CourierIDSetNull {
 		return nil, fmt.Errorf("courier_id cannot be updated with both value and null assignment")
 	}
 	if update.CourierIDSetNull {
-		out.setNull(`courier_id = NULL`, `delivery.courier_id`, `NULL`)
+		out.SetNull(`courier_id = NULL`, `delivery.courier_id`, `NULL`)
 	} else if update.CourierID != nil {
-		out.set(`courier_id = $%d`, `delivery.courier_id`, `$%d`, update.CourierID.ToUUID())
+		out.Set(`courier_id = $%d`, `delivery.courier_id`, `$%d`, update.CourierID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	// Restoring without a patch keeps the original stamps.
-	if mode != restoreUpdate || out.assigned > 0 {
-		out.clauses = append(out.clauses, "updated_at = statement_timestamp()")
+	if mode != restoreUpdate || out.Assigned > 0 {
+		out.Clauses = append(out.Clauses, "updated_at = statement_timestamp()")
 	}
-	out.clauses = append(out.clauses, fenceBumps(deliveryFences, out.clauses)...)
+	out.Clauses = append(out.Clauses, fenceBumps(deliveryFences, out.Clauses)...)
 	return out, nil
 }
 
@@ -1188,9 +1224,9 @@ func (r *DeliveryRepository) upsertRow(ctx context.Context, input *types.Deliver
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1385,7 +1421,7 @@ func (r *DeliveryRepository) upsertBatches(ctx context.Context, inputs []*types.
 		matched := make([]*UpsertResult[*types.Delivery], len(prepared))
 		for n, row := range returned {
 			text, ok := deliveryKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Delivery wrote a row whose %s no input holds", string(on))
 			}
@@ -1685,14 +1721,17 @@ func (r *DeliveryRepository) updateOne(ctx context.Context, id types.IdentityUUI
 	if update == nil {
 		update = &DeliveryUpdate{}
 	}
+	invalid := func(err error) (*types.Delivery, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	if fence != nil && !fenceAssigned(setClauses, fence.column) {
 		setClauses = append(setClauses, fence.bump)
@@ -1712,7 +1751,6 @@ func (r *DeliveryRepository) updateOne(ctx context.Context, id types.IdentityUUI
 		values = append(values, fence.value)
 		query += fmt.Sprintf(fence.where, paramNum)
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "address", "courier_id", "plan_version", "attempts", "proof", "run_version", "note", "updated_at"`
 
@@ -1748,7 +1786,7 @@ func (r *DeliveryRepository) UpdateMany(ctx context.Context, filter *DeliveryFil
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1781,13 +1819,13 @@ func (r *DeliveryRepository) UpdateMany(ctx context.Context, filter *DeliveryFil
 // DeleteOne permanently deletes a single Delivery record by ID
 func (r *DeliveryRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM delivery WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

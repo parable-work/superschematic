@@ -266,14 +266,6 @@ func sourceLive(table *sqlutil.TableModel) string {
 	return table.Quoted + "." + table.AuditQuoted(sqlutil.AuditDeletedAt) + " IS NULL"
 }
 
-// RequiresSchemaRuntime reports whether go.mod requires the schema
-// runtime: for its fieldcrypt package, which seals and opens a schema's
-// Encrypted<T> fields (D85), or its access package, which holds the
-// principal a database with per-record access keeps its reads to (D180).
-func (o *ORMOutput) RequiresSchemaRuntime() bool {
-	return o.HasEncryptedFields || o.Access != nil || o.RowFeatures != nil || o.CrossTables != nil || o.Notifications != nil || len(o.AuditChains) > 0 || o.Share != "" || o.Sharing != nil
-}
-
 // IDList is a table's list of ids a row rule may name (#735): its field,
 // its Go name and its column qualified by the table. The filter keeps the
 // rows whose list holds an id by $n = ANY(column) on Postgres and an EXISTS

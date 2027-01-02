@@ -34,6 +34,7 @@ type logEntry struct {
 	tenant                   string
 	name                     string
 	eventID                  string
+	generated                bool // fresh for this publish, never a retry or bridge ID
 	subjectTable, subjectKey string
 	data                     any
 	at                       time.Time
@@ -85,7 +86,7 @@ func (l eventLog) append(ctx context.Context, r logRunner, now time.Time, e logE
 	d, t := r.dialectOf(), l.table
 	inTenant, tenantArgs := t.where(e.tenant)
 	eventID := EventRowID(e.eventID)
-	if e.eventID != "" {
+	if !e.generated && e.eventID != "" {
 		seq, found, err := value(ctx, r, "SELECT "+t.c("seq")+" AS v FROM "+t.name+" WHERE "+t.c("eventId")+" = ? AND "+t.c("name")+" = ?"+inTenant, append([]any{eventID, e.name}, tenantArgs...)...)
 		if err != nil {
 			return 0, false, fmt.Errorf("mcp: read the event log: %w", err)
@@ -98,13 +99,11 @@ func (l eventLog) append(ctx context.Context, r logRunner, now time.Time, e logE
 	if t.tenant != "" {
 		columns, values, args = t.tenant+", ", castIn(d, "?", "UUID")+", ", []any{e.tenant}
 	}
-	args = append(args, newRowID(), eventID, e.name, e.subjectTable, e.subjectKey, jsonArg(e.data), atIn(d, e.at))
-	of := ""
-	if t.tenant != "" {
-		of = " WHERE " + t.tenant + " = ?"
-		args = append(args, e.tenant)
-	}
-	seq, _, err := value(ctx, r, "INSERT INTO "+t.name+" ("+columns+t.c("id")+", "+t.c("seq")+", "+t.c("eventId")+", "+t.c("name")+", "+t.c("subjectTable")+", "+t.c("subjectKey")+", "+t.c("payloadJson")+", "+t.c("createdAt")+") SELECT "+values+castIn(d, "?", "UUID")+", COALESCE(MAX("+t.c("seq")+"), 0) + 1, "+castIn(d, "?", "UUID")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "JSONB")+", "+castIn(d, "?", "TIMESTAMPTZ")+" FROM "+t.name+of+" RETURNING "+t.c("seq")+" AS v",
+	head, headArgs := t.logEdge(e.tenant, true)
+	args = append(args, newRowID())
+	args = append(args, headArgs...)
+	args = append(args, eventID, e.name, e.subjectTable, e.subjectKey, jsonArg(e.data), atIn(d, e.at))
+	seq, _, err := value(ctx, r, "INSERT INTO "+t.name+" ("+columns+t.c("id")+", "+t.c("seq")+", "+t.c("eventId")+", "+t.c("name")+", "+t.c("subjectTable")+", "+t.c("subjectKey")+", "+t.c("payloadJson")+", "+t.c("createdAt")+") SELECT "+values+castIn(d, "?", "UUID")+", COALESCE("+head+", 0) + 1, "+castIn(d, "?", "UUID")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "TEXT")+", "+castIn(d, "?", "JSONB")+", "+castIn(d, "?", "TIMESTAMPTZ")+" RETURNING "+t.c("seq")+" AS v",
 		args...)
 	if err != nil {
 		return 0, false, fmt.Errorf("mcp: append to the event log: %w", err)

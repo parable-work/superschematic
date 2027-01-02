@@ -9,6 +9,7 @@ import (
 
 	types "example.com/schemas/types/go/fixture-version-graph-db"
 	"github.com/jackc/pgx/v5"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // PartReleasedRepository reads PartReleased, the released rows of Part. The
@@ -94,7 +95,7 @@ func resolvePartReleasedOrderBy(order PartReleasedOrderBy, parentAlias, pathPref
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
 		return resolveRecipeOrderBy(*order.Recipe, alias, nextPath, desc, state)
 	}
 	if order.Commit != nil {
@@ -102,7 +103,7 @@ func resolvePartReleasedOrderBy(order PartReleasedOrderBy, parentAlias, pathPref
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `commit_id`, `recipe_commit`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `commit_id`, `recipe_commit`, `id`, ``)
 		return resolveRecipeCommitOrderBy(*order.Commit, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -113,8 +114,16 @@ func resolvePartReleasedOrderBy(order PartReleasedOrderBy, parentAlias, pathPref
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildPartReleasedOrderByPlan(orderBy []PartReleasedOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildPartReleasedOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildPartReleasedOrderByTerms(orderBy []PartReleasedOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -124,9 +133,9 @@ func buildPartReleasedOrderByPlan(orderBy []PartReleasedOrderBy, quotedTable str
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildPartReleasedOrderByClause builds an ORDER BY clause for PartReleased.
@@ -542,16 +551,43 @@ func (r *PartReleasedRepository) findRelated(ctx context.Context, filter *PartRe
 	if err := validateFields(fieldStrings, PartReleasedAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_part_released")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildPartReleasedOrderByPlan(opts.OrderBy, `recipe_part_released`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM recipe_part_released%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildPartReleasedOrderByTerms(opts.OrderBy, `recipe_part_released`)
+	read := func(where, order string, values []any, limit int) ([]*types.PartReleased, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM recipe_part_released%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `recipe_part_released`, Key: `recipe_part_released.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.PartReleased) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.PartReleased{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of

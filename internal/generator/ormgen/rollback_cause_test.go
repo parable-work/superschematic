@@ -31,17 +31,19 @@ func TestRollbackErrorsKeepTheContextCause(t *testing.T) {
 	if err := WriteORM(output, dir); err != nil {
 		t.Fatal(err)
 	}
-	for file, sites := range map[string]int{"database.go": 1, "sqlite.go": 1, "transaction.go": 1, "upsert.go": 1} {
+	for file, call := range map[string]string{
+		"database.go":    "db.runTransaction(ctx, db.pool.Begin,",
+		"transaction.go": "ormutil.Transaction(ctx, begin, hooks,",
+		"upsert.go":      "db.runTransaction(ctx, db.pool.Begin,",
+		"sqlite.go":      "sqlitert.Within(ctx, db.db, opts, fn)",
+	} {
 		data, err := os.ReadFile(filepath.Join(dir, file))
 		if err != nil {
 			t.Fatal(err)
 		}
 		text := string(data)
-		if got := strings.Count(text, "rollbackErrorWithContextCause(rbErr, err)"); got < sites {
-			t.Errorf("%s words %d failed rollbacks through rollbackErrorWithContextCause, want at least %d", file, got, sites)
-		}
-		if strings.Count(text, `"failed to rollback transaction: %w (original error: %v)"`) != strings.Count(text, "func rollbackErrorWithContextCause(") {
-			t.Errorf("%s words a failed rollback outside rollbackErrorWithContextCause", file)
+		if !strings.Contains(text, call) || strings.Contains(text, "failed to rollback transaction:") {
+			t.Errorf("%s must handle rollback through %q", file, call)
 		}
 	}
 	if testing.Short() {

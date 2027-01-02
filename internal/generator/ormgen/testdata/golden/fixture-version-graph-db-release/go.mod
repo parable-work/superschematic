@@ -8,6 +8,7 @@ require (
 	github.com/parable-work/superscalar/go v0.0.0-20260928143325-10cf493f485e
 	github.com/parable-work/superschematic/ir v1.2.3
 	github.com/parable-work/superschematic/runtime/versiongraph/go v1.2.3
+	github.com/parable-work/superschematic/runtime/schema/go v1.2.3
 )
 
 require (
@@ -26,5 +27,6 @@ replace example.com/schemas/types/go/fixture-version-graph-db => ../../types/go/
 replace (
 	github.com/parable-work/superscalar/go => github.com/parable-work/superscalar/go v0.0.0-20260928143325-10cf493f485e
 	github.com/parable-work/superschematic/ir => github.com/parable-work/superschematic/ir v1.2.3
+	github.com/parable-work/superschematic/runtime/schema/go => github.com/parable-work/superschematic/runtime/schema/go v1.2.3
 	github.com/parable-work/superschematic/runtime/versiongraph/go => github.com/parable-work/superschematic/runtime/versiongraph/go v1.2.3
 )

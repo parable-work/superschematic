@@ -11,6 +11,8 @@ import (
 
 	types "example.com/schemas/types/go/fixture-workflow-db"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
+	sqlitert "github.com/parable-work/superschematic/runtime/schema/go/sqlite"
 )
 
 // ShipmentSQLiteRepository is Shipment's repository on SQLite (D116), the
@@ -139,39 +141,39 @@ func (f *ShipmentFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.StatusEnteredAt != nil {
 		if f.StatusEnteredAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.StatusEnteredAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.StatusEnteredAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`shipment.status_entered_at = ?%d`, len(*args)))
 		}
 		if f.StatusEnteredAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.StatusEnteredAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.StatusEnteredAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`shipment.status_entered_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.StatusEnteredAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.StatusEnteredAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.StatusEnteredAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`shipment.status_entered_at > ?%d`, len(*args)))
 		}
 		if f.StatusEnteredAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.StatusEnteredAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.StatusEnteredAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`shipment.status_entered_at >= ?%d`, len(*args)))
 		}
 		if f.StatusEnteredAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.StatusEnteredAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.StatusEnteredAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`shipment.status_entered_at < ?%d`, len(*args)))
 		}
 		if f.StatusEnteredAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.StatusEnteredAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.StatusEnteredAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`shipment.status_entered_at <= ?%d`, len(*args)))
 		}
 		if f.StatusEnteredAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.StatusEnteredAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.StatusEnteredAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`shipment.status_entered_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.StatusEnteredAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.StatusEnteredAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`shipment.status_entered_at <= ?%d`, len(*args)))
 		}
 		if len(f.StatusEnteredAt.In) > 0 {
 			placeholders := make([]string, len(f.StatusEnteredAt.In))
 			for i, value := range f.StatusEnteredAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`shipment.status_entered_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -179,7 +181,7 @@ func (f *ShipmentFilter) sqliteConditions(args *[]any) []string {
 		if len(f.StatusEnteredAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.StatusEnteredAt.NotIn))
 			for i, value := range f.StatusEnteredAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(shipment.status_entered_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -231,39 +233,39 @@ func (f *ShipmentFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.PaymentStatusEnteredAt != nil {
 		if f.PaymentStatusEnteredAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.PaymentStatusEnteredAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.PaymentStatusEnteredAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status_entered_at = ?%d`, len(*args)))
 		}
 		if f.PaymentStatusEnteredAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.PaymentStatusEnteredAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.PaymentStatusEnteredAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status_entered_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.PaymentStatusEnteredAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.PaymentStatusEnteredAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.PaymentStatusEnteredAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status_entered_at > ?%d`, len(*args)))
 		}
 		if f.PaymentStatusEnteredAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.PaymentStatusEnteredAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.PaymentStatusEnteredAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status_entered_at >= ?%d`, len(*args)))
 		}
 		if f.PaymentStatusEnteredAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.PaymentStatusEnteredAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.PaymentStatusEnteredAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status_entered_at < ?%d`, len(*args)))
 		}
 		if f.PaymentStatusEnteredAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.PaymentStatusEnteredAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.PaymentStatusEnteredAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status_entered_at <= ?%d`, len(*args)))
 		}
 		if f.PaymentStatusEnteredAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.PaymentStatusEnteredAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.PaymentStatusEnteredAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status_entered_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.PaymentStatusEnteredAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.PaymentStatusEnteredAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status_entered_at <= ?%d`, len(*args)))
 		}
 		if len(f.PaymentStatusEnteredAt.In) > 0 {
 			placeholders := make([]string, len(f.PaymentStatusEnteredAt.In))
 			for i, value := range f.PaymentStatusEnteredAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`shipment.payment_status_entered_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -271,7 +273,7 @@ func (f *ShipmentFilter) sqliteConditions(args *[]any) []string {
 		if len(f.PaymentStatusEnteredAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.PaymentStatusEnteredAt.NotIn))
 			for i, value := range f.PaymentStatusEnteredAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(shipment.payment_status_entered_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -343,11 +345,7 @@ func (f *ShipmentFilter) sqliteConditions(args *[]any) []string {
 	// a null among them none.
 	if f.Not != nil {
 		inner := f.Not.sqliteConditions(args)
-		if len(inner) == 0 {
-			conditions = append(conditions, "FALSE")
-		} else {
-			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
-		}
+		conditions = append(conditions, sqlitert.Not(inner))
 	}
 	// AllOf's filters' conditions are the filter's own, ANDed (D99).
 	for i := range f.AllOf {
@@ -379,63 +377,64 @@ func (f *ShipmentFilter) sqliteConditions(args *[]any) []string {
 
 // shipmentSQLite is Shipment's table on SQLite: its columns, as the row's JSON
 // holds each, and sqlutil's statements.
-var shipmentSQLite = &sqliteTable{
-	typeName:   "Shipment",
-	quoted:     `shipment`,
-	key:        0,
-	softDelete: false,
-	deletedBy:  false,
-	hasVersion: true,
-	columns: []sqliteColumn{
-		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
-		{name: "reference", quoted: `"reference"`, member: "reference"},
-		{name: "status", quoted: `"status"`, member: "status"},
-		{name: "status_entered_at", quoted: `"status_entered_at"`, member: "statusEnteredAt", timestamp: true, nullZero: true},
-		{name: "payment_status", quoted: `"payment_status"`, member: "paymentStatus"},
-		{name: "payment_status_entered_at", quoted: `"payment_status_entered_at"`, member: "paymentStatusEnteredAt", timestamp: true, nullZero: true},
-		{name: "_version", quoted: `"_version"`, member: "_version", auto: true},
+var shipmentSQLite = &sqlitert.Table{
+	Engine:     &sqliteEngine,
+	TypeName:   "Shipment",
+	Quoted:     `shipment`,
+	Key:        0,
+	SoftDelete: false,
+	DeletedBy:  false,
+	HasVersion: true,
+	Columns: []sqlitert.Column{
+		{Name: "id", Quoted: `"id"`, Member: "id", UUID: true, Key: true},
+		{Name: "reference", Quoted: `"reference"`, Member: "reference"},
+		{Name: "status", Quoted: `"status"`, Member: "status"},
+		{Name: "status_entered_at", Quoted: `"status_entered_at"`, Member: "statusEnteredAt", Timestamp: true, NullZero: true},
+		{Name: "payment_status", Quoted: `"payment_status"`, Member: "paymentStatus"},
+		{Name: "payment_status_entered_at", Quoted: `"payment_status_entered_at"`, Member: "paymentStatusEnteredAt", Timestamp: true, NullZero: true},
+		{Name: "_version", Quoted: `"_version"`, Member: "_version", Auto: true},
 	},
-	st: sqliteStatements{
-		columns:             `"id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version"`,
-		qualifiedColumns:    `"shipment"."id", "shipment"."reference", "shipment"."status", "shipment"."status_entered_at", "shipment"."payment_status", "shipment"."payment_status_entered_at", "shipment"."_version"`,
-		getOne:              `SELECT "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version" FROM shipment WHERE id = ?1`,
-		getMany:             `SELECT "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version" FROM shipment WHERE id IN (%s)`,
-		live:                ``,
-		liveWhere:           ``,
-		liveCondition:       ``,
-		findOne:             `SELECT %s FROM shipment%s%s LIMIT 1`,
-		findMany:            `SELECT %s FROM shipment%s%s%s`,
-		count:               `SELECT COUNT(*) FROM shipment%s`,
-		page:                `SELECT %s FROM shipment%s%s LIMIT %d`,
-		pageAfterKey:        `shipment.id %s %s`,
-		pageAfter:           `(%s, shipment.id) %s ((SELECT %s FROM shipment AS page_key WHERE page_key.id = %s), %s)`,
-		pageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM shipment AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, shipment.id AS _page_key FROM shipment WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, shipment.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, shipment.id AS _page_key FROM shipment WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, shipment.id AS _page_key FROM shipment WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS shipment`,
-		pageOrder:           ` ORDER BY %s %s`,
-		pageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
-		pageTiebreak:        `, shipment.id %s`,
-		pageKeyExists:       `SELECT EXISTS (SELECT 1 FROM shipment WHERE shipment.id = ?1)`,
-		insert:              `INSERT INTO shipment (%s) VALUES (%s) RETURNING %s`,
-		insertMany:          `INSERT INTO shipment (%s) VALUES %s RETURNING %s`,
-		update:              `UPDATE shipment SET %s, _version = _version + 1 WHERE id = ?%d`,
-		versionFence:        ` AND _version = ?%d`,
-		returning:           ` RETURNING "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version"`,
-		updateMany:          `UPDATE shipment SET %s%s`,
-		upsert:              `INSERT INTO shipment (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version"`,
-		softDelete:          ``,
-		softDeleteIfVersion: ``,
-		softDeleteMany:      ``,
-		delete:              `DELETE FROM shipment WHERE id = ?1`,
-		deleteIfVersion:     `DELETE FROM shipment WHERE id = ?1 AND _version = ?2`,
-		deleteMany:          `DELETE FROM shipment%s`,
-		version:             `SELECT _version FROM shipment WHERE id = ?1`,
+	Statements: sqlitert.Statements{
+		Columns:             `"id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version"`,
+		QualifiedColumns:    `"shipment"."id", "shipment"."reference", "shipment"."status", "shipment"."status_entered_at", "shipment"."payment_status", "shipment"."payment_status_entered_at", "shipment"."_version"`,
+		GetOne:              `SELECT "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version" FROM shipment WHERE id = ?1`,
+		GetMany:             `SELECT "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version" FROM shipment WHERE id IN (%s)`,
+		Live:                ``,
+		LiveWhere:           ``,
+		LiveCondition:       ``,
+		FindOne:             `SELECT %s FROM shipment%s%s LIMIT 1`,
+		FindMany:            `SELECT %s FROM shipment%s%s%s`,
+		Count:               `SELECT COUNT(*) FROM shipment%s`,
+		Page:                `SELECT %s FROM shipment%s%s LIMIT %d`,
+		PageAfterKey:        `shipment.id %s %s`,
+		PageAfter:           `(%s, shipment.id) %s ((SELECT %s FROM shipment AS page_key WHERE page_key.id = %s), %s)`,
+		PageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM shipment AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, shipment.id AS _page_key FROM shipment WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, shipment.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, shipment.id AS _page_key FROM shipment WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, shipment.id AS _page_key FROM shipment WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS shipment`,
+		PageOrder:           ` ORDER BY %s %s`,
+		PageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
+		PageTiebreak:        `, shipment.id %s`,
+		PageKeyExists:       `SELECT EXISTS (SELECT 1 FROM shipment WHERE shipment.id = ?1)`,
+		Insert:              `INSERT INTO shipment (%s) VALUES (%s) RETURNING %s`,
+		InsertMany:          `INSERT INTO shipment (%s) VALUES %s RETURNING %s`,
+		Update:              `UPDATE shipment SET %s, _version = _version + 1 WHERE id = ?%d`,
+		VersionFence:        ` AND _version = ?%d`,
+		Returning:           ` RETURNING "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version"`,
+		UpdateMany:          `UPDATE shipment SET %s%s`,
+		Upsert:              `INSERT INTO shipment (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s, _version = _version + 1%s RETURNING "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version"`,
+		SoftDelete:          ``,
+		SoftDeleteIfVersion: ``,
+		SoftDeleteMany:      ``,
+		Delete:              `DELETE FROM shipment WHERE id = ?1`,
+		DeleteIfVersion:     `DELETE FROM shipment WHERE id = ?1 AND _version = ?2`,
+		DeleteMany:          `DELETE FROM shipment%s`,
+		Version:             `SELECT _version FROM shipment WHERE id = ?1`,
 	},
 }
 
 // shipmentSQLiteUniqueKeys are the keys an upsert of Shipment is keyed by on
 // SQLite, as sqlutil writes them (UniqueKey.SQLite).
-var shipmentSQLiteUniqueKeys = map[ShipmentUniqueKey]sqliteUniqueKey{
-	ShipmentUniqueById:        {conflict: `(id)`, keep: `id = shipment.id`, rows: `SELECT "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version" FROM shipment WHERE (id) IN (VALUES %s)`, held: ``, columns: []string{`id`}},
-	ShipmentUniqueByReference: {conflict: `(reference)`, keep: `reference = shipment.reference`, rows: `SELECT "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version" FROM shipment WHERE (reference) IN (VALUES %s)`, held: ``, columns: []string{`reference`}},
+var shipmentSQLiteUniqueKeys = map[ShipmentUniqueKey]sqlitert.UniqueKey{
+	ShipmentUniqueById:        {Conflict: `(id)`, Keep: `id = shipment.id`, Rows: `SELECT "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version" FROM shipment WHERE (id) IN (VALUES %s)`, Held: ``, Columns: []string{`id`}},
+	ShipmentUniqueByReference: {Conflict: `(reference)`, Keep: `reference = shipment.reference`, Rows: `SELECT "id", "reference", "status", "status_entered_at", "payment_status", "payment_status_entered_at", "_version" FROM shipment WHERE (reference) IN (VALUES %s)`, Held: ``, Columns: []string{`reference`}},
 }
 
 // q is what the repository reads and writes through: the open
@@ -485,12 +484,12 @@ func shipmentSQLiteMembers(fields ShipmentFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *ShipmentSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields ShipmentFields, selected bool) ([]*types.Shipment, error) {
+func (r *ShipmentSQLiteRepository) decode(ctx context.Context, records []*sqlitert.Row, fields ShipmentFields, selected bool) ([]*types.Shipment, error) {
 	var keep map[string]bool
 	if selected {
 		keep = shipmentSQLiteMembers(fields)
 	}
-	rows, err := sqliteDecodeAll[types.Shipment](records, keep)
+	rows, err := sqlitert.DecodeAll[types.Shipment](records, keep)
 	if err != nil {
 		return nil, fmt.Errorf("read Shipment: %w", err)
 	}
@@ -499,11 +498,11 @@ func (r *ShipmentSQLiteRepository) decode(ctx context.Context, records []*sqlite
 
 // GetOne retrieves a single Shipment by ID
 func (r *ShipmentSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *ShipmentGetOptions) (*types.Shipment, error) {
-	key, err := shipmentSQLite.keyArg(id)
+	key, err := shipmentSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
-	record, err := shipmentSQLite.one(ctx, r.q(), shipmentSQLite.st.getOne+shipmentSQLite.st.live, key)
+	record, err := shipmentSQLite.One(ctx, r.q(), shipmentSQLite.Statements.GetOne+shipmentSQLite.Statements.Live, key)
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +510,7 @@ func (r *ShipmentSQLiteRepository) GetOne(ctx context.Context, id types.Identity
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -533,13 +532,13 @@ func (r *ShipmentSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types
 			continue
 		}
 		seen[id] = true
-		key, err := shipmentSQLite.keyArg(id)
+		key, err := shipmentSQLite.KeyArg(id)
 		if err != nil {
 			return nil, err
 		}
 		keys = append(keys, key)
 	}
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -547,8 +546,8 @@ func (r *ShipmentSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types
 		for i := range args {
 			placeholders[i] = fmt.Sprintf("?%d", i+1)
 		}
-		query := fmt.Sprintf(shipmentSQLite.st.getMany, strings.Join(placeholders, ", ")) + shipmentSQLite.st.live
-		read, err := shipmentSQLite.query(ctx, r.q(), query, args...)
+		query := fmt.Sprintf(shipmentSQLite.Statements.GetMany, strings.Join(placeholders, ", ")) + shipmentSQLite.Statements.Live
+		read, err := shipmentSQLite.Query(ctx, r.q(), query, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -569,12 +568,12 @@ func (r *ShipmentSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types
 // where is the WHERE of filter, and the live rows alone unless
 // includeDeleted.
 func (r *ShipmentSQLiteRepository) where(filter *ShipmentFilter, args *[]any, includeDeleted bool) string {
-	return shipmentSQLite.where(filter.sqliteConditions(args), includeDeleted)
+	return shipmentSQLite.Where(filter.sqliteConditions(args), includeDeleted)
 }
 
 // orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
 func (r *ShipmentSQLiteRepository) orderByPlan(orderBy []ShipmentOrderBy) (string, string) {
-	return buildShipmentOrderByPlan(orderBy, shipmentSQLite.quoted)
+	return buildShipmentOrderByPlan(orderBy, shipmentSQLite.Quoted)
 }
 
 // FindOne retrieves the first Shipment matching the filter
@@ -585,11 +584,11 @@ func (r *ShipmentSQLiteRepository) FindOne(ctx context.Context, filter *Shipment
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
-	record, err := shipmentSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
+	record, err := shipmentSQLite.FindOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -610,11 +609,37 @@ func (r *ShipmentSQLiteRepository) findMany(ctx context.Context, partitionBy str
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
+	if partitionBy != "" && opts.Limit == 0 {
+		// No per-parent cap. Read bounded pages, retaining the key just
+		// long enough to place the next page in the requested order.
+		joins, terms := buildShipmentOrderByTerms(opts.OrderBy, shipmentSQLite.Quoted)
+		fields := opts.Fields
+		fields.Id = true
+		read := func(where, order string, args []any, limit int) ([]*types.Shipment, error) {
+			records, _, err := shipmentSQLite.FindMany(ctx, r.q(), joins, where, order, "", args, limit, 0, true)
+			if err != nil {
+				return nil, err
+			}
+			return r.decode(ctx, records, fields, true)
+		}
+		rows, err := ormutil.ReadRelated(ormutil.Relation{
+			Table: shipmentSQLite.Quoted, Key: `shipment.id`,
+			Joins: joins, Where: where, Terms: terms, SQLite: true,
+		}, args, read, func(last *types.Shipment) (any, error) {
+			return shipmentSQLite.KeyArg(*last.Id)
+		})
+		if !shipmentSQLiteMembers(opts.Fields)["id"] {
+			for _, row := range rows {
+				row.Id = (types.Shipment{}).Id
+			}
+		}
+		return rows, len(rows), err
+	}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
 	if partitionBy != "" && orderByClause == "" {
 		orderByClause = " ORDER BY " + `shipment.id` + " ASC"
 	}
-	records, total, err := shipmentSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
+	records, total, err := shipmentSQLite.FindMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -625,7 +650,8 @@ func (r *ShipmentSQLiteRepository) findMany(ctx context.Context, partitionBy str
 	return rows, total, nil
 }
 
-// findRelated reads a relation's rows with no count. Its callers set a Limit.
+// findRelated reads a relation's rows with no count. A zero Limit on a
+// has-many relation reads every page.
 func (r *ShipmentSQLiteRepository) findRelated(ctx context.Context, partitionBy string, filter *ShipmentFilter, opts *ShipmentFindOptions) ([]*types.Shipment, error) {
 	related := *opts
 	related.SkipCount = true
@@ -693,7 +719,7 @@ func (r *ShipmentSQLiteRepository) FindPage(ctx context.Context, filter *Shipmen
 		if _, err := opts.After.arg(); err != nil {
 			return nil, err
 		}
-		key, err := shipmentSQLite.keyArg(opts.After.Id)
+		key, err := shipmentSQLite.KeyArg(opts.After.Id)
 		if err != nil {
 			return nil, err
 		}
@@ -702,13 +728,13 @@ func (r *ShipmentSQLiteRepository) FindPage(ctx context.Context, filter *Shipmen
 	var args []any
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	var err error
 	if len(terms) == 1 {
-		records, err = shipmentSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
+		records, err = shipmentSQLite.Page(ctx, r.q(), conditions, args, sqlitert.Sort{SQL: terms[0].sql, Key: terms[0].key, Nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
 	} else {
-		if shipmentSQLite.softDelete && !opts.IncludeDeleted {
-			conditions = append(conditions, shipmentSQLite.st.liveCondition)
+		if shipmentSQLite.SoftDelete && !opts.IncludeDeleted {
+			conditions = append(conditions, shipmentSQLite.Statements.LiveCondition)
 		}
 		if after != nil {
 			args = append(args, after)
@@ -718,9 +744,9 @@ func (r *ShipmentSQLiteRepository) FindPage(ctx context.Context, filter *Shipmen
 				if terms[0].desc {
 					cmp = "<"
 				}
-				conditions = append(conditions, fmt.Sprintf(shipmentSQLite.st.pageAfterKey, cmp, placeholder))
+				conditions = append(conditions, fmt.Sprintf(shipmentSQLite.Statements.PageAfterKey, cmp, placeholder))
 			} else {
-				conditions = append(conditions, pageMultiAfter(shipmentSQLite.quoted, `page_key.id`, placeholder, keysetTerms))
+				conditions = append(conditions, pageMultiAfter(shipmentSQLite.Quoted, `page_key.id`, placeholder, keysetTerms))
 			}
 		}
 		where := ""
@@ -728,9 +754,9 @@ func (r *ShipmentSQLiteRepository) FindPage(ctx context.Context, filter *Shipmen
 			where = " WHERE " + strings.Join(conditions, " AND ")
 		}
 		order := pageMultiOrder(terms, hasKey, `shipment.id`)
-		records, err = shipmentSQLite.query(ctx, r.q(), fmt.Sprintf(shipmentSQLite.st.page, shipmentSQLite.st.qualifiedColumns, where, order, limit+1), args...)
+		records, err = shipmentSQLite.Query(ctx, r.q(), fmt.Sprintf(shipmentSQLite.Statements.Page, shipmentSQLite.Statements.QualifiedColumns, where, order, limit+1), args...)
 		if err == nil && len(records) == 0 && after != nil && !firstIsKey {
-			existsRows, existsErr := r.q().QueryContext(ctx, shipmentSQLite.st.pageKeyExists, after)
+			existsRows, existsErr := r.q().QueryContext(ctx, shipmentSQLite.Statements.PageKeyExists, after)
 			if existsErr != nil {
 				return nil, sqliteFailure(existsErr)
 			}
@@ -773,7 +799,7 @@ func (r *ShipmentSQLiteRepository) FindPage(ctx context.Context, filter *Shipmen
 // order; the SQL is run verbatim without appending automatic @audience or
 // soft-delete predicates.
 func (r *ShipmentSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Shipment, error) {
-	records, err := shipmentSQLite.query(ctx, r.q(), query, args...)
+	records, err := shipmentSQLite.Query(ctx, r.q(), query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query Shipment rows: %w", err)
 	}
@@ -807,7 +833,7 @@ func (r *ShipmentSQLiteRepository) operationOptions(ctx context.Context) (*rules
 		return nil, nil
 	}
 	converted := *opts
-	columns, err := shipmentSQLite.coreColumns(opts.OwnColumns)
+	columns, err := shipmentSQLite.CoreColumns(opts.OwnColumns)
 	if err != nil {
 		return nil, err
 	}
@@ -834,7 +860,7 @@ func (r *ShipmentSQLiteRepository) CreateOne(ctx context.Context, input *Shipmen
 		if err != nil {
 			return err
 		}
-		if columns, err = shipmentSQLite.coreColumns(columns); err != nil {
+		if columns, err = shipmentSQLite.CoreColumns(columns); err != nil {
 			return err
 		}
 		opts := &rules.CreateOptions{ID: pg.createKey(row), ExecuteOptions: rules.ExecuteOptions{OwnColumns: columns}}
@@ -883,7 +909,7 @@ func (r *ShipmentSQLiteRepository) behaviorUpdateOne(ctx context.Context, id typ
 		if len(patch) == 0 && len(columns) == 0 {
 			return fmt.Errorf("no fields to update")
 		}
-		if columns, err = shipmentSQLite.coreColumns(columns); err != nil {
+		if columns, err = shipmentSQLite.CoreColumns(columns); err != nil {
 			return err
 		}
 		if err := rules.RunUpdate(ctx, sqliteRulesHost(tx), "Shipment", id.String(), patch, behaviorCaller(ctx), &rules.ExecuteOptions{OwnColumns: columns, ExpectedVersion: expectedVersion}); err != nil {
@@ -1019,7 +1045,7 @@ func (r *ShipmentSQLiteRepository) UpsertMany(ctx context.Context, inputs []*Shi
 // prepares owned fields via rules.PrepareCreate, probes the unique key,
 // inserts when absent, or updates through UpdateOne (rules.RunUpdate) when a
 // live row already holds the key.
-func (r *ShipmentSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input *ShipmentCreate, on ShipmentUniqueKey, key sqliteUniqueKey, update *ShipmentUpdate, onlyIfChanged bool) (UpsertResult[*types.Shipment], error) {
+func (r *ShipmentSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *sql.Tx, input *ShipmentCreate, on ShipmentUniqueKey, key sqlitert.UniqueKey, update *ShipmentUpdate, onlyIfChanged bool) (UpsertResult[*types.Shipment], error) {
 	var none UpsertResult[*types.Shipment]
 	pg := r.pg()
 	row := input.row()
@@ -1033,24 +1059,24 @@ func (r *ShipmentSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *
 	if err := pg.applyPreparedOwned(row, owned); err != nil {
 		return none, err
 	}
-	record, err := sqliteMembersOf(row)
+	record, err := sqlitert.MembersOf(row)
 	if err != nil {
 		return none, fmt.Errorf("upsert Shipment: %w", err)
 	}
-	columns, values, err := shipmentSQLite.cellsOf(record)
+	columns, values, err := shipmentSQLite.CellsOf(record)
 	if err != nil {
 		return none, err
 	}
-	heldRec, err := shipmentSQLite.held(ctx, tx, key, columns, values)
+	heldRec, err := shipmentSQLite.Held(ctx, tx, key, columns, values)
 	if err != nil {
 		return none, err
 	}
 	in := &ShipmentSQLiteRepository{db: r.db, tx: tx}
 	if heldRec != nil {
-		if shipmentSQLite.softDelete && !sqliteIsNull(heldRec.members["deletedAt"]) {
+		if shipmentSQLite.SoftDelete && !sqlitert.IsNull(heldRec.Members["deletedAt"]) {
 			return none, fmt.Errorf("the Shipment row that holds the key %s is deleted: %w", string(on), ErrNotFound)
 		}
-		heldRows, err := in.decode(ctx, []*sqliteRow{heldRec}, ShipmentFields{}, false)
+		heldRows, err := in.decode(ctx, []*sqlitert.Row{heldRec}, ShipmentFields{}, false)
 		if err != nil {
 			return none, err
 		}
@@ -1065,7 +1091,7 @@ func (r *ShipmentSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *
 		}
 		id := *held.Id
 		if onlyIfChanged {
-			keyArg, err := shipmentSQLite.keyArg(id)
+			keyArg, err := shipmentSQLite.KeyArg(id)
 			if err != nil {
 				return none, err
 			}
@@ -1077,8 +1103,8 @@ func (r *ShipmentSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *
 			if len(compare) == 0 {
 				return UpsertResult[*types.Shipment]{Row: held, Status: UpsertUnchanged}, nil
 			}
-			checkQuery := shipmentSQLite.st.getOne + " AND " + fmt.Sprintf("(%s) IS DISTINCT FROM (%s)", strings.Join(compare, ", "), strings.Join(next, ", ")) + " LIMIT 1"
-			changedRows, err := shipmentSQLite.query(ctx, tx, checkQuery, cmpArgs...)
+			checkQuery := shipmentSQLite.Statements.GetOne + " AND " + fmt.Sprintf("(%s) IS DISTINCT FROM (%s)", strings.Join(compare, ", "), strings.Join(next, ", ")) + " LIMIT 1"
+			changedRows, err := shipmentSQLite.Query(ctx, tx, checkQuery, cmpArgs...)
 			if err != nil {
 				return none, err
 			}
@@ -1092,11 +1118,11 @@ func (r *ShipmentSQLiteRepository) behaviorUpsertOneTx(ctx context.Context, tx *
 		}
 		return UpsertResult[*types.Shipment]{Row: updated, Status: UpsertUpdated}, nil
 	}
-	written, err := shipmentSQLite.insert(ctx, tx, record)
+	written, err := shipmentSQLite.Insert(ctx, tx, record)
 	if err != nil {
 		return none, err
 	}
-	inserted, err := in.decode(ctx, []*sqliteRow{written}, ShipmentFields{}, false)
+	inserted, err := in.decode(ctx, []*sqlitert.Row{written}, ShipmentFields{}, false)
 	if err != nil {
 		return none, err
 	}
@@ -1205,7 +1231,7 @@ func (r *ShipmentSQLiteRepository) sets(update *ShipmentUpdate, args *[]any) (se
 		return nil, nil, nil, nil
 	}
 	if update.Reference != nil {
-		value, err := shipmentSQLite.arg(*update.Reference, 1)
+		value, err := shipmentSQLite.Arg(*update.Reference, 1)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1229,7 +1255,7 @@ func (r *ShipmentSQLiteRepository) stamped(ctx context.Context, update *Shipment
 	if err != nil {
 		return nil, nil, err
 	}
-	sets, args = shipmentSQLite.stamp(sets, args, by)
+	sets, args = shipmentSQLite.Stamp(sets, args, by)
 	return sets, args, nil
 }
 
@@ -1248,7 +1274,7 @@ func (r *ShipmentSQLiteRepository) UpdateMany(ctx context.Context, filter *Shipm
 		return 0, fmt.Errorf("no fields to update")
 	}
 	where := r.where(filter, &args, false)
-	n, err := shipmentSQLite.exec(ctx, r.q(), fmt.Sprintf(shipmentSQLite.st.updateMany, strings.Join(sets, ", "), where), args...)
+	n, err := shipmentSQLite.Exec(ctx, r.q(), fmt.Sprintf(shipmentSQLite.Statements.UpdateMany, strings.Join(sets, ", "), where), args...)
 	if err != nil {
 		return 0, fmt.Errorf("failed to execute update: %w", err)
 	}
@@ -1269,5 +1295,5 @@ func (r *ShipmentSQLiteRepository) DeleteMany(ctx context.Context, filter *Shipm
 	if err != nil {
 		return 0, err
 	}
-	return shipmentSQLite.deleteMany(ctx, r.q(), filter.sqliteConditions, by)
+	return shipmentSQLite.DeleteMany(ctx, r.q(), filter.sqliteConditions, by)
 }

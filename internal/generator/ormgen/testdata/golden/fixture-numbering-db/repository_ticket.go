@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // TicketRepository provides database operations for Ticket
@@ -346,8 +347,16 @@ func resolveTicketOrderBy(order TicketOrderBy, parentAlias, pathPrefix string, i
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildTicketOrderByPlan(orderBy []TicketOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildTicketOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildTicketOrderByTerms(orderBy []TicketOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -357,9 +366,9 @@ func buildTicketOrderByPlan(orderBy []TicketOrderBy, quotedTable string) (string
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildTicketOrderByClause builds an ORDER BY clause for Ticket.
@@ -599,16 +608,43 @@ func (r *TicketRepository) findRelated(ctx context.Context, filter *TicketFilter
 	if err := validateFields(fieldStrings, TicketAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "ticket")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildTicketOrderByPlan(opts.OrderBy, `ticket`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM ticket%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildTicketOrderByTerms(opts.OrderBy, `ticket`)
+	read := func(where, order string, values []any, limit int) ([]*types.Ticket, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM ticket%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `ticket`, Key: `ticket.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Ticket) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Ticket{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -930,48 +966,48 @@ func (r *TicketRepository) insertColumns(input *types.Ticket) (*types.Ticket, []
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := ticketUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `subject`}
-		cell.value = input.Subject
-		cell.set = true
+		cell := batchInsertCell{Column: `subject`}
+		cell.Value = input.Subject
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `number_seq`}
+		cell := batchInsertCell{Column: `number_seq`}
 		if input.NumberSeq != nil {
-			cell.value = *input.NumberSeq
-			cell.set = true
+			cell.Value = *input.NumberSeq
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `number`}
+		cell := batchInsertCell{Column: `number`}
 		if !reflect.ValueOf(input.Number).IsZero() {
-			cell.value = input.Number
-			cell.set = true
+			cell.Value = input.Number
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `reference_seq`}
+		cell := batchInsertCell{Column: `reference_seq`}
 		if input.ReferenceSeq != nil {
-			cell.value = *input.ReferenceSeq
-			cell.set = true
+			cell.Value = *input.ReferenceSeq
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `reference`}
+		cell := batchInsertCell{Column: `reference`}
 		if !reflect.ValueOf(input.Reference).IsZero() {
-			cell.value = input.Reference
-			cell.set = true
+			cell.Value = input.Reference
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -984,15 +1020,15 @@ func (r *TicketRepository) insertColumns(input *types.Ticket) (*types.Ticket, []
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *TicketRepository) updateSets(ctx context.Context, update *TicketUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Subject != nil {
-		out.set(`subject = $%d`, `ticket.subject`, `$%d`, *update.Subject)
+		out.Set(`subject = $%d`, `ticket.subject`, `$%d`, *update.Subject)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1152,9 +1188,9 @@ func (r *TicketRepository) upsertRow(ctx context.Context, input *types.Ticket, o
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1274,7 +1310,7 @@ func (r *TicketRepository) upsertBatches(ctx context.Context, inputs []*types.Ti
 		matched := make([]*UpsertResult[*types.Ticket], len(prepared))
 		for n, row := range returned {
 			text, ok := ticketKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Ticket wrote a row whose %s no input holds", string(on))
 			}
@@ -1494,7 +1530,7 @@ func (r *TicketRepository) UpdateMany(ctx context.Context, filter *TicketFilter,
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")

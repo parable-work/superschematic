@@ -11,6 +11,7 @@ import (
 	types "example.com/schemas/types/go/fixture-fenced-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // DepotRepository provides database operations for Depot
@@ -89,8 +90,16 @@ func resolveDepotOrderBy(order DepotOrderBy, parentAlias, pathPrefix string, inh
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildDepotOrderByPlan(orderBy []DepotOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildDepotOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildDepotOrderByTerms(orderBy []DepotOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -100,9 +109,9 @@ func buildDepotOrderByPlan(orderBy []DepotOrderBy, quotedTable string) (string, 
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildDepotOrderByClause builds an ORDER BY clause for Depot.
@@ -368,19 +377,46 @@ func (r *DepotRepository) findRelated(ctx context.Context, filter *DepotFilter, 
 	if err := validateFields(fieldStrings, DepotAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "depot")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildDepotOrderByPlan(opts.OrderBy, `depot`)
+	orderJoins, terms := buildDepotOrderByTerms(opts.OrderBy, `depot`)
 	if !opts.IncludeDeleted {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `depot.deleted_at IS NULL`, orderJoins != "")
 	}
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM depot%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	read := func(where, order string, values []any, limit int) ([]*types.Depot, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM depot%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `depot`, Key: `depot.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Depot) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Depot{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -713,36 +749,36 @@ func (r *DepotRepository) insertColumns(input *types.Depot) (*types.Depot, []bat
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := depotUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"name"`}
-		cell.value = input.Name
-		cell.set = true
+		cell := batchInsertCell{Column: `"name"`}
+		cell.Value = input.Name
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `capacity`}
-		cell.value = input.Capacity
-		cell.set = true
+		cell := batchInsertCell{Column: `capacity`}
+		cell.Value = input.Capacity
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `revision`}
-		cell.value = input.Revision
-		cell.set = true
+		cell := batchInsertCell{Column: `revision`}
+		cell.Value = input.Revision
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `deleted_at`}
+		cell := batchInsertCell{Column: `deleted_at`}
 		if input.DeletedAt != nil {
-			cell.value = time.Time(*input.DeletedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.DeletedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -755,27 +791,27 @@ func (r *DepotRepository) insertColumns(input *types.Depot) (*types.Depot, []bat
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *DepotRepository) updateSets(ctx context.Context, update *DepotUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Name != nil {
-		out.set(`"name" = $%d`, `depot."name"`, `$%d`, *update.Name)
+		out.Set(`"name" = $%d`, `depot."name"`, `$%d`, *update.Name)
 	}
 	if update.Capacity != nil {
-		out.set(`capacity = $%d`, `depot.capacity`, `$%d`, *update.Capacity)
+		out.Set(`capacity = $%d`, `depot.capacity`, `$%d`, *update.Capacity)
 	}
 	if update.Revision != nil {
-		out.set(`revision = $%d`, `depot.revision`, `$%d`, *update.Revision)
+		out.Set(`revision = $%d`, `depot.revision`, `$%d`, *update.Revision)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	if mode == restoreUpdate {
-		out.clauses = append(out.clauses, `deleted_at = NULL`)
+		out.Clauses = append(out.Clauses, `deleted_at = NULL`)
 	}
-	out.clauses = append(out.clauses, fenceBumps(depotFences, out.clauses)...)
+	out.Clauses = append(out.Clauses, fenceBumps(depotFences, out.Clauses)...)
 	return out, nil
 }
 
@@ -987,9 +1023,9 @@ func (r *DepotRepository) upsertRow(ctx context.Context, input *types.Depot, on 
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1164,7 +1200,7 @@ func (r *DepotRepository) upsertBatches(ctx context.Context, inputs []*types.Dep
 		matched := make([]*UpsertResult[*types.Depot], len(prepared))
 		for n, row := range returned {
 			text, ok := depotKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Depot wrote a row whose %s no input holds", string(on))
 			}
@@ -1455,9 +1491,12 @@ func (r *DepotRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	if update == nil {
 		update = &DepotUpdate{}
 	}
+	invalid := func(err error) (*types.Depot, error) {
+		return nil, err
+	}
 	// A restore is a delete undone, so it asks for who does it as one does.
 	if restore && !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+		return invalid(ErrNoUserInContext)
 	}
 	mode := singleUpdate
 	if restore {
@@ -1465,11 +1504,11 @@ func (r *DepotRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	}
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	if fence != nil && !fenceAssigned(setClauses, fence.column) {
 		setClauses = append(setClauses, fence.bump)
@@ -1494,7 +1533,6 @@ func (r *DepotRepository) updateOne(ctx context.Context, id types.IdentityUUID, 
 	} else {
 		query += " AND deleted_at IS NULL"
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "name", "capacity", "revision", "deleted_at"`
 
@@ -1530,7 +1568,7 @@ func (r *DepotRepository) UpdateMany(ctx context.Context, filter *DepotFilter, u
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1572,7 +1610,6 @@ func (r *DepotRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) 
 	}
 	query := `UPDATE depot SET deleted_at = $1, revision = depot.revision + 1 WHERE id = $2 AND deleted_at IS NULL`
 	queryArgs := []interface{}{time.Now(), id.ToUUID()}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
@@ -1626,7 +1663,6 @@ func (r *DepotRepository) DeleteMany(ctx context.Context, filter *DepotFilter) (
 func (r *DepotRepository) HardDeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM depot WHERE id = $1`
 	queryArgs := []interface{}{id.ToUUID()}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {

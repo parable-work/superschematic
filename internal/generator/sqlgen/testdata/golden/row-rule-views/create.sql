@@ -139,6 +139,8 @@ ALTER TABLE doc_tag
 
 -- Create indexes
 
+CREATE UNIQUE INDEX uq_workspace_tenant_host_lower ON workspace USING BTREE ((lower(domain)));
+
 -- Enable Row-Level Security for tenant-scoped tables
 
 ALTER TABLE "comment" ENABLE ROW LEVEL SECURITY;

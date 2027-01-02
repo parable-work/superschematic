@@ -1,0 +1,47 @@
+{
+  "dialect": "sqlite",
+  "from": "a9ee2b4c3b173ac6809814bc5141fc62a181db8fdc5546365bdd4d080f708bf1",
+  "hash": "996ef10f8e82443cb7f127661be68bb4d1a5c1149e53cf6ed1b3c5399f939ac0",
+  "service": "fixture-webhook-endpoints-db",
+  "steps": [
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/mcp_event_log/index/idx_mcp_event_log_event_id_name",
+          "reason": "Building the index holds the database's write lock for time that grows with mcp_event_log.",
+          "subject": "table/mcp_event_log/index/idx_mcp_event_log_event_id_name"
+        }
+      ],
+      "index": 1,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX \"idx_mcp_event_log_event_id_name\" ON \"mcp_event_log\" (\"event_id\", \"name\")"
+      ],
+      "subject": "table/mcp_event_log/index/idx_mcp_event_log_event_id_name",
+      "transactional": true
+    },
+    {
+      "hazards": [
+        {
+          "class": "blocking",
+          "id": "blocking:table/mcp_event_log/index/idx_mcp_event_log_seq",
+          "reason": "Building the index holds the database's write lock for time that grows with mcp_event_log.",
+          "subject": "table/mcp_event_log/index/idx_mcp_event_log_seq"
+        }
+      ],
+      "index": 2,
+      "op": "createIndex",
+      "phase": "expand",
+      "statements": [
+        "CREATE INDEX \"idx_mcp_event_log_seq\" ON \"mcp_event_log\" (\"seq\")"
+      ],
+      "subject": "table/mcp_event_log/index/idx_mcp_event_log_seq",
+      "transactional": true
+    }
+  ],
+  "to": "08ac07ee0c1f3f85f77ef8f15177de05756b2c1c2d57706b4e37821ec96da41b",
+  "toModel": null,
+  "version": 1
+}

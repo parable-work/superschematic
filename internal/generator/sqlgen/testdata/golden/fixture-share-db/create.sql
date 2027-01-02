@@ -989,6 +989,8 @@ CREATE INDEX idx_share_link_target ON share_link USING BTREE (target_type, targe
 
 CREATE INDEX idx_user_api_key_user ON user_api_key USING BTREE (user_id);
 
+CREATE UNIQUE INDEX uq_workspace_tenant_host_lower ON workspace USING BTREE ((lower(host)));
+
 CREATE INDEX idx_notice_work_queue_due_at ON notice_work_queue USING BTREE (due_at) WHERE state = 'ready';
 
 CREATE INDEX idx_notice_work_queue_claim_expires_at ON notice_work_queue USING BTREE (claim_expires_at) WHERE state = 'claimed';

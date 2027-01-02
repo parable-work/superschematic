@@ -375,6 +375,8 @@ fn seq_param(value: u64) -> i64 {
 pub(super) struct Statements {
     /// The log's newest and oldest `seq`, 0 for an empty log.
     bounds: String,
+    /// The newest seq alone, under the append lock.
+    head: String,
     /// A page of an event's occurrences past a `seq`: name, seq, limit.
     page: String,
     /// The `seq` of an event id's occurrence under a name: event id, name.
@@ -428,7 +430,12 @@ impl Statements {
                 format!(", {}", q(column)),
                 format!(", {uuid}"),
                 format!(" AND {} = {uuid}", q(column)),
-                format!(" WHERE {} = {uuid}", q(column)),
+                // The two edge subqueries share their only parameter.
+                format!(
+                    " WHERE {} = {}",
+                    q(column),
+                    if postgres { "$1::text::uuid" } else { "?1" }
+                ),
             ),
             None => Default::default(),
         };
@@ -486,11 +493,16 @@ impl Statements {
                 q(sc.created_at),
             ))
         });
+        let edge = |order: &str| {
+            format!(
+                "COALESCE((SELECT {seq} FROM {t}{log_where} ORDER BY {seq} {order} LIMIT 1), 0)",
+                seq = q(c.seq),
+            )
+        };
+        let newest = edge("DESC");
         Self {
-            bounds: d.bind(format!(
-                "SELECT COALESCE(MAX({seq}), 0), COALESCE(MIN({seq}), 0) FROM {t}{log_where}",
-                seq = q(c.seq)
-            )),
+            bounds: format!("SELECT {newest}, {}", edge("ASC")),
+            head: format!("SELECT {newest}"),
             page: d.bind(format!(
                 "SELECT {}, {}, {}, {}, {}, {}, {} FROM {t} WHERE {} = ? AND {} > ?{log_and} ORDER BY {} LIMIT ?",
                 q(c.seq),
@@ -919,7 +931,8 @@ impl SqlEventSet {
             payload: Some(event.data.to_string()),
             created_at_ms,
         };
-        let append = self.append_of(&row.name, now);
+        let mut append = self.append_of(&row.name, now);
+        append.generated = event.event_id.as_deref().unwrap_or_default().is_empty();
         let tenant = tenant_for(self.log.tenant, "event log", "publish")?;
         let (seq, appended) = match &self.db {
             #[cfg(feature = "postgres")]
@@ -945,6 +958,7 @@ impl SqlEventSet {
             .unwrap_or(DEFAULT_EVENT_RETENTION_SECONDS)
             .saturating_mul(1000);
         Append {
+            generated: false,
             cutoff_ms: now.saturating_sub(retention_ms),
             max_retained: self.max_retained,
             notice_table: self.log.table,
@@ -1062,6 +1076,9 @@ impl SqlEventSet {
 
 /// What an append does besides its insert.
 pub(super) struct Append {
+    // Only a fresh local publish can skip checking for a retry. Bridge
+    // occurrences always carry their stable upstream event ID.
+    generated: bool,
     cutoff_ms: u64,
     max_retained: Option<u64>,
     #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
@@ -1430,21 +1447,23 @@ pub(super) mod pg {
             .execute("SELECT pg_advisory_xact_lock(hashtext($1))", &[&lock])
             .await
             .map_err(failed)?;
-        if let Some(found) = client
-            .query_opt(
-                sql.find_event.as_str(),
-                &with_tenant(vec![&row.event_id, &row.name], &tenant),
-            )
-            .await
-            .map_err(failed)?
-        {
-            return Ok((seq_of(found.get(0)), false));
+        if !append.generated {
+            if let Some(found) = client
+                .query_opt(
+                    sql.find_event.as_str(),
+                    &with_tenant(vec![&row.event_id, &row.name], &tenant),
+                )
+                .await
+                .map_err(failed)?
+            {
+                return Ok((seq_of(found.get(0)), false));
+            }
         }
-        let bounds = client
-            .query_one(sql.bounds.as_str(), &with_tenant(vec![], &tenant))
+        let head = client
+            .query_one(sql.head.as_str(), &with_tenant(vec![], &tenant))
             .await
             .map_err(failed)?;
-        let seq = seq_of(bounds.get::<_, i64>(0)) + 1;
+        let seq = seq_of(head.get::<_, i64>(0)) + 1;
         let created_at = ms(row.created_at_ms);
         let seq_value = seq_param(seq);
         client
@@ -1719,17 +1738,27 @@ pub(super) mod lite {
             ));
         }
         let tenant = sql.log_tenant.and(tenant);
-        if let Some(seq) = connection
-            .query_row(
-                &sql.find_event,
-                rusqlite::params_from_iter(with_tenant(vec![&row.event_id, &row.name], &tenant)),
-                |found| found.get::<_, i64>(0),
-            )
-            .optional()?
-        {
-            return Ok((seq_of(seq), false));
+        if !append.generated {
+            if let Some(seq) = connection
+                .query_row(
+                    &sql.find_event,
+                    rusqlite::params_from_iter(with_tenant(
+                        vec![&row.event_id, &row.name],
+                        &tenant,
+                    )),
+                    |found| found.get::<_, i64>(0),
+                )
+                .optional()?
+            {
+                return Ok((seq_of(seq), false));
+            }
         }
-        let seq = bounds(connection, sql, tenant)?.0 + 1;
+        let head: i64 = connection.query_row(
+            &sql.head,
+            rusqlite::params_from_iter(with_tenant(vec![], &tenant)),
+            |row| row.get(0),
+        )?;
+        let seq = seq_of(head) + 1;
         let (seq_value, created_at) = (seq_param(seq), rfc3339_ms(row.created_at_ms));
         connection.execute(
             &sql.insert,

@@ -53,14 +53,13 @@ func crossTablesOutput(t *testing.T, svc string) (*ORMOutput, string) {
 // search index, its definitions tsgen's, member for member; the two that
 // list sqlite hold the SQLite database's CrossTables too, its search
 // definition tsgen's on SQLite (#615). A database
-// with neither writes no crosstable.go, and requires the schema runtime
-// for nothing else. Regenerate with
+// with neither writes no crosstable.go. Regenerate with
 // go test ./internal/generator/ormgen -run TestWriteORMGoldenCrossTables -update
 func TestWriteORMGoldenCrossTables(t *testing.T) {
 	for _, svc := range []string{"fixture-recurrence-db", "fixture-access-go-db", "fixture-search-db"} {
 		t.Run(svc, func(t *testing.T) {
 			output, dir := crossTablesOutput(t, svc)
-			if output.CrossTables == nil || !output.RequiresSchemaRuntime() {
+			if output.CrossTables == nil {
 				t.Fatalf("%s: CrossTables %v", svc, output.CrossTables)
 			}
 			got, err := os.ReadFile(filepath.Join(dir, "crosstable.go"))

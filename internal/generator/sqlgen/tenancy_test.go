@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/loader/mcpevents"
 	"github.com/parable-work/superschematic/internal/loader/tenancy"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
@@ -239,6 +240,12 @@ func multiTenantTestSchema() *ir.Schema {
 
 func TestTenancyPostgresDDL(t *testing.T) {
 	schema := multiTenantTestSchema()
+	schema.Types["EventLog"] = &ir.TypeDef{
+		Name: "EventLog", Role: ir.RoleDBTable, TenantScoped: true,
+		MCPEvents: &ir.MCPEventsDef{Part: ir.MCPEventsPartLog},
+	}
+	schema.Scalars["Generic.JSON"] = &ir.ScalarDef{Name: "Generic.JSON", Primitive: "string", TypeMappings: map[string]string{"sql": "JSONB"}}
+	mcpevents.Expand(schema)
 	out, err := Generate(schema, Options{SchemaName: "saas-db"})
 	if err != nil {
 		t.Fatalf("Generate failed: %v", err)
@@ -262,6 +269,9 @@ func TestTenancyPostgresDDL(t *testing.T) {
 	// Postgres 15+ ON DELETE SET NULL ("parent_id"), join table, history table,
 	// queue table, triggers, and RLS statements.
 	wantSubstrings := []string{
+		"CREATE UNIQUE INDEX uq_workspace_tenant_host_lower ON workspace USING BTREE ((lower(domain)))",
+		"CREATE INDEX idx_event_log_seq ON event_log USING BTREE (\"tenant_id\", seq)",
+		"CREATE INDEX idx_event_log_event_id_name ON event_log USING BTREE (\"tenant_id\", event_id, \"name\")",
 		// Project: tenant_id, inline PK, UNIQUE ("tenant_id", id), UNIQUE ("tenant_id", slug)
 		`CREATE TABLE project (` + "\n" + `  "tenant_id" UUID NOT NULL,`,
 		`UNIQUE ("tenant_id", id),`,

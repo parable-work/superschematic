@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/parable-work/superschematic/runtime/http/go/conformance"
 	"github.com/parable-work/superschematic/runtime/http/go/requestctx"
@@ -51,7 +52,9 @@ type MiddlewareConfig struct {
 	// Defaults to "tenant_id".
 	IssuerClaim string
 
-	// LookupHost resolves normalized hosts in ModeHost.
+	// LookupHost resolves normalized hosts in ModeHost. Positive answers
+	// are shared for up to two seconds within this middleware. Wait for
+	// them to expire after removing a host before assigning it again.
 	LookupHost HostLookup
 
 	// LookupKey resolves tenant keys in ModePathPrefix and optionally verifies
@@ -204,6 +207,9 @@ func Middleware(cfg MiddlewareConfig) func(http.Handler) http.Handler {
 		if p != "" {
 			skip[p] = true
 		}
+	}
+	if cfg.Mode == ModeHost && cfg.LookupHost != nil {
+		cfg.LookupHost = cacheHosts(cfg.LookupHost, time.Now)
 	}
 	failClosedHost := cfg.failClosedOnUnknownHost()
 	prefixBase := cfg.pathPrefixBase()

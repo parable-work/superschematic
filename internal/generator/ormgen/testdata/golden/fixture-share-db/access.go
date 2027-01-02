@@ -6,14 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
-	"slices"
-	"strconv"
 	"strings"
 
-	"github.com/google/uuid"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormaccess"
 )
 
 /*
@@ -139,94 +136,18 @@ func (e *AccessRefusedError) Error() string { return e.message }
 // Is reports whether target is ErrAccessRefused.
 func (e *AccessRefusedError) Is(target error) bool { return target == ErrAccessRefused }
 
-// The levels an @audience may list (#1324), each of which includes the ones
-// before it.
 const (
-	accessRead    = "read"
-	accessComment = "comment"
-	accessEdit    = "edit"
+	accessRead    = ormaccess.Read
+	accessComment = ormaccess.Comment
+	accessEdit    = ormaccess.Edit
 )
 
-// audienceLevel is a level of a table whose @audience lists some: its name,
-// and the resolved column of the principals who hold it or a later one,
-// null for everyone.
-type audienceLevel struct {
-	name, effective string
-}
+type RowAccess = ormaccess.RowAccess
 
-// accessNeed is the level a read asks of a row, or with write a write,
-// which needs the last a table lists.
-func accessNeed(write bool) string {
-	if write {
-		return accessEdit
-	}
-	return accessRead
-}
+var accessNeed = ormaccess.Need
 
-// needed is the level of the table need asks for: the first it lists at
-// need or above, or its last when it lists none that high. false for a
-// table with no levels, whose readers are its writers.
-func (def accessTable) needed(need string) (audienceLevel, bool) {
-	if len(def.levels) == 0 {
-		return audienceLevel{}, false
-	}
-	order := []string{accessRead, accessComment, accessEdit}
-	for _, level := range def.levels {
-		if slices.Index(order, level.name) >= slices.Index(order, need) {
-			return level, true
-		}
-	}
-	return def.levels[len(def.levels)-1], true
-}
-
-// audiences are the resolved columns a condition for need compares: the
-// table's audience, and for a level after read that level's too. Whoever
-// holds a later level holds read, and a row whose level a migration has
-// yet to resolve holds a null there and so stays with those who see it.
-func (def accessTable) audiences(need string) []string {
-	if level, ok := def.needed(need); ok && level.effective != def.effective {
-		return []string{def.effective, level.effective}
-	}
-	return []string{def.effective}
-}
-
-// RowAccess is what a caller may do with a row of a table whose @audience
-// lists levels (#1400): Level, the last of the table's they hold on it, which
-// includes those before it, and Shares, whether they may change whom the row
-// is shared with.
-type RowAccess struct {
-	Level  string `json:"level"`
-	Shares bool   `json:"shares"`
-}
-
-// rowAccess is what ctx's caller may do with a row of table: reaches reports
-// whether they hold a level on it, and share is the refusal of a caller who
-// holds the last and may not share the row. ErrNotFound is a row they do not
-// see. A share link alone writes no row, whatever level its lists give it.
 func rowAccess(ctx context.Context, table string, reaches func(need string) (bool, error), share func() error) (RowAccess, error) {
-	levels, alone := accessTables[table].levels, refuseLinkWrite(ctx, table) != nil
-	for i := len(levels) - 1; i >= 0; i-- {
-		level := levels[i].name
-		if alone && level == accessEdit {
-			continue
-		}
-		held, err := reaches(level)
-		if err != nil {
-			return RowAccess{}, err
-		}
-		if !held {
-			continue
-		}
-		out := RowAccess{Level: level}
-		if i == len(levels)-1 && !alone {
-			err := share()
-			if out.Shares = err == nil; err != nil && !errors.Is(err, ErrAccessRefused) {
-				return RowAccess{}, err
-			}
-		}
-		return out, nil
-	}
-	return RowAccess{}, ErrNotFound
+	return accessTables[table].RowAccess(refuseLinkWrite(ctx, table) != nil, reaches, share, ErrAccessRefused, ErrNotFound)
 }
 
 // lacksLevel is the error of a write of the row of table whose key is key,
@@ -239,7 +160,7 @@ func lacksLevel(table string, key any, level string) error {
 // form.
 func accessKeyText(table string, key any) string {
 	text := fmt.Sprint(key)
-	if accessTables[table].keyKind == "uuid" {
+	if accessTables[table].KeyKind == "uuid" {
 		if id, err := ParseUserID(text); err == nil {
 			return fmt.Sprint(id)
 		}
@@ -302,11 +223,11 @@ func requireParents(ctx context.Context, parent audienceParent, keys []any, reac
 		if reached {
 			continue
 		}
-		if level, ok := accessTables[parent.table].needed(accessEdit); ok {
+		if level, ok := accessTables[parent.table].Needed(accessEdit); ok {
 			if seen, err := reaches(ctx, key, accessRead); err != nil {
 				return err
 			} else if seen {
-				return lacksLevel(parent.table, key, level.name)
+				return lacksLevel(parent.table, key, level.Name)
 			}
 		}
 		return parent.notFound(key)
@@ -351,7 +272,7 @@ func accessShares(ctx context.Context, table string) bool {
 	if !ok || view.all {
 		return true
 	}
-	permission := accessTables[table].sharePermission
+	permission := accessTables[table].SharePermission
 	if permission == "" {
 		return false
 	}
@@ -377,7 +298,7 @@ func ownedOr(ctx context.Context, table, holds, placeholder string, args *[]any)
 	if len(ids) == 0 {
 		return holds
 	}
-	return "(" + accessTables[table].owner + " IN (" + strings.Join(ids, ", ") + ") OR (" + holds + "))"
+	return "(" + accessTables[table].Owner + " IN (" + strings.Join(ids, ", ") + ") OR (" + holds + "))"
 }
 
 // refusesShare is the error of a change of whom subject, a row of a table
@@ -387,239 +308,159 @@ func refusesShare(subject, rule string) error {
 	return &AccessRefusedError{Needs: "share", message: subject + ": " + rule}
 }
 
-// MembersNamedError is the error of a write that names the members' id
-// (access.IsMembersID) as somebody a row is shared with or as its owner
-// (#1360): a bad value of Member, a member of the table Type, which the
-// database would refuse too. A row is everyone's by its audience, not by a
-// list. A generated table operation answers it as the 400 of the member.
-type MembersNamedError struct {
-	Type, Member string
-}
+type MembersNamedError = ormaccess.MembersNamedError
+type membersField = ormaccess.MembersField
 
-// Error names the member and says what to write in its place.
-func (e *MembersNamedError) Error() string {
-	return e.Type + " " + e.Member + ": the members' id names nobody; an audience of everyone is how a row says it"
-}
-
-// membersField is a member of a table's writes that holds principals: its
-// name, and the fields of a create and of an update that give it.
-type membersField struct {
-	member string
-	fields []string
-}
-
-// refuseMembers is the *MembersNamedError of the first of writes, creates or
-// updates of table, that names the members' id in one of fields.
 func refuseMembers[W any](table string, fields []membersField, writes ...*W) error {
-	for _, write := range writes {
-		if write == nil {
-			continue
-		}
-		row := reflect.ValueOf(write).Elem()
-		for _, field := range fields {
-			for _, name := range field.fields {
-				if value := row.FieldByName(name); value.IsValid() && holdsMembers(value) {
-					return &MembersNamedError{Type: table, Member: field.member}
-				}
-			}
-		}
-	}
-	return nil
+	return ormaccess.RefuseMembers(table, fields, writes...)
 }
 
-// holdsMembers reports whether value, a principal's id, a list of them, a
-// row's reference to one, or a pointer to any, holds the members' id.
-func holdsMembers(value reflect.Value) bool {
-	switch value.Kind() {
-	case reflect.Pointer, reflect.Interface:
-		return !value.IsNil() && holdsMembers(value.Elem())
-	case reflect.Slice:
-		for i := range value.Len() {
-			if holdsMembers(value.Index(i)) {
-				return true
-			}
-		}
-		return false
-	}
-	if id, ok := value.Interface().(interface{ ToUUID() uuid.UUID }); ok {
-		return access.IsMembersID(id.ToUUID().String())
-	}
-	if value.Kind() == reflect.Struct {
-		if id := value.FieldByName("Id"); id.IsValid() {
-			return holdsMembers(id)
-		}
-	}
-	return false
-}
-
-// accessStep is a relation a path steps through: the table it reaches, the
-// condition that keeps the rows whose relation reaches a row of it of the
-// WHERE %s, and that table's live condition.
-type accessStep struct {
-	target, probe, live string
-}
-
-// accessTable is a table as access reads it: an @audience table's
-// resolved columns, its key and how a grant's target binds to it, and the
-// relations a path steps through.
-type accessTable struct {
-	effective, agents, probe string
-	key, keyKind             string
-	steps                    map[string]accessStep
-	// levels are the levels the table's @audience lists (#1324), in order;
-	// owner is the column of whom a row's owner is, and sharePermission the
-	// permission that lets another caller share it, "" for none.
-	levels                 []audienceLevel
-	owner, sharePermission string
-	// members is a table where share.MembersPrincipal among effective's ids
-	// is everyone: one with public or links (#1360). public is one whose
-	// rows may be public, a null effective, and links one whose rows a
-	// share link may open.
-	members, public, links bool
-}
+type accessTable = ormaccess.Table
+type accessStep = ormaccess.Step
+type audienceLevel = ormaccess.Level
 
 // accessTables are the database's tables, by type.
 var accessTables = map[string]accessTable{
 	"Board": {
-		effective: `board.effective_audience`,
-		agents:    `board.effective_agents`,
-		key:       `board.id`,
-		keyKind:   "uuid",
+		Effective: `board.effective_audience`,
+		Agents:    `board.effective_agents`,
+		Key:       `board.id`,
+		KeyKind:   "uuid",
 	},
 	"Delivery": {
-		key:     `delivery.id`,
-		keyKind: "uuid",
+		Key:     `delivery.id`,
+		KeyKind: "uuid",
 	},
 	"Invitation": {
-		key:     `invitation.id`,
-		keyKind: "uuid",
+		Key:     `invitation.id`,
+		KeyKind: "uuid",
 	},
 	"Member": {
-		key:     `member.id`,
-		keyKind: "uuid",
-		steps: map[string]accessStep{
-			"tenant": {"Workspace", `member.tenant_id IN (SELECT workspace.id FROM workspace%s)`, ``},
-			"user":   {"Person", `member.user_id IN (SELECT person.id FROM person%s)`, ``},
+		Key:     `member.id`,
+		KeyKind: "uuid",
+		Steps: map[string]accessStep{
+			"tenant": {Target: "Workspace", Probe: `member.tenant_id IN (SELECT workspace.id FROM workspace%s)`, Live: ``},
+			"user":   {Target: "Person", Probe: `member.user_id IN (SELECT person.id FROM person%s)`, Live: ``},
 		},
 	},
 	"Note": {
-		effective: `note.effective_audience`,
-		agents:    `note.effective_agents`,
-		members:   true,
-		links:     true,
-		levels: []audienceLevel{
-			{"read", `note.effective_audience`},
-			{"edit", `note.effective_edit`},
+		Effective: `note.effective_audience`,
+		Agents:    `note.effective_agents`,
+		Members:   true,
+		Links:     true,
+		Levels: []audienceLevel{
+			{Name: "read", Effective: `note.effective_audience`},
+			{Name: "edit", Effective: `note.effective_edit`},
 		},
-		owner:           `note.created_by`,
-		sharePermission: "pages.share",
-		key:             `note.id`,
-		keyKind:         "uuid",
+		Owner:           `note.created_by`,
+		SharePermission: "pages.share",
+		Key:             `note.id`,
+		KeyKind:         "uuid",
 	},
 	"Notice": {
-		key:     `notice.id`,
-		keyKind: "uuid",
+		Key:     `notice.id`,
+		KeyKind: "uuid",
 	},
 	"NoticeRoute": {
-		key:     `notice_route.id`,
-		keyKind: "uuid",
+		Key:     `notice_route.id`,
+		KeyKind: "uuid",
 	},
 	"OAuthClient": {
-		key:     `oauth_client.id`,
-		keyKind: "uuid",
-		steps: map[string]accessStep{
-			"oauthCodes":  {"OAuthCode", `oauth_client.id IN (SELECT oauth_code.client_id FROM oauth_code%s)`, ``},
-			"oauthGrants": {"OAuthGrant", `oauth_client.id IN (SELECT oauth_grant.client_id FROM oauth_grant%s)`, ``},
+		Key:     `oauth_client.id`,
+		KeyKind: "uuid",
+		Steps: map[string]accessStep{
+			"oauthCodes":  {Target: "OAuthCode", Probe: `oauth_client.id IN (SELECT oauth_code.client_id FROM oauth_code%s)`, Live: ``},
+			"oauthGrants": {Target: "OAuthGrant", Probe: `oauth_client.id IN (SELECT oauth_grant.client_id FROM oauth_grant%s)`, Live: ``},
 		},
 	},
 	"OAuthCode": {
-		key:     `oauth_code.id`,
-		keyKind: "uuid",
-		steps: map[string]accessStep{
-			"client": {"OAuthClient", `oauth_code.client_id IN (SELECT oauth_client.id FROM oauth_client%s)`, ``},
-			"user":   {"Person", `oauth_code.user_id IN (SELECT person.id FROM person%s)`, ``},
-			"grant":  {"OAuthGrant", `oauth_code.grant_id IN (SELECT oauth_grant.id FROM oauth_grant%s)`, ``},
+		Key:     `oauth_code.id`,
+		KeyKind: "uuid",
+		Steps: map[string]accessStep{
+			"client": {Target: "OAuthClient", Probe: `oauth_code.client_id IN (SELECT oauth_client.id FROM oauth_client%s)`, Live: ``},
+			"user":   {Target: "Person", Probe: `oauth_code.user_id IN (SELECT person.id FROM person%s)`, Live: ``},
+			"grant":  {Target: "OAuthGrant", Probe: `oauth_code.grant_id IN (SELECT oauth_grant.id FROM oauth_grant%s)`, Live: ``},
 		},
 	},
 	"OAuthGrant": {
-		key:     `oauth_grant.id`,
-		keyKind: "uuid",
-		steps: map[string]accessStep{
-			"user":        {"Person", `oauth_grant.user_id IN (SELECT person.id FROM person%s)`, ``},
-			"client":      {"OAuthClient", `oauth_grant.client_id IN (SELECT oauth_client.id FROM oauth_client%s)`, ``},
-			"oauthCodes":  {"OAuthCode", `oauth_grant.id IN (SELECT oauth_code.grant_id FROM oauth_code%s)`, ``},
-			"oauthTokens": {"OAuthToken", `oauth_grant.id IN (SELECT oauth_token.grant_id FROM oauth_token%s)`, ``},
+		Key:     `oauth_grant.id`,
+		KeyKind: "uuid",
+		Steps: map[string]accessStep{
+			"user":        {Target: "Person", Probe: `oauth_grant.user_id IN (SELECT person.id FROM person%s)`, Live: ``},
+			"client":      {Target: "OAuthClient", Probe: `oauth_grant.client_id IN (SELECT oauth_client.id FROM oauth_client%s)`, Live: ``},
+			"oauthCodes":  {Target: "OAuthCode", Probe: `oauth_grant.id IN (SELECT oauth_code.grant_id FROM oauth_code%s)`, Live: ``},
+			"oauthTokens": {Target: "OAuthToken", Probe: `oauth_grant.id IN (SELECT oauth_token.grant_id FROM oauth_token%s)`, Live: ``},
 		},
 	},
 	"OAuthToken": {
-		key:     `oauth_token.id`,
-		keyKind: "uuid",
-		steps: map[string]accessStep{
-			"grant": {"OAuthGrant", `oauth_token.grant_id IN (SELECT oauth_grant.id FROM oauth_grant%s)`, ``},
+		Key:     `oauth_token.id`,
+		KeyKind: "uuid",
+		Steps: map[string]accessStep{
+			"grant": {Target: "OAuthGrant", Probe: `oauth_token.grant_id IN (SELECT oauth_grant.id FROM oauth_grant%s)`, Live: ``},
 		},
 	},
 	"Page": {
-		effective: `page.effective_audience`,
-		agents:    `page.effective_agents`,
-		members:   true,
-		public:    true,
-		links:     true,
-		levels: []audienceLevel{
-			{"read", `page.effective_audience`},
-			{"comment", `page.effective_comment`},
-			{"edit", `page.effective_edit`},
+		Effective: `page.effective_audience`,
+		Agents:    `page.effective_agents`,
+		Members:   true,
+		Public:    true,
+		Links:     true,
+		Levels: []audienceLevel{
+			{Name: "read", Effective: `page.effective_audience`},
+			{Name: "comment", Effective: `page.effective_comment`},
+			{Name: "edit", Effective: `page.effective_edit`},
 		},
-		owner:           `page.created_by`,
-		sharePermission: "pages.share",
-		key:             `page.id`,
-		keyKind:         "uuid",
-		steps: map[string]accessStep{
-			"parent": {"Page", `page.parent_id IN (SELECT page.id FROM page%s)`, `page.deleted_at IS NULL`},
-			"pages":  {"Page", `page.id IN (SELECT page.parent_id FROM page%s)`, `page.deleted_at IS NULL`},
+		Owner:           `page.created_by`,
+		SharePermission: "pages.share",
+		Key:             `page.id`,
+		KeyKind:         "uuid",
+		Steps: map[string]accessStep{
+			"parent": {Target: "Page", Probe: `page.parent_id IN (SELECT page.id FROM page%s)`, Live: `page.deleted_at IS NULL`},
+			"pages":  {Target: "Page", Probe: `page.id IN (SELECT page.parent_id FROM page%s)`, Live: `page.deleted_at IS NULL`},
 		},
 	},
 	"Person": {
-		key:     `person.id`,
-		keyKind: "uuid",
-		steps: map[string]accessStep{
-			"members":         {"Member", `person.id IN (SELECT member.user_id FROM member%s)`, ``},
-			"oauthCodes":      {"OAuthCode", `person.id IN (SELECT oauth_code.user_id FROM oauth_code%s)`, ``},
-			"oauthGrants":     {"OAuthGrant", `person.id IN (SELECT oauth_grant.user_id FROM oauth_grant%s)`, ``},
-			"sessions":        {"Session", `person.id IN (SELECT "session".user_id FROM "session"%s)`, ``},
-			"userApiKeys":     {"UserApiKey", `person.id IN (SELECT user_api_key.user_id FROM user_api_key%s)`, ``},
-			"userCredentials": {"UserCredential", `person.id IN (SELECT user_credential.user_id FROM user_credential%s)`, ``},
+		Key:     `person.id`,
+		KeyKind: "uuid",
+		Steps: map[string]accessStep{
+			"members":         {Target: "Member", Probe: `person.id IN (SELECT member.user_id FROM member%s)`, Live: ``},
+			"oauthCodes":      {Target: "OAuthCode", Probe: `person.id IN (SELECT oauth_code.user_id FROM oauth_code%s)`, Live: ``},
+			"oauthGrants":     {Target: "OAuthGrant", Probe: `person.id IN (SELECT oauth_grant.user_id FROM oauth_grant%s)`, Live: ``},
+			"sessions":        {Target: "Session", Probe: `person.id IN (SELECT "session".user_id FROM "session"%s)`, Live: ``},
+			"userApiKeys":     {Target: "UserApiKey", Probe: `person.id IN (SELECT user_api_key.user_id FROM user_api_key%s)`, Live: ``},
+			"userCredentials": {Target: "UserCredential", Probe: `person.id IN (SELECT user_credential.user_id FROM user_credential%s)`, Live: ``},
 		},
 	},
 	"Session": {
-		key:     `"session".id`,
-		keyKind: "uuid",
-		steps: map[string]accessStep{
-			"user": {"Person", `"session".user_id IN (SELECT person.id FROM person%s)`, ``},
+		Key:     `"session".id`,
+		KeyKind: "uuid",
+		Steps: map[string]accessStep{
+			"user": {Target: "Person", Probe: `"session".user_id IN (SELECT person.id FROM person%s)`, Live: ``},
 		},
 	},
 	"ShareLink": {
-		key:     `share_link.id`,
-		keyKind: "uuid",
+		Key:     `share_link.id`,
+		KeyKind: "uuid",
 	},
 	"UserApiKey": {
-		key:     `user_api_key.id`,
-		keyKind: "uuid",
-		steps: map[string]accessStep{
-			"user": {"Person", `user_api_key.user_id IN (SELECT person.id FROM person%s)`, ``},
+		Key:     `user_api_key.id`,
+		KeyKind: "uuid",
+		Steps: map[string]accessStep{
+			"user": {Target: "Person", Probe: `user_api_key.user_id IN (SELECT person.id FROM person%s)`, Live: ``},
 		},
 	},
 	"UserCredential": {
-		key:     `user_credential.id`,
-		keyKind: "uuid",
-		steps: map[string]accessStep{
-			"user": {"Person", `user_credential.user_id IN (SELECT person.id FROM person%s)`, ``},
+		Key:     `user_credential.id`,
+		KeyKind: "uuid",
+		Steps: map[string]accessStep{
+			"user": {Target: "Person", Probe: `user_credential.user_id IN (SELECT person.id FROM person%s)`, Live: ``},
 		},
 	},
 	"Workspace": {
-		key:     `workspace.id`,
-		keyKind: "uuid",
-		steps: map[string]accessStep{
-			"members": {"Member", `workspace.id IN (SELECT member.tenant_id FROM member%s)`, ``},
+		Key:     `workspace.id`,
+		KeyKind: "uuid",
+		Steps: map[string]accessStep{
+			"members": {Target: "Member", Probe: `workspace.id IN (SELECT member.tenant_id FROM member%s)`, Live: ``},
 		},
 	},
 }
@@ -629,13 +470,7 @@ var accessTables = map[string]accessTable{
 // link alone (#1360), which has no row of a table that no link opens.
 func accessHeld(ctx context.Context, table string) bool {
 	caller, ok := PrincipalOf(ctx)
-	return ok && (accessTables[table].effective != "" || caller.Grants != nil || caller.Kind == access.KindLink)
-}
-
-// audience is what the table's definition says of its rows, by which
-// access.Audience decides whom a caller is to them (#1360).
-func (def accessTable) audience() access.Audience {
-	return access.Audience{Members: def.members, Public: def.public, Links: def.links}
+	return ok && (accessTables[table].Effective != "" || caller.Grants != nil || caller.Kind == access.KindLink)
 }
 
 // accessGranted reports whether ctx's caller calls through grants.
@@ -703,100 +538,23 @@ func accessConditionsAt(ctx context.Context, table string, args *[]any, paramNum
 	if !ok {
 		return nil
 	}
-	def := accessTables[table]
-	if caller.Kind == access.KindLink && (def.effective == "" || !def.audience().Links) {
-		// A share link alone has no row of a table no link opens (#1360).
-		return []string{"FALSE"}
-	}
-	var out []string
-	if def.effective != "" {
-		out = append(out, audienceCondition(def, caller, args, paramNum, need))
-	}
-	if caller.Grants == nil {
-		return out
-	}
-	start, startNum := len(*args), *paramNum
-	var branches []string
-	for _, grant := range caller.Grants {
-		if grant.TargetType == table {
-			if value, ok := accessKey(def, grant.TargetID); ok {
-				*paramNum++
-				*args = append(*args, value)
-				branches = append(branches, fmt.Sprintf("%s = $%d", def.key, *paramNum))
-			}
-		}
-		for _, path := range grant.Reaches[table] {
-			if path == "*" {
-				// Every row of the table: the other branches go, and their
-				// values with them.
-				*args, *paramNum = (*args)[:start], startNum
-				return out
-			}
-			if condition, ok := reachCondition(table, path, grant.TargetType, grant.TargetID, args, paramNum); ok {
-				branches = append(branches, condition)
-			}
-		}
-	}
-	if len(branches) == 0 {
-		// No grant reaches a row of the table: none is there.
-		return append(out, "FALSE")
-	}
-	return append(out, "("+strings.Join(branches, " OR ")+")")
+	return pgAccess.Conditions(table, caller, args, paramNum, need)
 }
 
-// audienceCondition is the condition of an @audience table's rows caller
-// may see, or with write write (D156): the rows whose effective audience is
-// everyone or holds the caller's id, or for an agent run its own or the id
-// of whom it acts for, and whose agent access lets an agent run read them,
-// or with write write them. Whose ids they are, the members' among them, and
-// whether a null is for the caller is access.Audience's to say (#1360); a
-// caller with neither has no row. need is the level asked for (#1324), read for a
-// read.
-func audienceCondition(def accessTable, caller access.Principal, args *[]any, paramNum *int, need string) string {
-	whom := def.audience().For(caller)
-	var placeholders []string
-	for _, text := range whom.IDs {
+// Bind UUIDs through the configured ID scalar.
+var pgAccess = ormaccess.Dialect{
+	Tables:      accessTables,
+	HasSeats:    false,
+	Placeholder: "$%d",
+	ParseUUID: func(text string) (any, bool) {
 		id, err := ParseUserID(text)
 		if err != nil {
-			continue
+			return nil, false
 		}
-		*paramNum++
-		*args = append(*args, id.ToUUID())
-		placeholders = append(placeholders, fmt.Sprintf("$%d", *paramNum))
-	}
-	var parts []string
-	for i, effective := range def.audiences(need) {
-		parts = append(parts, audiencePart(effective, whom.Null(i > 0), len(placeholders) > 0, effective+" && ARRAY["+strings.Join(placeholders, ", ")+"]::uuid[]"))
-	}
-	if caller.Kind == access.KindAgent {
-		if need != accessRead {
-			parts = append(parts, def.agents+" = 'followRole'")
-		} else {
-			parts = append(parts, def.agents+" <> 'none'")
-		}
-	}
-	text := strings.Join(parts, " AND ")
-	if def.probe != "" {
-		// A projection's rows are its source's rows the caller sees.
-		return fmt.Sprintf(def.probe, " WHERE "+text)
-	}
-	return text
+		return id.ToUUID(), true
+	},
 }
-
-// audiencePart is the condition of one resolved column: the rows whose null
-// is for the caller, with null, and with ids those that holds, its condition
-// on the caller's ids, keeps; FALSE with neither.
-func audiencePart(effective string, null, ids bool, holds string) string {
-	switch {
-	case null && ids:
-		return "(" + effective + " IS NULL OR " + holds + ")"
-	case null:
-		return effective + " IS NULL"
-	case ids:
-		return "(" + holds + ")"
-	}
-	return "FALSE"
-}
+var accessKey = pgAccess.Key
 
 // withAccess is conditions, a filter's of a read of table whose values
 // are args, then the conditions that keep the read to what ctx's caller
@@ -804,59 +562,4 @@ func audiencePart(effective string, null, ids bool, holds string) string {
 func withAccess(ctx context.Context, table string, conditions []string, args *[]any) []string {
 	paramNum := len(*args)
 	return append(conditions, accessConditions(ctx, table, args, &paramNum, false)...)
-}
-
-// reachCondition is the condition of the rows of table a role's path
-// leads from to a grant's target (D156): unit.contract keeps the rows
-// whose unit's contract is the target, each step a to-one or a one-to-many
-// relation of the table it is on, one semijoin per step. false for a path
-// that names no relation, or that ends at another table than the target's:
-// it reaches no row.
-func reachCondition(table, path, targetType, targetID string, args *[]any, paramNum *int) (string, bool) {
-	var chain []accessStep
-	at := table
-	for _, name := range strings.Split(path, ".") {
-		step, ok := accessTables[at].steps[name]
-		if !ok {
-			return "", false
-		}
-		chain = append(chain, step)
-		at = step.target
-	}
-	if at != targetType {
-		return "", false
-	}
-	target := accessTables[at]
-	value, ok := accessKey(target, targetID)
-	if !ok {
-		return "", false
-	}
-	*paramNum++
-	*args = append(*args, value)
-	condition := fmt.Sprintf("%s = $%d", target.key, *paramNum)
-	for i := len(chain) - 1; i >= 0; i-- {
-		where := " WHERE " + condition
-		if chain[i].live != "" {
-			where += " AND " + chain[i].live
-		}
-		condition = fmt.Sprintf(chain[i].probe, where)
-	}
-	return condition, true
-}
-
-// accessKey is a grant's target id as a statement binds def's key, and
-// false for one that is no key of it.
-func accessKey(def accessTable, text string) (any, bool) {
-	switch def.keyKind {
-	case "uuid":
-		id, err := ParseUserID(text)
-		if err != nil {
-			return nil, false
-		}
-		return id.ToUUID(), true
-	case "int":
-		n, err := strconv.ParseInt(text, 10, 64)
-		return n, err == nil
-	}
-	return text, true
 }

@@ -10,6 +10,8 @@ import (
 
 	types "example.com/schemas/types/go/fixture-vault-db"
 	"github.com/parable-work/superschematic/runtime/schema/go/fieldcrypt"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
+	sqlitert "github.com/parable-work/superschematic/runtime/schema/go/sqlite"
 )
 
 // PlaidItemSQLiteRepository is PlaidItem's repository on SQLite (D116), the
@@ -138,39 +140,39 @@ func (f *PlaidItemFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.CreatedAt != nil {
 		if f.CreatedAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.created_at = ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.created_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.created_at > ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.created_at >= ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.created_at < ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.created_at <= ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.CreatedAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.CreatedAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.created_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.CreatedAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.CreatedAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.created_at <= ?%d`, len(*args)))
 		}
 		if len(f.CreatedAt.In) > 0 {
 			placeholders := make([]string, len(f.CreatedAt.In))
 			for i, value := range f.CreatedAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.created_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -178,7 +180,7 @@ func (f *PlaidItemFilter) sqliteConditions(args *[]any) []string {
 		if len(f.CreatedAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.CreatedAt.NotIn))
 			for i, value := range f.CreatedAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(plaid_item.created_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -193,39 +195,39 @@ func (f *PlaidItemFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.UpdatedAt != nil {
 		if f.UpdatedAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.updated_at = ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.updated_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.updated_at > ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.updated_at >= ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.updated_at < ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.updated_at <= ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.UpdatedAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.UpdatedAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.updated_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.UpdatedAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.UpdatedAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.updated_at <= ?%d`, len(*args)))
 		}
 		if len(f.UpdatedAt.In) > 0 {
 			placeholders := make([]string, len(f.UpdatedAt.In))
 			for i, value := range f.UpdatedAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.updated_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -233,7 +235,7 @@ func (f *PlaidItemFilter) sqliteConditions(args *[]any) []string {
 		if len(f.UpdatedAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.UpdatedAt.NotIn))
 			for i, value := range f.UpdatedAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(plaid_item.updated_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -248,39 +250,39 @@ func (f *PlaidItemFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.DeletedAt != nil {
 		if f.DeletedAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at = ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at > ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at >= ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at < ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.DeletedAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.DeletedAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at <= ?%d`, len(*args)))
 		}
 		if f.DeletedAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.DeletedAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.DeletedAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.DeletedAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.DeletedAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at <= ?%d`, len(*args)))
 		}
 		if len(f.DeletedAt.In) > 0 {
 			placeholders := make([]string, len(f.DeletedAt.In))
 			for i, value := range f.DeletedAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`plaid_item.deleted_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -288,7 +290,7 @@ func (f *PlaidItemFilter) sqliteConditions(args *[]any) []string {
 		if len(f.DeletedAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.DeletedAt.NotIn))
 			for i, value := range f.DeletedAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(plaid_item.deleted_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -311,11 +313,7 @@ func (f *PlaidItemFilter) sqliteConditions(args *[]any) []string {
 	// a null among them none.
 	if f.Not != nil {
 		inner := f.Not.sqliteConditions(args)
-		if len(inner) == 0 {
-			conditions = append(conditions, "FALSE")
-		} else {
-			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
-		}
+		conditions = append(conditions, sqlitert.Not(inner))
 	}
 	// AllOf's filters' conditions are the filter's own, ANDed (D99).
 	for i := range f.AllOf {
@@ -347,69 +345,70 @@ func (f *PlaidItemFilter) sqliteConditions(args *[]any) []string {
 
 // plaidItemSQLite is PlaidItem's table on SQLite: its columns, as the row's JSON
 // holds each, and sqlutil's statements.
-var plaidItemSQLite = &sqliteTable{
-	typeName:   "PlaidItem",
-	quoted:     `plaid_item`,
-	key:        0,
-	softDelete: true,
-	deletedBy:  false,
-	hasVersion: false,
-	columns: []sqliteColumn{
-		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
-		{name: "item_id", quoted: `"item_id"`, member: "itemId"},
-		{name: "institution", quoted: `"institution"`, member: "institution"},
-		{name: "access_token", quoted: `"access_token"`, member: "accessToken", encrypted: true},
-		{name: "webhook_secret", quoted: `"webhook_secret"`, member: "webhookSecret", nullZero: true, encrypted: true},
-		{name: "created_at", quoted: `"created_at"`, member: "createdAt", timestamp: true, auto: true},
-		{name: "updated_at", quoted: `"updated_at"`, member: "updatedAt", timestamp: true, auto: true},
-		{name: "deleted_at", quoted: `"deleted_at"`, member: "deletedAt", timestamp: true, nullZero: true},
+var plaidItemSQLite = &sqlitert.Table{
+	Engine:     &sqliteEngine,
+	TypeName:   "PlaidItem",
+	Quoted:     `plaid_item`,
+	Key:        0,
+	SoftDelete: true,
+	DeletedBy:  false,
+	HasVersion: false,
+	Columns: []sqlitert.Column{
+		{Name: "id", Quoted: `"id"`, Member: "id", UUID: true, Key: true},
+		{Name: "item_id", Quoted: `"item_id"`, Member: "itemId"},
+		{Name: "institution", Quoted: `"institution"`, Member: "institution"},
+		{Name: "access_token", Quoted: `"access_token"`, Member: "accessToken", Encrypted: true},
+		{Name: "webhook_secret", Quoted: `"webhook_secret"`, Member: "webhookSecret", NullZero: true, Encrypted: true},
+		{Name: "created_at", Quoted: `"created_at"`, Member: "createdAt", Timestamp: true, Auto: true},
+		{Name: "updated_at", Quoted: `"updated_at"`, Member: "updatedAt", Timestamp: true, Auto: true},
+		{Name: "deleted_at", Quoted: `"deleted_at"`, Member: "deletedAt", Timestamp: true, NullZero: true},
 	},
-	st: sqliteStatements{
-		columns:             `"id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at"`,
-		qualifiedColumns:    `"plaid_item"."id", "plaid_item"."item_id", "plaid_item"."institution", "plaid_item"."access_token", "plaid_item"."webhook_secret", "plaid_item"."created_at", "plaid_item"."updated_at", "plaid_item"."deleted_at"`,
-		getOne:              `SELECT "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at" FROM plaid_item WHERE id = ?1`,
-		getMany:             `SELECT "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at" FROM plaid_item WHERE id IN (%s)`,
-		live:                ` AND deleted_at IS NULL`,
-		liveWhere:           ` WHERE deleted_at IS NULL`,
-		liveCondition:       `plaid_item.deleted_at IS NULL`,
-		deleted:             ` AND deleted_at IS NOT NULL`,
-		deletedCondition:    `plaid_item.deleted_at IS NOT NULL`,
-		findOne:             `SELECT %s FROM plaid_item%s%s LIMIT 1`,
-		findMany:            `SELECT %s FROM plaid_item%s%s%s`,
-		count:               `SELECT COUNT(*) FROM plaid_item%s`,
-		page:                `SELECT %s FROM plaid_item%s%s LIMIT %d`,
-		pageAfterKey:        `plaid_item.id %s %s`,
-		pageAfter:           `(%s, plaid_item.id) %s ((SELECT %s FROM plaid_item AS page_key WHERE page_key.id = %s), %s)`,
-		pageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM plaid_item AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, plaid_item.id AS _page_key FROM plaid_item WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, plaid_item.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, plaid_item.id AS _page_key FROM plaid_item WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, plaid_item.id AS _page_key FROM plaid_item WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS plaid_item`,
-		pageOrder:           ` ORDER BY %s %s`,
-		pageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
-		pageTiebreak:        `, plaid_item.id %s`,
-		pageKeyExists:       `SELECT EXISTS (SELECT 1 FROM plaid_item WHERE plaid_item.id = ?1)`,
-		insert:              `INSERT INTO plaid_item (%s) VALUES (%s) RETURNING %s`,
-		insertMany:          `INSERT INTO plaid_item (%s) VALUES %s RETURNING %s`,
-		update:              `UPDATE plaid_item SET %s WHERE id = ?%d`,
-		versionFence:        ` AND _version = ?%d`,
-		returning:           ` RETURNING "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at"`,
-		updateMany:          `UPDATE plaid_item SET %s%s`,
-		updatedAt:           `updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-		upsert:              `INSERT INTO plaid_item (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at"`,
-		softDelete:          `UPDATE plaid_item SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL`,
-		softDeleteIfVersion: `UPDATE plaid_item SET deleted_at = ?1 WHERE id = ?2 AND _version = ?3 AND deleted_at IS NULL`,
-		softDeleteMany:      `UPDATE plaid_item SET deleted_at = ?1%s`,
-		delete:              `DELETE FROM plaid_item WHERE id = ?1`,
-		deleteIfVersion:     `DELETE FROM plaid_item WHERE id = ?1 AND _version = ?2`,
-		deleteMany:          `DELETE FROM plaid_item%s`,
-		version:             `SELECT _version FROM plaid_item WHERE id = ?1 AND deleted_at IS NULL`,
-		stale:               `SELECT id, access_token, webhook_secret FROM plaid_item WHERE access_token NOT LIKE ?1 OR webhook_secret NOT LIKE ?1 ORDER BY id LIMIT ?2`,
-		reseal:              `UPDATE plaid_item SET access_token = ?1, webhook_secret = ?2 WHERE id = ?3 AND access_token IS NOT DISTINCT FROM ?4 AND webhook_secret IS NOT DISTINCT FROM ?5`,
+	Statements: sqlitert.Statements{
+		Columns:             `"id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at"`,
+		QualifiedColumns:    `"plaid_item"."id", "plaid_item"."item_id", "plaid_item"."institution", "plaid_item"."access_token", "plaid_item"."webhook_secret", "plaid_item"."created_at", "plaid_item"."updated_at", "plaid_item"."deleted_at"`,
+		GetOne:              `SELECT "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at" FROM plaid_item WHERE id = ?1`,
+		GetMany:             `SELECT "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at" FROM plaid_item WHERE id IN (%s)`,
+		Live:                ` AND deleted_at IS NULL`,
+		LiveWhere:           ` WHERE deleted_at IS NULL`,
+		LiveCondition:       `plaid_item.deleted_at IS NULL`,
+		Deleted:             ` AND deleted_at IS NOT NULL`,
+		DeletedCondition:    `plaid_item.deleted_at IS NOT NULL`,
+		FindOne:             `SELECT %s FROM plaid_item%s%s LIMIT 1`,
+		FindMany:            `SELECT %s FROM plaid_item%s%s%s`,
+		Count:               `SELECT COUNT(*) FROM plaid_item%s`,
+		Page:                `SELECT %s FROM plaid_item%s%s LIMIT %d`,
+		PageAfterKey:        `plaid_item.id %s %s`,
+		PageAfter:           `(%s, plaid_item.id) %s ((SELECT %s FROM plaid_item AS page_key WHERE page_key.id = %s), %s)`,
+		PageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM plaid_item AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, plaid_item.id AS _page_key FROM plaid_item WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, plaid_item.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, plaid_item.id AS _page_key FROM plaid_item WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, plaid_item.id AS _page_key FROM plaid_item WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS plaid_item`,
+		PageOrder:           ` ORDER BY %s %s`,
+		PageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
+		PageTiebreak:        `, plaid_item.id %s`,
+		PageKeyExists:       `SELECT EXISTS (SELECT 1 FROM plaid_item WHERE plaid_item.id = ?1)`,
+		Insert:              `INSERT INTO plaid_item (%s) VALUES (%s) RETURNING %s`,
+		InsertMany:          `INSERT INTO plaid_item (%s) VALUES %s RETURNING %s`,
+		Update:              `UPDATE plaid_item SET %s WHERE id = ?%d`,
+		VersionFence:        ` AND _version = ?%d`,
+		Returning:           ` RETURNING "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at"`,
+		UpdateMany:          `UPDATE plaid_item SET %s%s`,
+		UpdatedAt:           `updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		Upsert:              `INSERT INTO plaid_item (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at"`,
+		SoftDelete:          `UPDATE plaid_item SET deleted_at = ?1 WHERE id = ?2 AND deleted_at IS NULL`,
+		SoftDeleteIfVersion: `UPDATE plaid_item SET deleted_at = ?1 WHERE id = ?2 AND _version = ?3 AND deleted_at IS NULL`,
+		SoftDeleteMany:      `UPDATE plaid_item SET deleted_at = ?1%s`,
+		Delete:              `DELETE FROM plaid_item WHERE id = ?1`,
+		DeleteIfVersion:     `DELETE FROM plaid_item WHERE id = ?1 AND _version = ?2`,
+		DeleteMany:          `DELETE FROM plaid_item%s`,
+		Version:             `SELECT _version FROM plaid_item WHERE id = ?1 AND deleted_at IS NULL`,
+		Stale:               `SELECT id, access_token, webhook_secret FROM plaid_item WHERE access_token NOT LIKE ?1 OR webhook_secret NOT LIKE ?1 ORDER BY id LIMIT ?2`,
+		Reseal:              `UPDATE plaid_item SET access_token = ?1, webhook_secret = ?2 WHERE id = ?3 AND access_token IS NOT DISTINCT FROM ?4 AND webhook_secret IS NOT DISTINCT FROM ?5`,
 	},
 }
 
 // plaidItemSQLiteUniqueKeys are the keys an upsert of PlaidItem is keyed by on
 // SQLite, as sqlutil writes them (UniqueKey.SQLite).
-var plaidItemSQLiteUniqueKeys = map[PlaidItemUniqueKey]sqliteUniqueKey{
-	PlaidItemUniqueById:     {conflict: `(id)`, keep: `id = plaid_item.id`, rows: `SELECT "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at" FROM plaid_item WHERE (id) IN (VALUES %s)`, held: ``, columns: []string{`id`}},
-	PlaidItemUniqueByItemId: {conflict: `(item_id)`, keep: `item_id = plaid_item.item_id`, rows: `SELECT "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at" FROM plaid_item WHERE (item_id) IN (VALUES %s)`, held: ``, columns: []string{`item_id`}},
+var plaidItemSQLiteUniqueKeys = map[PlaidItemUniqueKey]sqlitert.UniqueKey{
+	PlaidItemUniqueById:     {Conflict: `(id)`, Keep: `id = plaid_item.id`, Rows: `SELECT "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at" FROM plaid_item WHERE (id) IN (VALUES %s)`, Held: ``, Columns: []string{`id`}},
+	PlaidItemUniqueByItemId: {Conflict: `(item_id)`, Keep: `item_id = plaid_item.item_id`, Rows: `SELECT "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at" FROM plaid_item WHERE (item_id) IN (VALUES %s)`, Held: ``, Columns: []string{`item_id`}},
 }
 
 // q is what the repository reads and writes through: the open
@@ -465,12 +464,12 @@ func plaidItemSQLiteMembers(fields PlaidItemFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *PlaidItemSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields PlaidItemFields, selected bool) ([]*types.PlaidItem, error) {
+func (r *PlaidItemSQLiteRepository) decode(ctx context.Context, records []*sqlitert.Row, fields PlaidItemFields, selected bool) ([]*types.PlaidItem, error) {
 	var keep map[string]bool
 	if selected {
 		keep = plaidItemSQLiteMembers(fields)
 	}
-	rows, err := sqliteDecodeAll[types.PlaidItem](records, keep)
+	rows, err := sqlitert.DecodeAll[types.PlaidItem](records, keep)
 	if err != nil {
 		return nil, fmt.Errorf("read PlaidItem: %w", err)
 	}
@@ -503,12 +502,12 @@ func (r *PlaidItemSQLiteRepository) sealUpdate(id any, update *PlaidItemUpdate) 
 
 // record is input's members, with its key, generated when unset, and each
 // encrypted member's envelope, sealed under it (D85).
-func (r *PlaidItemSQLiteRepository) record(input *types.PlaidItem) (*sqliteRow, error) {
+func (r *PlaidItemSQLiteRepository) record(input *types.PlaidItem) (*sqlitert.Row, error) {
 	sealed, err := r.seal(input)
 	if err != nil {
 		return nil, err
 	}
-	return sqliteMembersOf(sealed)
+	return sqlitert.MembersOf(sealed)
 }
 
 // Reencrypt reseals under the current field key every envelope of
@@ -518,7 +517,7 @@ func (r *PlaidItemSQLiteRepository) Reencrypt(ctx context.Context, batch int) (i
 	if batch <= 0 {
 		batch = 100
 	}
-	return plaidItemSQLite.reencrypt(ctx, r.q(), r.keyring(), plaidItemSQLite.st.stale, batch)
+	return plaidItemSQLite.Reencrypt(ctx, r.q(), r.keyring(), plaidItemSQLite.Statements.Stale, batch)
 }
 
 // resealed is row, which an upsert left with status, with each encrypted
@@ -550,11 +549,11 @@ func (r *PlaidItemSQLiteRepository) resealed(ctx context.Context, row *types.Pla
 
 // GetOne retrieves a single PlaidItem by ID
 func (r *PlaidItemSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *PlaidItemGetOptions) (*types.PlaidItem, error) {
-	key, err := plaidItemSQLite.keyArg(id)
+	key, err := plaidItemSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
-	record, err := plaidItemSQLite.one(ctx, r.q(), plaidItemSQLite.st.getOne+plaidItemSQLite.st.live, key)
+	record, err := plaidItemSQLite.One(ctx, r.q(), plaidItemSQLite.Statements.GetOne+plaidItemSQLite.Statements.Live, key)
 	if err != nil {
 		return nil, err
 	}
@@ -562,7 +561,7 @@ func (r *PlaidItemSQLiteRepository) GetOne(ctx context.Context, id types.Identit
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -584,13 +583,13 @@ func (r *PlaidItemSQLiteRepository) GetManyByIDs(ctx context.Context, ids []type
 			continue
 		}
 		seen[id] = true
-		key, err := plaidItemSQLite.keyArg(id)
+		key, err := plaidItemSQLite.KeyArg(id)
 		if err != nil {
 			return nil, err
 		}
 		keys = append(keys, key)
 	}
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -598,8 +597,8 @@ func (r *PlaidItemSQLiteRepository) GetManyByIDs(ctx context.Context, ids []type
 		for i := range args {
 			placeholders[i] = fmt.Sprintf("?%d", i+1)
 		}
-		query := fmt.Sprintf(plaidItemSQLite.st.getMany, strings.Join(placeholders, ", ")) + plaidItemSQLite.st.live
-		read, err := plaidItemSQLite.query(ctx, r.q(), query, args...)
+		query := fmt.Sprintf(plaidItemSQLite.Statements.GetMany, strings.Join(placeholders, ", ")) + plaidItemSQLite.Statements.Live
+		read, err := plaidItemSQLite.Query(ctx, r.q(), query, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -620,12 +619,12 @@ func (r *PlaidItemSQLiteRepository) GetManyByIDs(ctx context.Context, ids []type
 // where is the WHERE of filter, and the live rows alone unless
 // includeDeleted.
 func (r *PlaidItemSQLiteRepository) where(filter *PlaidItemFilter, args *[]any, includeDeleted bool) string {
-	return plaidItemSQLite.where(filter.sqliteConditions(args), includeDeleted)
+	return plaidItemSQLite.Where(filter.sqliteConditions(args), includeDeleted)
 }
 
 // orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
 func (r *PlaidItemSQLiteRepository) orderByPlan(orderBy []PlaidItemOrderBy) (string, string) {
-	return buildPlaidItemOrderByPlan(orderBy, plaidItemSQLite.quoted)
+	return buildPlaidItemOrderByPlan(orderBy, plaidItemSQLite.Quoted)
 }
 
 // FindOne retrieves the first PlaidItem matching the filter
@@ -639,16 +638,16 @@ func (r *PlaidItemSQLiteRepository) FindOne(ctx context.Context, filter *PlaidIt
 	if opts.DeletedOnly {
 		// The deleted rows alone, the last deleted first unless the options
 		// name an order (#1360).
-		where = plaidItemSQLite.deletedWhere(where)
+		where = plaidItemSQLite.DeletedWhere(where)
 		if len(opts.OrderBy) == 0 {
 			orderByClause = ` ORDER BY plaid_item.deleted_at DESC, plaid_item.id DESC`
 		}
 	}
-	record, err := plaidItemSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
+	record, err := plaidItemSQLite.FindOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -669,11 +668,37 @@ func (r *PlaidItemSQLiteRepository) findMany(ctx context.Context, partitionBy st
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted || opts.DeletedOnly)
+	if partitionBy != "" && opts.Limit == 0 {
+		// No per-parent cap. Read bounded pages, retaining the key just
+		// long enough to place the next page in the requested order.
+		joins, terms := buildPlaidItemOrderByTerms(opts.OrderBy, plaidItemSQLite.Quoted)
+		fields := opts.Fields
+		fields.Id = true
+		read := func(where, order string, args []any, limit int) ([]*types.PlaidItem, error) {
+			records, _, err := plaidItemSQLite.FindMany(ctx, r.q(), joins, where, order, "", args, limit, 0, true)
+			if err != nil {
+				return nil, err
+			}
+			return r.decode(ctx, records, fields, true)
+		}
+		rows, err := ormutil.ReadRelated(ormutil.Relation{
+			Table: plaidItemSQLite.Quoted, Key: `plaid_item.id`,
+			Joins: joins, Where: where, Terms: terms, SQLite: true,
+		}, args, read, func(last *types.PlaidItem) (any, error) {
+			return plaidItemSQLite.KeyArg(*last.Id)
+		})
+		if !plaidItemSQLiteMembers(opts.Fields)["id"] {
+			for _, row := range rows {
+				row.Id = (types.PlaidItem{}).Id
+			}
+		}
+		return rows, len(rows), err
+	}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
 	if opts.DeletedOnly {
 		// The deleted rows alone, the last deleted first unless the options
 		// name an order (#1360).
-		where = plaidItemSQLite.deletedWhere(where)
+		where = plaidItemSQLite.DeletedWhere(where)
 		if len(opts.OrderBy) == 0 {
 			orderByClause = ` ORDER BY plaid_item.deleted_at DESC, plaid_item.id DESC`
 		}
@@ -681,7 +706,7 @@ func (r *PlaidItemSQLiteRepository) findMany(ctx context.Context, partitionBy st
 	if partitionBy != "" && orderByClause == "" {
 		orderByClause = " ORDER BY " + `plaid_item.id` + " ASC"
 	}
-	records, total, err := plaidItemSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
+	records, total, err := plaidItemSQLite.FindMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -692,7 +717,8 @@ func (r *PlaidItemSQLiteRepository) findMany(ctx context.Context, partitionBy st
 	return rows, total, nil
 }
 
-// findRelated reads a relation's rows with no count. Its callers set a Limit.
+// findRelated reads a relation's rows with no count. A zero Limit on a
+// has-many relation reads every page.
 func (r *PlaidItemSQLiteRepository) findRelated(ctx context.Context, partitionBy string, filter *PlaidItemFilter, opts *PlaidItemFindOptions) ([]*types.PlaidItem, error) {
 	related := *opts
 	related.SkipCount = true
@@ -768,7 +794,7 @@ func (r *PlaidItemSQLiteRepository) FindPage(ctx context.Context, filter *PlaidI
 		if _, err := opts.After.arg(); err != nil {
 			return nil, err
 		}
-		key, err := plaidItemSQLite.keyArg(opts.After.Id)
+		key, err := plaidItemSQLite.KeyArg(opts.After.Id)
 		if err != nil {
 			return nil, err
 		}
@@ -778,15 +804,15 @@ func (r *PlaidItemSQLiteRepository) FindPage(ctx context.Context, filter *PlaidI
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
 	if opts.DeletedOnly {
-		conditions = append(conditions, plaidItemSQLite.st.deletedCondition)
+		conditions = append(conditions, plaidItemSQLite.Statements.DeletedCondition)
 	}
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	var err error
 	if len(terms) == 1 {
-		records, err = plaidItemSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, includeDeleted, pageKeyTenant)
+		records, err = plaidItemSQLite.Page(ctx, r.q(), conditions, args, sqlitert.Sort{SQL: terms[0].sql, Key: terms[0].key, Nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, includeDeleted, pageKeyTenant)
 	} else {
-		if plaidItemSQLite.softDelete && !includeDeleted {
-			conditions = append(conditions, plaidItemSQLite.st.liveCondition)
+		if plaidItemSQLite.SoftDelete && !includeDeleted {
+			conditions = append(conditions, plaidItemSQLite.Statements.LiveCondition)
 		}
 		if after != nil {
 			args = append(args, after)
@@ -796,9 +822,9 @@ func (r *PlaidItemSQLiteRepository) FindPage(ctx context.Context, filter *PlaidI
 				if terms[0].desc {
 					cmp = "<"
 				}
-				conditions = append(conditions, fmt.Sprintf(plaidItemSQLite.st.pageAfterKey, cmp, placeholder))
+				conditions = append(conditions, fmt.Sprintf(plaidItemSQLite.Statements.PageAfterKey, cmp, placeholder))
 			} else {
-				conditions = append(conditions, pageMultiAfter(plaidItemSQLite.quoted, `page_key.id`, placeholder, keysetTerms))
+				conditions = append(conditions, pageMultiAfter(plaidItemSQLite.Quoted, `page_key.id`, placeholder, keysetTerms))
 			}
 		}
 		where := ""
@@ -806,9 +832,9 @@ func (r *PlaidItemSQLiteRepository) FindPage(ctx context.Context, filter *PlaidI
 			where = " WHERE " + strings.Join(conditions, " AND ")
 		}
 		order := pageMultiOrder(terms, hasKey, `plaid_item.id`)
-		records, err = plaidItemSQLite.query(ctx, r.q(), fmt.Sprintf(plaidItemSQLite.st.page, plaidItemSQLite.st.qualifiedColumns, where, order, limit+1), args...)
+		records, err = plaidItemSQLite.Query(ctx, r.q(), fmt.Sprintf(plaidItemSQLite.Statements.Page, plaidItemSQLite.Statements.QualifiedColumns, where, order, limit+1), args...)
 		if err == nil && len(records) == 0 && after != nil && !firstIsKey {
-			existsRows, existsErr := r.q().QueryContext(ctx, plaidItemSQLite.st.pageKeyExists, after)
+			existsRows, existsErr := r.q().QueryContext(ctx, plaidItemSQLite.Statements.PageKeyExists, after)
 			if existsErr != nil {
 				return nil, sqliteFailure(existsErr)
 			}
@@ -833,7 +859,7 @@ func (r *PlaidItemSQLiteRepository) FindPage(ctx context.Context, filter *PlaidI
 	if byDeletedAt && after != nil && len(records) == 0 {
 		// In the order of the deletes, a key whose row was restored since
 		// places no row, as one that no longer exists.
-		if err := plaidItemSQLite.requireDeletedKey(ctx, r.q(), after); err != nil {
+		if err := plaidItemSQLite.RequireDeletedKey(ctx, r.q(), after); err != nil {
 			return nil, err
 		}
 	}
@@ -858,7 +884,7 @@ func (r *PlaidItemSQLiteRepository) FindPage(ctx context.Context, filter *PlaidI
 // order; the SQL is run verbatim without appending automatic @audience or
 // soft-delete predicates.
 func (r *PlaidItemSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.PlaidItem, error) {
-	records, err := plaidItemSQLite.query(ctx, r.q(), query, args...)
+	records, err := plaidItemSQLite.Query(ctx, r.q(), query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query PlaidItem rows: %w", err)
 	}
@@ -887,11 +913,11 @@ func (r *PlaidItemSQLiteRepository) CreateOne(ctx context.Context, input *types.
 	if err != nil {
 		return nil, fmt.Errorf("create PlaidItem: %w", err)
 	}
-	written, err := plaidItemSQLite.insert(ctx, r.q(), record)
+	written, err := plaidItemSQLite.Insert(ctx, r.q(), record)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{written}, PlaidItemFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{written}, PlaidItemFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -901,13 +927,13 @@ func (r *PlaidItemSQLiteRepository) CreateOne(ctx context.Context, input *types.
 // CreateMany inserts the rows in the inputs' order and returns them, in one
 // transaction: a statement per run of consecutive rows that write the same
 // columns, since a VALUES list on SQLite takes no DEFAULT, of at most 5460
-// rows, as many as SQLite binds the parameters of (sqliteTable.insertMany).
+// rows, as many as SQLite binds the parameters of (sqlitert.Table.InsertMany).
 func (r *PlaidItemSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.PlaidItem) ([]*types.PlaidItem, error) {
 	out := make([]*types.PlaidItem, 0, len(inputs))
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]*sqliteRow, len(inputs))
+	records := make([]*sqlitert.Row, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
@@ -919,7 +945,7 @@ func (r *PlaidItemSQLiteRepository) CreateMany(ctx context.Context, inputs []*ty
 		records[i] = record
 	}
 	err := r.within(ctx, func(q sqliteQuerier) error {
-		written, err := plaidItemSQLite.insertMany(ctx, q, records, 5460)
+		written, err := plaidItemSQLite.InsertMany(ctx, q, records, 5460)
 		if err != nil {
 			return err
 		}
@@ -944,7 +970,7 @@ func (r *PlaidItemSQLiteRepository) sets(update *PlaidItemUpdate, args *[]any) (
 		return nil, nil, nil, nil
 	}
 	if update.ItemId != nil {
-		value, err := plaidItemSQLite.arg(*update.ItemId, 1)
+		value, err := plaidItemSQLite.Arg(*update.ItemId, 1)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -953,7 +979,7 @@ func (r *PlaidItemSQLiteRepository) sets(update *PlaidItemUpdate, args *[]any) (
 		compare, next = append(compare, `plaid_item.item_id`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.Institution != nil {
-		value, err := plaidItemSQLite.arg(*update.Institution, 2)
+		value, err := plaidItemSQLite.Arg(*update.Institution, 2)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -962,7 +988,7 @@ func (r *PlaidItemSQLiteRepository) sets(update *PlaidItemUpdate, args *[]any) (
 		compare, next = append(compare, `plaid_item.institution`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.AccessToken != nil {
-		value, err := plaidItemSQLite.arg(*update.AccessToken, 3)
+		value, err := plaidItemSQLite.Arg(*update.AccessToken, 3)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -977,7 +1003,7 @@ func (r *PlaidItemSQLiteRepository) sets(update *PlaidItemUpdate, args *[]any) (
 		sets = append(sets, `webhook_secret = NULL`)
 		compare, next = append(compare, `plaid_item.webhook_secret`), append(next, `NULL`)
 	} else if update.WebhookSecret != nil {
-		value, err := plaidItemSQLite.arg(*update.WebhookSecret, 4)
+		value, err := plaidItemSQLite.Arg(*update.WebhookSecret, 4)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1001,7 +1027,7 @@ func (r *PlaidItemSQLiteRepository) stamped(ctx context.Context, update *PlaidIt
 	if err != nil {
 		return nil, nil, err
 	}
-	sets, args = plaidItemSQLite.stamp(sets, args, by)
+	sets, args = plaidItemSQLite.Stamp(sets, args, by)
 	return sets, args, nil
 }
 
@@ -1026,15 +1052,15 @@ func (r *PlaidItemSQLiteRepository) updateOne(ctx context.Context, id types.Iden
 	if len(sets) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
-	key, err := plaidItemSQLite.keyArg(id)
+	key, err := plaidItemSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
-	record, err := plaidItemSQLite.update(ctx, r.q(), key, sets, args, version, "")
+	record, err := plaidItemSQLite.Update(ctx, r.q(), key, sets, args, version, "")
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, PlaidItemFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, PlaidItemFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1059,7 +1085,7 @@ func (r *PlaidItemSQLiteRepository) UpdateMany(ctx context.Context, filter *Plai
 		return 0, fmt.Errorf("no fields to update")
 	}
 	where := r.where(filter, &args, false)
-	n, err := plaidItemSQLite.exec(ctx, r.q(), fmt.Sprintf(plaidItemSQLite.st.updateMany, strings.Join(sets, ", "), where), args...)
+	n, err := plaidItemSQLite.Exec(ctx, r.q(), fmt.Sprintf(plaidItemSQLite.Statements.UpdateMany, strings.Join(sets, ", "), where), args...)
 	if err != nil {
 		return 0, fmt.Errorf("failed to execute update: %w", err)
 	}
@@ -1086,11 +1112,11 @@ func (r *PlaidItemSQLiteRepository) deleteOne(ctx context.Context, id types.Iden
 	if err != nil {
 		return err
 	}
-	key, err := plaidItemSQLite.keyArg(id)
+	key, err := plaidItemSQLite.KeyArg(id)
 	if err != nil {
 		return err
 	}
-	return plaidItemSQLite.deleteOne(ctx, r.q(), key, by, version)
+	return plaidItemSQLite.DeleteOne(ctx, r.q(), key, by, version)
 }
 
 // DeleteMany deletes the live rows filter finds, stamping them deleted, and
@@ -1100,7 +1126,7 @@ func (r *PlaidItemSQLiteRepository) DeleteMany(ctx context.Context, filter *Plai
 	if err != nil {
 		return 0, err
 	}
-	return plaidItemSQLite.deleteMany(ctx, r.q(), filter.sqliteConditions, by)
+	return plaidItemSQLite.DeleteMany(ctx, r.q(), filter.sqliteConditions, by)
 }
 
 // Restore brings back the deleted row whose key is id, with patch, own
@@ -1114,7 +1140,7 @@ func (r *PlaidItemSQLiteRepository) restore(ctx context.Context, id types.Identi
 	if patch == nil {
 		patch = &PlaidItemUpdate{}
 	}
-	key, err := plaidItemSQLite.keyArg(id)
+	key, err := plaidItemSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
@@ -1137,14 +1163,14 @@ func (r *PlaidItemSQLiteRepository) restore(ctx context.Context, id types.Identi
 		if err != nil {
 			return nil, err
 		}
-		sets, args = plaidItemSQLite.stamp(sets, args, by)
+		sets, args = plaidItemSQLite.Stamp(sets, args, by)
 	}
 	sets = append(sets, `deleted_at = NULL`)
-	record, err := plaidItemSQLite.restore(ctx, r.q(), key, sets, args, version)
+	record, err := plaidItemSQLite.Restore(ctx, r.q(), key, sets, args, version)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, PlaidItemFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, PlaidItemFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1153,11 +1179,11 @@ func (r *PlaidItemSQLiteRepository) restore(ctx context.Context, id types.Identi
 
 // HardDeleteOne removes the row whose key is id, deleted or not.
 func (r *PlaidItemSQLiteRepository) HardDeleteOne(ctx context.Context, id types.IdentityUUID) error {
-	key, err := plaidItemSQLite.keyArg(id)
+	key, err := plaidItemSQLite.KeyArg(id)
 	if err != nil {
 		return err
 	}
-	return plaidItemSQLite.hardDelete(ctx, r.q(), key)
+	return plaidItemSQLite.HardDelete(ctx, r.q(), key)
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1207,15 +1233,15 @@ func (r *PlaidItemSQLiteRepository) UpsertOneResult(ctx context.Context, input *
 				return err
 			}
 		}
-		upserted, err := plaidItemSQLite.upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
+		upserted, err := plaidItemSQLite.Upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, PlaidItemFields{}, false)
+		rows, err := r.decode(ctx, []*sqlitert.Row{upserted.Record}, PlaidItemFields{}, false)
 		if err != nil {
 			return err
 		}
-		row, status := rows[0], upserted.status
+		row, status := rows[0], upserted.Status
 		// Each encrypted field the update sets that the row holds another
 		// value of, resealed under the row's key; one it holds already is
 		// left as it is, as on Postgres (D89).
@@ -1235,7 +1261,7 @@ func (r *PlaidItemSQLiteRepository) UpsertOneResult(ctx context.Context, input *
 // did with it, in the inputs' order (D89): sqlutil's SQLite upsert, a batch
 // of opts.Batch rows or as many as SQLite binds the parameters of, in one
 // transaction, which the rows that hold each batch's keys are read in
-// before and after it (sqliteTable.upsertMany). One whose update names no
+// before and after it (sqlitert.Table.UpsertMany). One whose update names no
 // field updates nothing, and reads each row a key holds back. A
 // soft-deleted row that holds a key is left as it is, and UpsertMany
 // returns ErrNotFound. Two inputs of one batch that hold one key are refused,
@@ -1273,13 +1299,13 @@ func (r *PlaidItemSQLiteRepository) UpsertMany(ctx context.Context, inputs []*ty
 	encryptedNamed := map[string]bool{"accessToken": true, "webhookSecret": true}
 	updatesEncrypted := update.AccessToken || update.WebhookSecret
 	var set []int
-	for i := range plaidItemSQLite.columns {
-		if c := &plaidItemSQLite.columns[i]; named[c.member] && !c.key && !c.auto && !encryptedNamed[c.member] {
+	for i := range plaidItemSQLite.Columns {
+		if c := &plaidItemSQLite.Columns[i]; named[c.Member] && !c.Key && !c.Auto && !encryptedNamed[c.Member] {
 			set = append(set, i)
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]*sqliteRow, len(inputs))
+		records := make([]*sqlitert.Row, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
@@ -1290,22 +1316,22 @@ func (r *PlaidItemSQLiteRepository) UpsertMany(ctx context.Context, inputs []*ty
 			}
 			records[i] = record
 		}
-		upserted, err := plaidItemSQLite.upsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
+		upserted, err := plaidItemSQLite.UpsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
 			return r.stamped(ctx, nil, sets, args)
 		})
 		if err != nil {
 			return err
 		}
-		written := make([]*sqliteRow, len(upserted))
+		written := make([]*sqlitert.Row, len(upserted))
 		for i, u := range upserted {
-			written[i] = u.record
+			written[i] = u.Record
 		}
 		rows, err := r.decode(ctx, written, PlaidItemFields{}, false)
 		if err != nil {
 			return err
 		}
 		for i, row := range rows {
-			status := upserted[i].status
+			status := upserted[i].Status
 			if updatesEncrypted {
 				// Each encrypted field the input would have set that the row
 				// holds another value of, resealed under the row's key, as on

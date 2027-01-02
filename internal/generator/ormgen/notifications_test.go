@@ -19,7 +19,7 @@ import (
 func TestWriteORMGoldenNotifications(t *testing.T) {
 	const svc = "fixture-notifications-db"
 	output, dir := crossTablesOutput(t, svc)
-	if output.Notifications == nil || !output.RequiresSchemaRuntime() {
+	if output.Notifications == nil {
 		t.Fatalf("%s: Notifications %v", svc, output.Notifications)
 	}
 	if output.Notifications.Dispatch != "NoticeWork" || output.Notifications.Roles != "Role" || output.Notifications.Grants != "UserRoleGrant" {

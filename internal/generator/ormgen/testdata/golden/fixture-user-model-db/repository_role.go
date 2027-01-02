@@ -10,6 +10,7 @@ import (
 	types "example.com/schemas/types/go/fixture-user-model-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // RoleRepository provides database operations for Role
@@ -82,8 +83,16 @@ func resolveRoleOrderBy(order RoleOrderBy, parentAlias, pathPrefix string, inher
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildRoleOrderByPlan(orderBy []RoleOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildRoleOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildRoleOrderByTerms(orderBy []RoleOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -93,9 +102,9 @@ func buildRoleOrderByPlan(orderBy []RoleOrderBy, quotedTable string) (string, st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildRoleOrderByClause builds an ORDER BY clause for Role.
@@ -335,16 +344,43 @@ func (r *RoleRepository) findRelated(ctx context.Context, filter *RoleFilter, op
 	if err := validateFields(fieldStrings, RoleAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "role")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildRoleOrderByPlan(opts.OrderBy, `role`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM role%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildRoleOrderByTerms(opts.OrderBy, `role`)
+	read := func(where, order string, values []any, limit int) ([]*types.Role, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM role%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `role`, Key: `role.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Role) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Role{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -646,23 +682,23 @@ func (r *RoleRepository) insertColumns(input *types.Role) (*types.Role, []batchI
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := roleUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"name"`}
-		cell.value = input.Name
-		cell.set = true
+		cell := batchInsertCell{Column: `"name"`}
+		cell.Value = input.Name
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `permissions`}
-		cell.value = input.Permissions
-		cell.set = true
+		cell := batchInsertCell{Column: `permissions`}
+		cell.Value = input.Permissions
+		cell.Set = true
 		row = append(row, cell)
 	}
 
@@ -674,18 +710,18 @@ func (r *RoleRepository) insertColumns(input *types.Role) (*types.Role, []batchI
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *RoleRepository) updateSets(ctx context.Context, update *RoleUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Name != nil {
-		out.set(`"name" = $%d`, `role."name"`, `$%d`, *update.Name)
+		out.Set(`"name" = $%d`, `role."name"`, `$%d`, *update.Name)
 	}
 	if update.Permissions != nil {
-		out.set(`permissions = $%d`, `role.permissions`, `$%d`, *update.Permissions)
+		out.Set(`permissions = $%d`, `role.permissions`, `$%d`, *update.Permissions)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -903,9 +939,9 @@ func (r *RoleRepository) upsertRow(ctx context.Context, input *types.Role, on Ro
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1068,7 +1104,7 @@ func (r *RoleRepository) upsertBatches(ctx context.Context, inputs []*types.Role
 		matched := make([]*UpsertResult[*types.Role], len(prepared))
 		for n, row := range returned {
 			text, ok := roleKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Role wrote a row whose %s no input holds", string(on))
 			}
@@ -1302,14 +1338,17 @@ func (r *RoleRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, u
 	if update == nil {
 		update = &RoleUpdate{}
 	}
+	invalid := func(err error) (*types.Role, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1321,7 +1360,6 @@ func (r *RoleRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, u
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "name", "permissions"`
 
@@ -1351,7 +1389,7 @@ func (r *RoleRepository) UpdateMany(ctx context.Context, filter *RoleFilter, upd
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1384,13 +1422,13 @@ func (r *RoleRepository) UpdateMany(ctx context.Context, filter *RoleFilter, upd
 // DeleteOne permanently deletes a single Role record by ID
 func (r *RoleRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM role WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

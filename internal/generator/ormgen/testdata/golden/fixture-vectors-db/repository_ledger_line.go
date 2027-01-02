@@ -11,6 +11,7 @@ import (
 	types "example.com/schemas/types/go/fixture-vectors-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // LedgerLineRepository provides database operations for LedgerLine
@@ -96,8 +97,16 @@ func resolveLedgerLineOrderBy(order LedgerLineOrderBy, parentAlias, pathPrefix s
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildLedgerLineOrderByPlan(orderBy []LedgerLineOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildLedgerLineOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildLedgerLineOrderByTerms(orderBy []LedgerLineOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -107,9 +116,9 @@ func buildLedgerLineOrderByPlan(orderBy []LedgerLineOrderBy, quotedTable string)
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildLedgerLineOrderByClause builds an ORDER BY clause for LedgerLine.
@@ -349,16 +358,43 @@ func (r *LedgerLineRepository) findRelated(ctx context.Context, filter *LedgerLi
 	if err := validateFields(fieldStrings, LedgerLineAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "ledger_line")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildLedgerLineOrderByPlan(opts.OrderBy, `ledger_line`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM ledger_line%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildLedgerLineOrderByTerms(opts.OrderBy, `ledger_line`)
+	read := func(where, order string, values []any, limit int) ([]*types.LedgerLine, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM ledger_line%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `ledger_line`, Key: `ledger_line.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.LedgerLine) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.LedgerLine{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -680,51 +716,51 @@ func (r *LedgerLineRepository) insertColumns(input *types.LedgerLine) (*types.Le
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := ledgerLineUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `amount`}
-		cell.value = input.Amount
-		cell.set = true
+		cell := batchInsertCell{Column: `amount`}
+		cell.Value = input.Amount
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `currency`}
-		cell.value = input.Currency
-		cell.set = true
+		cell := batchInsertCell{Column: `currency`}
+		cell.Value = input.Currency
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `rate`}
-		cell.value = input.Rate
-		cell.set = true
+		cell := batchInsertCell{Column: `rate`}
+		cell.Value = input.Rate
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `confidence`}
+		cell := batchInsertCell{Column: `confidence`}
 		if input.Confidence != nil {
-			cell.value = *input.Confidence
-			cell.set = true
+			cell.Value = *input.Confidence
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `quantity`}
+		cell := batchInsertCell{Column: `quantity`}
 		if input.Quantity != nil {
-			cell.value = *input.Quantity
-			cell.set = true
+			cell.Value = *input.Quantity
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `booked_at`}
-		cell.value = time.Time(input.BookedAt)
-		cell.set = true
+		cell := batchInsertCell{Column: `booked_at`}
+		cell.Value = time.Time(input.BookedAt)
+		cell.Set = true
 		row = append(row, cell)
 	}
 
@@ -736,40 +772,40 @@ func (r *LedgerLineRepository) insertColumns(input *types.LedgerLine) (*types.Le
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *LedgerLineRepository) updateSets(ctx context.Context, update *LedgerLineUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Amount != nil {
-		out.set(`amount = $%d`, `ledger_line.amount`, `$%d`, *update.Amount)
+		out.Set(`amount = $%d`, `ledger_line.amount`, `$%d`, *update.Amount)
 	}
 	if update.Currency != nil {
-		out.set(`currency = $%d`, `ledger_line.currency`, `$%d`, *update.Currency)
+		out.Set(`currency = $%d`, `ledger_line.currency`, `$%d`, *update.Currency)
 	}
 	if update.Rate != nil {
-		out.set(`rate = $%d`, `ledger_line.rate`, `$%d`, *update.Rate)
+		out.Set(`rate = $%d`, `ledger_line.rate`, `$%d`, *update.Rate)
 	}
 	if update.Confidence != nil && update.ConfidenceSetNull {
 		return nil, fmt.Errorf("confidence cannot be updated with both value and null assignment")
 	}
 	if update.ConfidenceSetNull {
-		out.setNull(`confidence = NULL`, `ledger_line.confidence`, `NULL`)
+		out.SetNull(`confidence = NULL`, `ledger_line.confidence`, `NULL`)
 	} else if update.Confidence != nil {
-		out.set(`confidence = $%d`, `ledger_line.confidence`, `$%d`, *update.Confidence)
+		out.Set(`confidence = $%d`, `ledger_line.confidence`, `$%d`, *update.Confidence)
 	}
 	if update.Quantity != nil && update.QuantitySetNull {
 		return nil, fmt.Errorf("quantity cannot be updated with both value and null assignment")
 	}
 	if update.QuantitySetNull {
-		out.setNull(`quantity = NULL`, `ledger_line.quantity`, `NULL`)
+		out.SetNull(`quantity = NULL`, `ledger_line.quantity`, `NULL`)
 	} else if update.Quantity != nil {
-		out.set(`quantity = $%d`, `ledger_line.quantity`, `$%d`, *update.Quantity)
+		out.Set(`quantity = $%d`, `ledger_line.quantity`, `$%d`, *update.Quantity)
 	}
 	if update.BookedAt != nil {
-		out.set(`booked_at = $%d`, `ledger_line.booked_at`, `$%d`, time.Time(*update.BookedAt))
+		out.Set(`booked_at = $%d`, `ledger_line.booked_at`, `$%d`, time.Time(*update.BookedAt))
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -998,9 +1034,9 @@ func (r *LedgerLineRepository) upsertRow(ctx context.Context, input *types.Ledge
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1183,7 +1219,7 @@ func (r *LedgerLineRepository) upsertBatches(ctx context.Context, inputs []*type
 		matched := make([]*UpsertResult[*types.LedgerLine], len(prepared))
 		for n, row := range returned {
 			text, ok := ledgerLineKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of LedgerLine wrote a row whose %s no input holds", string(on))
 			}
@@ -1417,14 +1453,17 @@ func (r *LedgerLineRepository) UpdateOne(ctx context.Context, id types.IdentityU
 	if update == nil {
 		update = &LedgerLineUpdate{}
 	}
+	invalid := func(err error) (*types.LedgerLine, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1436,7 +1475,6 @@ func (r *LedgerLineRepository) UpdateOne(ctx context.Context, id types.IdentityU
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "amount", "currency", "rate", "confidence", "quantity", "booked_at"`
 
@@ -1466,7 +1504,7 @@ func (r *LedgerLineRepository) UpdateMany(ctx context.Context, filter *LedgerLin
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1499,13 +1537,13 @@ func (r *LedgerLineRepository) UpdateMany(ctx context.Context, filter *LedgerLin
 // DeleteOne permanently deletes a single LedgerLine record by ID
 func (r *LedgerLineRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM ledger_line WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

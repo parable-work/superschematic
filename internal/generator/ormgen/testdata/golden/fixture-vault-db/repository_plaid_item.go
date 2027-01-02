@@ -13,6 +13,7 @@ import (
 	types "example.com/schemas/types/go/fixture-vault-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // PlaidItemRepository provides database operations for PlaidItem
@@ -98,8 +99,16 @@ func resolvePlaidItemOrderBy(order PlaidItemOrderBy, parentAlias, pathPrefix str
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildPlaidItemOrderByPlan(orderBy []PlaidItemOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildPlaidItemOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildPlaidItemOrderByTerms(orderBy []PlaidItemOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -109,9 +118,9 @@ func buildPlaidItemOrderByPlan(orderBy []PlaidItemOrderBy, quotedTable string) (
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildPlaidItemOrderByClause builds an ORDER BY clause for PlaidItem.
@@ -377,19 +386,46 @@ func (r *PlaidItemRepository) findRelated(ctx context.Context, filter *PlaidItem
 	if err := validateFields(fieldStrings, PlaidItemAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "plaid_item")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildPlaidItemOrderByPlan(opts.OrderBy, `plaid_item`)
+	orderJoins, terms := buildPlaidItemOrderByTerms(opts.OrderBy, `plaid_item`)
 	if !opts.IncludeDeleted {
 		whereClause = appendLiveWhere(whereClause, " WHERE deleted_at IS NULL", " AND deleted_at IS NULL", `plaid_item.deleted_at IS NULL`, orderJoins != "")
 	}
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM plaid_item%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	read := func(where, order string, values []any, limit int) ([]*types.PlaidItem, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM plaid_item%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `plaid_item`, Key: `plaid_item.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.PlaidItem) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.PlaidItem{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -749,44 +785,44 @@ func (r *PlaidItemRepository) insertColumns(input *types.PlaidItem, operation st
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := plaidItemUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `item_id`}
-		cell.value = input.ItemId
-		cell.set = true
+		cell := batchInsertCell{Column: `item_id`}
+		cell.Value = input.ItemId
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `institution`}
-		cell.value = input.Institution
-		cell.set = true
+		cell := batchInsertCell{Column: `institution`}
+		cell.Value = input.Institution
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `access_token`}
-		cell.value = input.AccessToken
-		cell.set = true
+		cell := batchInsertCell{Column: `access_token`}
+		cell.Value = input.AccessToken
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `webhook_secret`}
+		cell := batchInsertCell{Column: `webhook_secret`}
 		if !reflect.ValueOf(input.WebhookSecret).IsZero() {
-			cell.value = input.WebhookSecret
-			cell.set = true
+			cell.Value = input.WebhookSecret
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `deleted_at`}
+		cell := batchInsertCell{Column: `deleted_at`}
 		if input.DeletedAt != nil {
-			cell.value = time.Time(*input.DeletedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.DeletedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -799,37 +835,37 @@ func (r *PlaidItemRepository) insertColumns(input *types.PlaidItem, operation st
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *PlaidItemRepository) updateSets(ctx context.Context, update *PlaidItemUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.ItemId != nil {
-		out.set(`item_id = $%d`, `plaid_item.item_id`, `$%d`, *update.ItemId)
+		out.Set(`item_id = $%d`, `plaid_item.item_id`, `$%d`, *update.ItemId)
 	}
 	if update.Institution != nil {
-		out.set(`institution = $%d`, `plaid_item.institution`, `$%d`, *update.Institution)
+		out.Set(`institution = $%d`, `plaid_item.institution`, `$%d`, *update.Institution)
 	}
 	if update.AccessToken != nil {
-		out.set(`access_token = $%d`, `plaid_item.access_token`, `$%d`, *update.AccessToken)
+		out.Set(`access_token = $%d`, `plaid_item.access_token`, `$%d`, *update.AccessToken)
 	}
 	if update.WebhookSecret != nil && update.WebhookSecretSetNull {
 		return nil, fmt.Errorf("webhook_secret cannot be updated with both value and null assignment")
 	}
 	if update.WebhookSecretSetNull {
-		out.setNull(`webhook_secret = NULL`, `plaid_item.webhook_secret`, `NULL`)
+		out.SetNull(`webhook_secret = NULL`, `plaid_item.webhook_secret`, `NULL`)
 	} else if update.WebhookSecret != nil {
-		out.set(`webhook_secret = $%d`, `plaid_item.webhook_secret`, `$%d`, *update.WebhookSecret)
+		out.Set(`webhook_secret = $%d`, `plaid_item.webhook_secret`, `$%d`, *update.WebhookSecret)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	// Restoring without a patch keeps the original stamps.
-	if mode != restoreUpdate || out.assigned > 0 {
-		out.clauses = append(out.clauses, "updated_at = statement_timestamp()")
+	if mode != restoreUpdate || out.Assigned > 0 {
+		out.Clauses = append(out.Clauses, "updated_at = statement_timestamp()")
 	}
 	if mode == restoreUpdate {
-		out.clauses = append(out.clauses, `deleted_at = NULL`)
+		out.Clauses = append(out.Clauses, `deleted_at = NULL`)
 	}
 	return out, nil
 }
@@ -1073,9 +1109,9 @@ func (r *PlaidItemRepository) upsertRow(ctx context.Context, input *types.PlaidI
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1250,7 +1286,7 @@ func (r *PlaidItemRepository) upsertBatches(ctx context.Context, inputs []*types
 		matched := make([]*UpsertResult[*types.PlaidItem], len(prepared))
 		for n, row := range returned {
 			text, ok := plaidItemKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of PlaidItem wrote a row whose %s no input holds", string(on))
 			}
@@ -1685,14 +1721,17 @@ func (r *PlaidItemRepository) updateOne(ctx context.Context, id types.IdentityUU
 	if update == nil {
 		update = &PlaidItemUpdate{}
 	}
+	invalid := func(err error) (*types.PlaidItem, error) {
+		return nil, err
+	}
 	// A restore is a delete undone, so it asks for who does it as one does.
 	if restore && !HasUserID(ctx) {
-		return nil, ErrNoUserInContext
+		return invalid(ErrNoUserInContext)
 	}
 	// Each encrypted field the update sets, sealed for the row (D85).
 	sealedUpdate, sealErr := r.sealUpdate(id, update)
 	if sealErr != nil {
-		return nil, fmt.Errorf("update PlaidItem: %w", sealErr)
+		return invalid(fmt.Errorf("update PlaidItem: %w", sealErr))
 	}
 	update = sealedUpdate
 	mode := singleUpdate
@@ -1701,11 +1740,11 @@ func (r *PlaidItemRepository) updateOne(ctx context.Context, id types.IdentityUU
 	}
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1722,7 +1761,6 @@ func (r *PlaidItemRepository) updateOne(ctx context.Context, id types.IdentityUU
 	} else {
 		query += " AND deleted_at IS NULL"
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "item_id", "institution", "access_token", "webhook_secret", "created_at", "updated_at", "deleted_at"`
 
@@ -1757,7 +1795,7 @@ func (r *PlaidItemRepository) UpdateMany(ctx context.Context, filter *PlaidItemF
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1799,7 +1837,6 @@ func (r *PlaidItemRepository) DeleteOne(ctx context.Context, id types.IdentityUU
 	}
 	query := `UPDATE plaid_item SET deleted_at = $1 WHERE id = $2 AND deleted_at IS NULL`
 	queryArgs := []interface{}{time.Now(), id.ToUUID()}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
@@ -1853,7 +1890,6 @@ func (r *PlaidItemRepository) DeleteMany(ctx context.Context, filter *PlaidItemF
 func (r *PlaidItemRepository) HardDeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM plaid_item WHERE id = $1`
 	queryArgs := []interface{}{id.ToUUID()}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {

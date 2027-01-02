@@ -1,7 +1,7 @@
 {
   "dialect": "sqlite",
-  "from": "8e52f6c0bca6a40887488ffea1bd07316c85bfec1dd893e06dc0c18a21fd05ca",
-  "hash": "95e793d74f61f4ff45a9e7663bc21060baf256170e280ae5789197287d998a36",
+  "from": "84c3c4a8050938ef45103e41da8939a4197783ff24e96bb4c6d3aee3d73aece2",
+  "hash": "19a4f025d2af8f767c31d9542c747e41a599da45d489def974487b027586860d",
   "service": "fixture-webhook-endpoints-db",
   "steps": [
     {
@@ -111,7 +111,7 @@
       "transactional": true
     }
   ],
-  "to": "a9ee2b4c3b173ac6809814bc5141fc62a181db8fdc5546365bdd4d080f708bf1",
+  "to": "08ac07ee0c1f3f85f77ef8f15177de05756b2c1c2d57706b4e37821ec96da41b",
   "toModel": null,
   "version": 1
 }

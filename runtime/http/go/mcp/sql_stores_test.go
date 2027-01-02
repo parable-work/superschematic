@@ -115,6 +115,8 @@ CREATE TABLE mcp_event_delivery_queue (
   updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP NOT NULL
 );
 CREATE INDEX idx_mcp_event_log_name_seq ON mcp_event_log USING BTREE ("name", seq);
+CREATE INDEX idx_mcp_event_log_seq ON mcp_event_log USING BTREE (seq);
+CREATE INDEX idx_mcp_event_log_event_id_name ON mcp_event_log USING BTREE (event_id, "name");
 CREATE INDEX idx_mcp_task_caller_id ON mcp_task USING BTREE (caller_subject, id);
 `
 
@@ -199,6 +201,8 @@ CREATE TABLE "mcp_event_delivery_queue" (
   PRIMARY KEY ("id")
 );
 CREATE INDEX "idx_mcp_event_log_name_seq" ON "mcp_event_log" ("name", "seq");
+CREATE INDEX "idx_mcp_event_log_seq" ON "mcp_event_log" ("seq");
+CREATE INDEX "idx_mcp_event_log_event_id_name" ON "mcp_event_log" ("event_id", "name");
 `
 
 var (

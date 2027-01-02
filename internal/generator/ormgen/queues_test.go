@@ -152,8 +152,8 @@ func TestQueuesHoldALocationAndADuration(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, snippet := range []string{
-		`{name: "splits", column: ` + "`splits`" + `, list: true, interval: true}`,
-		`{name: "pauses", column: ` + "`pauses`" + `, list: true, interval: true}`,
+		`{Member: "splits", Quoted: ` + "`splits`" + `, List: true, Interval: true}`,
+		`{Member: "pauses", Quoted: ` + "`pauses`" + `, List: true, Interval: true}`,
 	} {
 		if !strings.Contains(string(sqliteGo), snippet) {
 			t.Errorf("queues_sqlite.go lacks %q", snippet)
@@ -326,7 +326,7 @@ func TestQueuesHoldDecimalsAndVectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(sqliteGo), `{name: "rate", column: `+"`rate`"+`, numeric: true}`) {
+	if !strings.Contains(string(sqliteGo), `{Member: "rate", Quoted: `+"`rate`"+`, Numeric: true}`) {
 		t.Errorf("queues_sqlite.go lacks numeric mark:\n%s", sqliteGo)
 	}
 }

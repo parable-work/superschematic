@@ -704,3 +704,44 @@ func TestE2EDrainAnswersWhileTheSettleDelayRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestE2EPurgeInfersKeyTypes(t *testing.T) {
+	db, _ := openTestPG(t)
+	store, err := erasure.NewPostgresStore(db, erasure.PostgresTables{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		table, keyType, keep string
+		keys                 []string
+	}{
+		{"int_keys", "BIGINT", "1", []string{"2", "9223372036854775807"}},
+		{"text_keys", "TEXT", "keep", []string{"", "NULL", "a,b", "}{", "a\"b", "x\\y", "  "}},
+		{"uuid_keys", "UUID", uuid.NewString(), []string{uuid.NewString(), uuid.NewString()}},
+	} {
+		t.Run(tc.keyType, func(t *testing.T) {
+			if _, err := db.Exec("CREATE TABLE " + tc.table + " (code " + tc.keyType + " PRIMARY KEY)"); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range append([]string{tc.keep}, tc.keys...) {
+				if _, err := db.Exec("INSERT INTO "+tc.table+" VALUES ($1)", key); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := store.PurgeDBChunk(t.Context(), uuid.NewString(), erasure.DBChunkPayload{
+				TableName: tc.table, PKColumn: "code", Keys: tc.keys,
+			}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var remaining int
+			var key string
+			if err := db.QueryRow("SELECT count(*), min(code::text) FROM "+tc.table).Scan(&remaining, &key); err != nil {
+				t.Fatal(err)
+			}
+			if remaining != 1 || key != tc.keep {
+				t.Fatalf("got %d rows including %q, want only %q", remaining, key, tc.keep)
+			}
+		})
+	}
+}

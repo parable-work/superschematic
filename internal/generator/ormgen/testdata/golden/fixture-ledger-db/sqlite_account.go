@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	types "example.com/schemas/types/go/fixture-ledger-db"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
+	sqlitert "github.com/parable-work/superschematic/runtime/schema/go/sqlite"
 )
 
 // AccountSQLiteRepository is Account's repository on SQLite (D116), the
@@ -192,39 +194,39 @@ func (f *AccountFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.CreatedAt != nil {
 		if f.CreatedAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`account.created_at = ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`account.created_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`account.created_at > ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`account.created_at >= ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`account.created_at < ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.CreatedAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.CreatedAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`account.created_at <= ?%d`, len(*args)))
 		}
 		if f.CreatedAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.CreatedAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.CreatedAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`account.created_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.CreatedAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.CreatedAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`account.created_at <= ?%d`, len(*args)))
 		}
 		if len(f.CreatedAt.In) > 0 {
 			placeholders := make([]string, len(f.CreatedAt.In))
 			for i, value := range f.CreatedAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`account.created_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -232,7 +234,7 @@ func (f *AccountFilter) sqliteConditions(args *[]any) []string {
 		if len(f.CreatedAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.CreatedAt.NotIn))
 			for i, value := range f.CreatedAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(account.created_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -280,39 +282,39 @@ func (f *AccountFilter) sqliteConditions(args *[]any) []string {
 	}
 	if f.UpdatedAt != nil {
 		if f.UpdatedAt.Eq != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Eq))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Eq))
 			conditions = append(conditions, fmt.Sprintf(`account.updated_at = ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Ne != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Ne))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Ne))
 			conditions = append(conditions, fmt.Sprintf(`account.updated_at IS DISTINCT FROM ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Gt != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Gt))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Gt))
 			conditions = append(conditions, fmt.Sprintf(`account.updated_at > ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Gte != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Gte))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Gte))
 			conditions = append(conditions, fmt.Sprintf(`account.updated_at >= ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Lt != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Lt))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Lt))
 			conditions = append(conditions, fmt.Sprintf(`account.updated_at < ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Lte != nil {
-			*args = append(*args, sqliteTimeText(*f.UpdatedAt.Lte))
+			*args = append(*args, sqlitert.TimeText(*f.UpdatedAt.Lte))
 			conditions = append(conditions, fmt.Sprintf(`account.updated_at <= ?%d`, len(*args)))
 		}
 		if f.UpdatedAt.Between != nil {
-			*args = append(*args, sqliteTimeText(f.UpdatedAt.Between.Start))
+			*args = append(*args, sqlitert.TimeText(f.UpdatedAt.Between.Start))
 			conditions = append(conditions, fmt.Sprintf(`account.updated_at >= ?%d`, len(*args)))
-			*args = append(*args, sqliteTimeText(f.UpdatedAt.Between.End))
+			*args = append(*args, sqlitert.TimeText(f.UpdatedAt.Between.End))
 			conditions = append(conditions, fmt.Sprintf(`account.updated_at <= ?%d`, len(*args)))
 		}
 		if len(f.UpdatedAt.In) > 0 {
 			placeholders := make([]string, len(f.UpdatedAt.In))
 			for i, value := range f.UpdatedAt.In {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`account.updated_at IN (%s)`, strings.Join(placeholders, ", ")))
@@ -320,7 +322,7 @@ func (f *AccountFilter) sqliteConditions(args *[]any) []string {
 		if len(f.UpdatedAt.NotIn) > 0 {
 			placeholders := make([]string, len(f.UpdatedAt.NotIn))
 			for i, value := range f.UpdatedAt.NotIn {
-				*args = append(*args, sqliteTimeText(value))
+				*args = append(*args, sqlitert.TimeText(value))
 				placeholders[i] = fmt.Sprintf(`?%d`, len(*args))
 			}
 			conditions = append(conditions, fmt.Sprintf(`(account.updated_at IN (%s)) IS NOT TRUE`, strings.Join(placeholders, ", ")))
@@ -418,11 +420,7 @@ func (f *AccountFilter) sqliteConditions(args *[]any) []string {
 	// a null among them none.
 	if f.Not != nil {
 		inner := f.Not.sqliteConditions(args)
-		if len(inner) == 0 {
-			conditions = append(conditions, "FALSE")
-		} else {
-			conditions = append(conditions, "NOT COALESCE(("+strings.Join(inner, " AND ")+"), FALSE)")
-		}
+		conditions = append(conditions, sqlitert.Not(inner))
 	}
 	// AllOf's filters' conditions are the filter's own, ANDed (D99).
 	for i := range f.AllOf {
@@ -454,68 +452,69 @@ func (f *AccountFilter) sqliteConditions(args *[]any) []string {
 
 // accountSQLite is Account's table on SQLite: its columns, as the row's JSON
 // holds each, and sqlutil's statements.
-var accountSQLite = &sqliteTable{
-	typeName:   "Account",
-	plan:       sqliteScalarPlan[types.Account](),
-	quoted:     `account`,
-	key:        0,
-	softDelete: false,
-	deletedBy:  false,
-	hasVersion: false,
-	columns: []sqliteColumn{
-		{name: "id", quoted: `"id"`, member: "id", uuid: true, key: true},
-		{name: "name", quoted: `"name"`, member: "name"},
-		{name: "code", quoted: `"code"`, member: "code"},
-		{name: "opened_on", quoted: `"opened_on"`, member: "openedOn", nullZero: true},
-		{name: "mailing_address", quoted: `"mailing_address"`, member: "mailingAddress", json: true, nullZero: true},
-		{name: "created_at", quoted: `"created_at"`, member: "createdAt", timestamp: true, auto: true},
-		{name: "created_by", quoted: `"created_by"`, member: "createdBy", uuid: true},
-		{name: "updated_at", quoted: `"updated_at"`, member: "updatedAt", timestamp: true, auto: true},
-		{name: "updated_by", quoted: `"updated_by"`, member: "updatedBy", uuid: true},
+var accountSQLite = &sqlitert.Table{
+	Engine:     &sqliteEngine,
+	TypeName:   "Account",
+	Plan:       sqlitert.ScalarPlan[types.Account](),
+	Quoted:     `account`,
+	Key:        0,
+	SoftDelete: false,
+	DeletedBy:  false,
+	HasVersion: false,
+	Columns: []sqlitert.Column{
+		{Name: "id", Quoted: `"id"`, Member: "id", UUID: true, Key: true},
+		{Name: "name", Quoted: `"name"`, Member: "name"},
+		{Name: "code", Quoted: `"code"`, Member: "code"},
+		{Name: "opened_on", Quoted: `"opened_on"`, Member: "openedOn", NullZero: true},
+		{Name: "mailing_address", Quoted: `"mailing_address"`, Member: "mailingAddress", JSON: true, NullZero: true},
+		{Name: "created_at", Quoted: `"created_at"`, Member: "createdAt", Timestamp: true, Auto: true},
+		{Name: "created_by", Quoted: `"created_by"`, Member: "createdBy", UUID: true},
+		{Name: "updated_at", Quoted: `"updated_at"`, Member: "updatedAt", Timestamp: true, Auto: true},
+		{Name: "updated_by", Quoted: `"updated_by"`, Member: "updatedBy", UUID: true},
 	},
-	st: sqliteStatements{
-		columns:             `"id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by"`,
-		qualifiedColumns:    `"account"."id", "account"."name", "account"."code", "account"."opened_on", "account"."mailing_address", "account"."created_at", "account"."created_by", "account"."updated_at", "account"."updated_by"`,
-		getOne:              `SELECT "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by" FROM account WHERE id = ?1`,
-		getMany:             `SELECT "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by" FROM account WHERE id IN (%s)`,
-		live:                ``,
-		liveWhere:           ``,
-		liveCondition:       ``,
-		findOne:             `SELECT %s FROM account%s%s LIMIT 1`,
-		findMany:            `SELECT %s FROM account%s%s%s`,
-		count:               `SELECT COUNT(*) FROM account%s`,
-		page:                `SELECT %s FROM account%s%s LIMIT %d`,
-		pageAfterKey:        `account.id %s %s`,
-		pageAfter:           `(%s, account.id) %s ((SELECT %s FROM account AS page_key WHERE page_key.id = %s), %s)`,
-		pageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM account AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, account.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS account`,
-		pageOrder:           ` ORDER BY %s %s`,
-		pageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
-		pageTiebreak:        `, account.id %s`,
-		pageKeyExists:       `SELECT EXISTS (SELECT 1 FROM account WHERE account.id = ?1)`,
-		insert:              `INSERT INTO account (%s) VALUES (%s) RETURNING %s`,
-		insertMany:          `INSERT INTO account (%s) VALUES %s RETURNING %s`,
-		update:              `UPDATE account SET %s WHERE id = ?%d`,
-		versionFence:        ` AND _version = ?%d`,
-		returning:           ` RETURNING "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by"`,
-		updateMany:          `UPDATE account SET %s%s`,
-		updatedAt:           `updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
-		updatedBy:           `updated_by = ?%d`,
-		upsert:              `INSERT INTO account (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by"`,
-		softDelete:          ``,
-		softDeleteIfVersion: ``,
-		softDeleteMany:      ``,
-		delete:              `DELETE FROM account WHERE id = ?1`,
-		deleteIfVersion:     `DELETE FROM account WHERE id = ?1 AND _version = ?2`,
-		deleteMany:          `DELETE FROM account%s`,
-		version:             `SELECT _version FROM account WHERE id = ?1`,
+	Statements: sqlitert.Statements{
+		Columns:             `"id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by"`,
+		QualifiedColumns:    `"account"."id", "account"."name", "account"."code", "account"."opened_on", "account"."mailing_address", "account"."created_at", "account"."created_by", "account"."updated_at", "account"."updated_by"`,
+		GetOne:              `SELECT "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by" FROM account WHERE id = ?1`,
+		GetMany:             `SELECT "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by" FROM account WHERE id IN (%s)`,
+		Live:                ``,
+		LiveWhere:           ``,
+		LiveCondition:       ``,
+		FindOne:             `SELECT %s FROM account%s%s LIMIT 1`,
+		FindMany:            `SELECT %s FROM account%s%s%s`,
+		Count:               `SELECT COUNT(*) FROM account%s`,
+		Page:                `SELECT %s FROM account%s%s LIMIT %d`,
+		PageAfterKey:        `account.id %s %s`,
+		PageAfter:           `(%s, account.id) %s ((SELECT %s FROM account AS page_key WHERE page_key.id = %s), %s)`,
+		PageAfterNulls:      `WITH _pk AS (SELECT %s AS _v FROM account AS page_key WHERE page_key.id = %s%s) SELECT %s FROM (SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NOT NULL AND (SELECT _v IS NOT NULL FROM _pk) AND (%s, account.id) %s ((SELECT _v FROM _pk), %s)%s%s LIMIT %d) AS _v UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NULL AND (SELECT _v IS NOT NULL FROM _pk)%s%s LIMIT %d) AS _n1 UNION ALL SELECT * FROM (SELECT %s, %s AS _page_sort, account.id AS _page_key FROM account WHERE %s IS NULL AND (SELECT _v IS NULL FROM _pk) AND %s%s%s LIMIT %d) AS _n2 ORDER BY _page_sort %s NULLS LAST, _page_key %s LIMIT %d) AS account`,
+		PageOrder:           ` ORDER BY %s %s`,
+		PageOrderNulls:      ` ORDER BY %s %s NULLS LAST`,
+		PageTiebreak:        `, account.id %s`,
+		PageKeyExists:       `SELECT EXISTS (SELECT 1 FROM account WHERE account.id = ?1)`,
+		Insert:              `INSERT INTO account (%s) VALUES (%s) RETURNING %s`,
+		InsertMany:          `INSERT INTO account (%s) VALUES %s RETURNING %s`,
+		Update:              `UPDATE account SET %s WHERE id = ?%d`,
+		VersionFence:        ` AND _version = ?%d`,
+		Returning:           ` RETURNING "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by"`,
+		UpdateMany:          `UPDATE account SET %s%s`,
+		UpdatedAt:           `updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`,
+		UpdatedBy:           `updated_by = ?%d`,
+		Upsert:              `INSERT INTO account (%s) VALUES %s ON CONFLICT %s DO UPDATE SET %s%s RETURNING "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by"`,
+		SoftDelete:          ``,
+		SoftDeleteIfVersion: ``,
+		SoftDeleteMany:      ``,
+		Delete:              `DELETE FROM account WHERE id = ?1`,
+		DeleteIfVersion:     `DELETE FROM account WHERE id = ?1 AND _version = ?2`,
+		DeleteMany:          `DELETE FROM account%s`,
+		Version:             `SELECT _version FROM account WHERE id = ?1`,
 	},
 }
 
 // accountSQLiteUniqueKeys are the keys an upsert of Account is keyed by on
 // SQLite, as sqlutil writes them (UniqueKey.SQLite).
-var accountSQLiteUniqueKeys = map[AccountUniqueKey]sqliteUniqueKey{
-	AccountUniqueById:   {conflict: `(id)`, keep: `id = account.id`, rows: `SELECT "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by" FROM account WHERE (id) IN (VALUES %s)`, held: ``, columns: []string{`id`}},
-	AccountUniqueByCode: {conflict: `(code)`, keep: `code = account.code`, rows: `SELECT "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by" FROM account WHERE (code) IN (VALUES %s)`, held: ``, columns: []string{`code`}},
+var accountSQLiteUniqueKeys = map[AccountUniqueKey]sqlitert.UniqueKey{
+	AccountUniqueById:   {Conflict: `(id)`, Keep: `id = account.id`, Rows: `SELECT "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by" FROM account WHERE (id) IN (VALUES %s)`, Held: ``, Columns: []string{`id`}},
+	AccountUniqueByCode: {Conflict: `(code)`, Keep: `code = account.code`, Rows: `SELECT "id", "name", "code", "opened_on", "mailing_address", "created_at", "created_by", "updated_at", "updated_by" FROM account WHERE (code) IN (VALUES %s)`, Held: ``, Columns: []string{`code`}},
 }
 
 // q is what the repository reads and writes through: the open
@@ -571,12 +570,12 @@ func accountSQLiteMembers(fields AccountFields) map[string]bool {
 // decode reads the rows of records, each kept to the members fields
 // selects when selected, whose relations it then hydrates as the Postgres
 // repository does.
-func (r *AccountSQLiteRepository) decode(ctx context.Context, records []*sqliteRow, fields AccountFields, selected bool) ([]*types.Account, error) {
+func (r *AccountSQLiteRepository) decode(ctx context.Context, records []*sqlitert.Row, fields AccountFields, selected bool) ([]*types.Account, error) {
 	var keep map[string]bool
 	if selected {
 		keep = accountSQLiteMembers(fields)
 	}
-	rows, err := sqliteDecodeAll[types.Account](records, keep)
+	rows, err := sqlitert.DecodeAll[types.Account](records, keep)
 	if err != nil {
 		return nil, fmt.Errorf("read Account: %w", err)
 	}
@@ -585,11 +584,11 @@ func (r *AccountSQLiteRepository) decode(ctx context.Context, records []*sqliteR
 
 // GetOne retrieves a single Account by ID
 func (r *AccountSQLiteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *AccountGetOptions) (*types.Account, error) {
-	key, err := accountSQLite.keyArg(id)
+	key, err := accountSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
-	record, err := accountSQLite.one(ctx, r.q(), accountSQLite.st.getOne+accountSQLite.st.live, key)
+	record, err := accountSQLite.One(ctx, r.q(), accountSQLite.Statements.GetOne+accountSQLite.Statements.Live, key)
 	if err != nil {
 		return nil, err
 	}
@@ -597,7 +596,7 @@ func (r *AccountSQLiteRepository) GetOne(ctx context.Context, id types.IdentityU
 	if opts != nil {
 		fields = opts.Fields
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, fields, !fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, fields, !fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -619,13 +618,13 @@ func (r *AccountSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.
 			continue
 		}
 		seen[id] = true
-		key, err := accountSQLite.keyArg(id)
+		key, err := accountSQLite.KeyArg(id)
 		if err != nil {
 			return nil, err
 		}
 		keys = append(keys, key)
 	}
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	most := 32766
 	for start := 0; start < len(keys); start += most {
 		args := keys[start:min(start+most, len(keys))]
@@ -633,8 +632,8 @@ func (r *AccountSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.
 		for i := range args {
 			placeholders[i] = fmt.Sprintf("?%d", i+1)
 		}
-		query := fmt.Sprintf(accountSQLite.st.getMany, strings.Join(placeholders, ", ")) + accountSQLite.st.live
-		read, err := accountSQLite.query(ctx, r.q(), query, args...)
+		query := fmt.Sprintf(accountSQLite.Statements.GetMany, strings.Join(placeholders, ", ")) + accountSQLite.Statements.Live
+		read, err := accountSQLite.Query(ctx, r.q(), query, args...)
 		if err != nil {
 			return nil, err
 		}
@@ -655,12 +654,12 @@ func (r *AccountSQLiteRepository) GetManyByIDs(ctx context.Context, ids []types.
 // where is the WHERE of filter, and the live rows alone unless
 // includeDeleted.
 func (r *AccountSQLiteRepository) where(filter *AccountFilter, args *[]any, includeDeleted bool) string {
-	return accountSQLite.where(filter.sqliteConditions(args), includeDeleted)
+	return accountSQLite.Where(filter.sqliteConditions(args), includeDeleted)
 }
 
 // orderByPlan returns the optional LEFT JOINs and ORDER BY clause for orderBy (#664).
 func (r *AccountSQLiteRepository) orderByPlan(orderBy []AccountOrderBy) (string, string) {
-	return buildAccountOrderByPlan(orderBy, accountSQLite.quoted)
+	return buildAccountOrderByPlan(orderBy, accountSQLite.Quoted)
 }
 
 // FindOne retrieves the first Account matching the filter
@@ -671,11 +670,11 @@ func (r *AccountSQLiteRepository) FindOne(ctx context.Context, filter *AccountFi
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
-	record, err := accountSQLite.findOne(ctx, r.q(), orderJoins, where, orderByClause, args)
+	record, err := accountSQLite.FindOne(ctx, r.q(), orderJoins, where, orderByClause, args)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, opts.Fields, !opts.Fields.IsZero())
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, opts.Fields, !opts.Fields.IsZero())
 	if err != nil {
 		return nil, err
 	}
@@ -696,11 +695,37 @@ func (r *AccountSQLiteRepository) findMany(ctx context.Context, partitionBy stri
 	}
 	var args []any
 	where := r.where(filter, &args, opts.IncludeDeleted)
+	if partitionBy != "" && opts.Limit == 0 {
+		// No per-parent cap. Read bounded pages, retaining the key just
+		// long enough to place the next page in the requested order.
+		joins, terms := buildAccountOrderByTerms(opts.OrderBy, accountSQLite.Quoted)
+		fields := opts.Fields
+		fields.Id = true
+		read := func(where, order string, args []any, limit int) ([]*types.Account, error) {
+			records, _, err := accountSQLite.FindMany(ctx, r.q(), joins, where, order, "", args, limit, 0, true)
+			if err != nil {
+				return nil, err
+			}
+			return r.decode(ctx, records, fields, true)
+		}
+		rows, err := ormutil.ReadRelated(ormutil.Relation{
+			Table: accountSQLite.Quoted, Key: `account.id`,
+			Joins: joins, Where: where, Terms: terms, SQLite: true,
+		}, args, read, func(last *types.Account) (any, error) {
+			return accountSQLite.KeyArg(*last.Id)
+		})
+		if !accountSQLiteMembers(opts.Fields)["id"] {
+			for _, row := range rows {
+				row.Id = (types.Account{}).Id
+			}
+		}
+		return rows, len(rows), err
+	}
 	orderJoins, orderByClause := r.orderByPlan(opts.OrderBy)
 	if partitionBy != "" && orderByClause == "" {
 		orderByClause = " ORDER BY " + `account.id` + " ASC"
 	}
-	records, total, err := accountSQLite.findMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
+	records, total, err := accountSQLite.FindMany(ctx, r.q(), orderJoins, where, orderByClause, partitionBy, args, opts.Limit, opts.Offset, opts.SkipCount)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -711,7 +736,8 @@ func (r *AccountSQLiteRepository) findMany(ctx context.Context, partitionBy stri
 	return rows, total, nil
 }
 
-// findRelated reads a relation's rows with no count. Its callers set a Limit.
+// findRelated reads a relation's rows with no count. A zero Limit on a
+// has-many relation reads every page.
 func (r *AccountSQLiteRepository) findRelated(ctx context.Context, partitionBy string, filter *AccountFilter, opts *AccountFindOptions) ([]*types.Account, error) {
 	related := *opts
 	related.SkipCount = true
@@ -779,7 +805,7 @@ func (r *AccountSQLiteRepository) FindPage(ctx context.Context, filter *AccountF
 		if _, err := opts.After.arg(); err != nil {
 			return nil, err
 		}
-		key, err := accountSQLite.keyArg(opts.After.Id)
+		key, err := accountSQLite.KeyArg(opts.After.Id)
 		if err != nil {
 			return nil, err
 		}
@@ -788,13 +814,13 @@ func (r *AccountSQLiteRepository) FindPage(ctx context.Context, filter *AccountF
 	var args []any
 	conditions := filter.sqliteConditions(&args)
 	pageKeyTenant := ""
-	var records []*sqliteRow
+	var records []*sqlitert.Row
 	var err error
 	if len(terms) == 1 {
-		records, err = accountSQLite.page(ctx, r.q(), conditions, args, sqliteSort{sql: terms[0].sql, key: terms[0].key, nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
+		records, err = accountSQLite.Page(ctx, r.q(), conditions, args, sqlitert.Sort{SQL: terms[0].sql, Key: terms[0].key, Nulls: terms[0].nulls}, firstIsKey, terms[0].desc, after, limit, opts.IncludeDeleted, pageKeyTenant)
 	} else {
-		if accountSQLite.softDelete && !opts.IncludeDeleted {
-			conditions = append(conditions, accountSQLite.st.liveCondition)
+		if accountSQLite.SoftDelete && !opts.IncludeDeleted {
+			conditions = append(conditions, accountSQLite.Statements.LiveCondition)
 		}
 		if after != nil {
 			args = append(args, after)
@@ -804,9 +830,9 @@ func (r *AccountSQLiteRepository) FindPage(ctx context.Context, filter *AccountF
 				if terms[0].desc {
 					cmp = "<"
 				}
-				conditions = append(conditions, fmt.Sprintf(accountSQLite.st.pageAfterKey, cmp, placeholder))
+				conditions = append(conditions, fmt.Sprintf(accountSQLite.Statements.PageAfterKey, cmp, placeholder))
 			} else {
-				conditions = append(conditions, pageMultiAfter(accountSQLite.quoted, `page_key.id`, placeholder, keysetTerms))
+				conditions = append(conditions, pageMultiAfter(accountSQLite.Quoted, `page_key.id`, placeholder, keysetTerms))
 			}
 		}
 		where := ""
@@ -814,9 +840,9 @@ func (r *AccountSQLiteRepository) FindPage(ctx context.Context, filter *AccountF
 			where = " WHERE " + strings.Join(conditions, " AND ")
 		}
 		order := pageMultiOrder(terms, hasKey, `account.id`)
-		records, err = accountSQLite.query(ctx, r.q(), fmt.Sprintf(accountSQLite.st.page, accountSQLite.st.qualifiedColumns, where, order, limit+1), args...)
+		records, err = accountSQLite.Query(ctx, r.q(), fmt.Sprintf(accountSQLite.Statements.Page, accountSQLite.Statements.QualifiedColumns, where, order, limit+1), args...)
 		if err == nil && len(records) == 0 && after != nil && !firstIsKey {
-			existsRows, existsErr := r.q().QueryContext(ctx, accountSQLite.st.pageKeyExists, after)
+			existsRows, existsErr := r.q().QueryContext(ctx, accountSQLite.Statements.PageKeyExists, after)
 			if existsErr != nil {
 				return nil, sqliteFailure(existsErr)
 			}
@@ -859,7 +885,7 @@ func (r *AccountSQLiteRepository) FindPage(ctx context.Context, filter *AccountF
 // order; the SQL is run verbatim without appending automatic @audience or
 // soft-delete predicates.
 func (r *AccountSQLiteRepository) QueryRows(ctx context.Context, query string, args ...any) ([]*types.Account, error) {
-	records, err := accountSQLite.query(ctx, r.q(), query, args...)
+	records, err := accountSQLite.Query(ctx, r.q(), query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to query Account rows: %w", err)
 	}
@@ -889,15 +915,15 @@ func (r *AccountSQLiteRepository) CreateOne(ctx context.Context, input *types.Ac
 	if err := r.stampCreate(ctx, input); err != nil {
 		return nil, err
 	}
-	record, err := accountSQLite.inputOf(input)
+	record, err := accountSQLite.InputOf(input)
 	if err != nil {
 		return nil, fmt.Errorf("create Account: %w", err)
 	}
-	written, err := accountSQLite.insert(ctx, r.q(), record)
+	written, err := accountSQLite.Insert(ctx, r.q(), record)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{written}, AccountFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{written}, AccountFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -907,25 +933,25 @@ func (r *AccountSQLiteRepository) CreateOne(ctx context.Context, input *types.Ac
 // CreateMany inserts the rows in the inputs' order and returns them, in one
 // transaction: a statement per run of consecutive rows that write the same
 // columns, since a VALUES list on SQLite takes no DEFAULT, of at most 4680
-// rows, as many as SQLite binds the parameters of (sqliteTable.insertMany).
+// rows, as many as SQLite binds the parameters of (sqlitert.Table.InsertMany).
 func (r *AccountSQLiteRepository) CreateMany(ctx context.Context, inputs []*types.Account) ([]*types.Account, error) {
 	out := make([]*types.Account, 0, len(inputs))
 	if len(inputs) == 0 {
 		return out, nil
 	}
-	records := make([]*sqliteRow, len(inputs))
+	records := make([]*sqlitert.Row, len(inputs))
 	for i, input := range inputs {
 		if err := r.stampCreate(ctx, input); err != nil {
 			return nil, err
 		}
-		record, err := accountSQLite.inputOf(input)
+		record, err := accountSQLite.InputOf(input)
 		if err != nil {
 			return nil, fmt.Errorf("create Account %d: %w", i, err)
 		}
 		records[i] = record
 	}
 	err := r.within(ctx, func(q sqliteQuerier) error {
-		written, err := accountSQLite.insertMany(ctx, q, records, 4680)
+		written, err := accountSQLite.InsertMany(ctx, q, records, 4680)
 		if err != nil {
 			return err
 		}
@@ -950,7 +976,7 @@ func (r *AccountSQLiteRepository) sets(update *AccountUpdate, args *[]any) (sets
 		return nil, nil, nil, nil
 	}
 	if update.Name != nil {
-		value, err := accountSQLite.arg(*update.Name, 1)
+		value, err := accountSQLite.Arg(*update.Name, 1)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -959,7 +985,7 @@ func (r *AccountSQLiteRepository) sets(update *AccountUpdate, args *[]any) (sets
 		compare, next = append(compare, `account."name"`), append(next, fmt.Sprintf("?%d", len(*args)))
 	}
 	if update.Code != nil {
-		value, err := accountSQLite.arg(*update.Code, 2)
+		value, err := accountSQLite.Arg(*update.Code, 2)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -974,7 +1000,7 @@ func (r *AccountSQLiteRepository) sets(update *AccountUpdate, args *[]any) (sets
 		sets = append(sets, `opened_on = NULL`)
 		compare, next = append(compare, `account.opened_on`), append(next, `NULL`)
 	} else if update.OpenedOn != nil {
-		value, err := accountSQLite.arg(*update.OpenedOn, 3)
+		value, err := accountSQLite.Arg(*update.OpenedOn, 3)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -989,7 +1015,7 @@ func (r *AccountSQLiteRepository) sets(update *AccountUpdate, args *[]any) (sets
 		sets = append(sets, `mailing_address = NULL`)
 		compare, next = append(compare, `account.mailing_address`), append(next, `NULL`)
 	} else if update.MailingAddress != nil {
-		value, err := accountSQLite.arg(*update.MailingAddress, 4)
+		value, err := accountSQLite.Arg(*update.MailingAddress, 4)
 		if err != nil {
 			return nil, nil, nil, err
 		}
@@ -1004,10 +1030,10 @@ func (r *AccountSQLiteRepository) sets(update *AccountUpdate, args *[]any) (sets
 // acting user, or nil.
 func (r *AccountSQLiteRepository) updatedBy(ctx context.Context, update *AccountUpdate) (any, error) {
 	if update != nil && update.UpdatedBy != nil {
-		return accountSQLite.arg(*update.UpdatedBy, 8)
+		return accountSQLite.Arg(*update.UpdatedBy, 8)
 	}
 	if HasUserID(ctx) {
-		return accountSQLite.arg(GetUserID(ctx), 8)
+		return accountSQLite.Arg(GetUserID(ctx), 8)
 	}
 	return nil, nil
 }
@@ -1019,7 +1045,7 @@ func (r *AccountSQLiteRepository) stamped(ctx context.Context, update *AccountUp
 	if err != nil {
 		return nil, nil, err
 	}
-	sets, args = accountSQLite.stamp(sets, args, by)
+	sets, args = accountSQLite.Stamp(sets, args, by)
 	return sets, args, nil
 }
 
@@ -1040,15 +1066,15 @@ func (r *AccountSQLiteRepository) updateOne(ctx context.Context, id types.Identi
 	if len(sets) == 0 {
 		return nil, fmt.Errorf("no fields to update")
 	}
-	key, err := accountSQLite.keyArg(id)
+	key, err := accountSQLite.KeyArg(id)
 	if err != nil {
 		return nil, err
 	}
-	record, err := accountSQLite.update(ctx, r.q(), key, sets, args, version, "")
+	record, err := accountSQLite.Update(ctx, r.q(), key, sets, args, version, "")
 	if err != nil {
 		return nil, err
 	}
-	rows, err := r.decode(ctx, []*sqliteRow{record}, AccountFields{}, false)
+	rows, err := r.decode(ctx, []*sqlitert.Row{record}, AccountFields{}, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1070,7 +1096,7 @@ func (r *AccountSQLiteRepository) UpdateMany(ctx context.Context, filter *Accoun
 		return 0, fmt.Errorf("no fields to update")
 	}
 	where := r.where(filter, &args, false)
-	n, err := accountSQLite.exec(ctx, r.q(), fmt.Sprintf(accountSQLite.st.updateMany, strings.Join(sets, ", "), where), args...)
+	n, err := accountSQLite.Exec(ctx, r.q(), fmt.Sprintf(accountSQLite.Statements.UpdateMany, strings.Join(sets, ", "), where), args...)
 	if err != nil {
 		return 0, fmt.Errorf("failed to execute update: %w", err)
 	}
@@ -1094,11 +1120,11 @@ func (r *AccountSQLiteRepository) deleteOne(ctx context.Context, id types.Identi
 	if err != nil {
 		return err
 	}
-	key, err := accountSQLite.keyArg(id)
+	key, err := accountSQLite.KeyArg(id)
 	if err != nil {
 		return err
 	}
-	return accountSQLite.deleteOne(ctx, r.q(), key, by, version)
+	return accountSQLite.DeleteOne(ctx, r.q(), key, by, version)
 }
 
 // DeleteMany deletes the live rows filter finds, and
@@ -1108,7 +1134,7 @@ func (r *AccountSQLiteRepository) DeleteMany(ctx context.Context, filter *Accoun
 	if err != nil {
 		return 0, err
 	}
-	return accountSQLite.deleteMany(ctx, r.q(), filter.sqliteConditions, by)
+	return accountSQLite.DeleteMany(ctx, r.q(), filter.sqliteConditions, by)
 }
 
 // UpsertOne inserts input, or, when a row already holds its value of the
@@ -1134,7 +1160,7 @@ func (r *AccountSQLiteRepository) UpsertOneResult(ctx context.Context, input *ty
 			return err
 		}
 		plainUpdate := update
-		record, err := accountSQLite.inputOf(input)
+		record, err := accountSQLite.InputOf(input)
 		if err != nil {
 			return fmt.Errorf("upsert Account: %w", err)
 		}
@@ -1148,15 +1174,15 @@ func (r *AccountSQLiteRepository) UpsertOneResult(ctx context.Context, input *ty
 				return err
 			}
 		}
-		upserted, err := accountSQLite.upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
+		upserted, err := accountSQLite.Upsert(ctx, q, record, key, sets, args, compare, next, onlyIfChanged)
 		if err != nil {
 			return err
 		}
-		rows, err := r.decode(ctx, []*sqliteRow{upserted.record}, AccountFields{}, false)
+		rows, err := r.decode(ctx, []*sqlitert.Row{upserted.Record}, AccountFields{}, false)
 		if err != nil {
 			return err
 		}
-		row, status := rows[0], upserted.status
+		row, status := rows[0], upserted.Status
 		out = UpsertResult[*types.Account]{Row: row, Status: status}
 		return nil
 	})
@@ -1169,7 +1195,7 @@ func (r *AccountSQLiteRepository) UpsertOneResult(ctx context.Context, input *ty
 // did with it, in the inputs' order (D89): sqlutil's SQLite upsert, a batch
 // of opts.Batch rows or as many as SQLite binds the parameters of, in one
 // transaction, which the rows that hold each batch's keys are read in
-// before and after it (sqliteTable.upsertMany). One whose update names no
+// before and after it (sqlitert.Table.UpsertMany). One whose update names no
 // field updates nothing, and reads each row a key holds back. Two inputs of one batch that hold one key are refused,
 // with Postgres's SQLSTATE 21000, and a key over an expression is refused.
 func (r *AccountSQLiteRepository) UpsertMany(ctx context.Context, inputs []*types.Account, on AccountUniqueKey, update AccountFields, opts *UpsertOptions) ([]UpsertResult[*types.Account], error) {
@@ -1206,39 +1232,39 @@ func (r *AccountSQLiteRepository) UpsertMany(ctx context.Context, inputs []*type
 	// The columns update names, a relation by its key's column.
 	named := accountSQLiteMembers(update)
 	var set []int
-	for i := range accountSQLite.columns {
-		if c := &accountSQLite.columns[i]; named[c.member] && !c.key && !c.auto {
+	for i := range accountSQLite.Columns {
+		if c := &accountSQLite.Columns[i]; named[c.Member] && !c.Key && !c.Auto {
 			set = append(set, i)
 		}
 	}
 	err = r.within(ctx, func(q sqliteQuerier) error {
-		records := make([]*sqliteRow, len(inputs))
+		records := make([]*sqlitert.Row, len(inputs))
 		for i, input := range inputs {
 			if err := r.stampCreate(ctx, input); err != nil {
 				return err
 			}
-			record, err := sqliteMembersOf(input)
+			record, err := sqlitert.MembersOf(input)
 			if err != nil {
 				return fmt.Errorf("upsert Account %d: %w", i, err)
 			}
 			records[i] = record
 		}
-		upserted, err := accountSQLite.upsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
+		upserted, err := accountSQLite.UpsertMany(ctx, q, records, key, string(on), set, batch, opts.OnlyIfChanged, func(sets []string, args []any) ([]string, []any, error) {
 			return r.stamped(ctx, nil, sets, args)
 		})
 		if err != nil {
 			return err
 		}
-		written := make([]*sqliteRow, len(upserted))
+		written := make([]*sqlitert.Row, len(upserted))
 		for i, u := range upserted {
-			written[i] = u.record
+			written[i] = u.Record
 		}
 		rows, err := r.decode(ctx, written, AccountFields{}, false)
 		if err != nil {
 			return err
 		}
 		for i, row := range rows {
-			status := upserted[i].status
+			status := upserted[i].Status
 			out = append(out, UpsertResult[*types.Account]{Row: row, Status: status})
 		}
 		return nil

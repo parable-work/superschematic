@@ -7,12 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 
 	types "example.com/schemas/types/go/fixture-workflow-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // contextKey is a custom type for context keys to avoid collisions
@@ -186,52 +186,16 @@ func (tx *Tx) GetShipmentReadOnlyRepository() ReadOnlyShipmentRepositoryInterfac
 	return tx.Shipment
 }
 
-// rollbackErrorWithContextCause is the error of a transaction whose rollback
-// failed after its function failed with callbackErr. A rollback on a
-// cancelled or expired context fails too, and its error need not wrap the
-// context's, so the error joins context.Canceled or
-// context.DeadlineExceeded when callbackErr is one: errors.Is then finds
-// why the transaction stopped.
-func rollbackErrorWithContextCause(rollbackErr, callbackErr error) error {
-	err := fmt.Errorf("failed to rollback transaction: %w (original error: %v)", rollbackErr, callbackErr)
-	if errors.Is(callbackErr, context.Canceled) {
-		err = errors.Join(err, context.Canceled)
-	}
-	if errors.Is(callbackErr, context.DeadlineExceeded) {
-		err = errors.Join(err, context.DeadlineExceeded)
-	}
-	return err
-}
+var rollbackErrorWithContextCause = ormutil.RollbackErrorWithContextCause
 
 // Transaction executes a function within a database transaction. It commits
 // when fn returns nil, then runs the functions the transaction's
 // AfterCommit added (D166), and rolls back when fn returns an error or
 // panics, which runs none of them.
 func (db *Database) Transaction(ctx context.Context, fn func(TxInterface) error) error {
-	tx, err := db.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-
-	commit := &txCommit{}
-	txWrapper := db.txOf(tx, 0, commit)
-
-	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
-			panic(p)
-		}
-	}()
-
-	if err := fn(txWrapper); err != nil {
-		if rbErr := tx.Rollback(ctx); rbErr != nil {
-			return rollbackErrorWithContextCause(rbErr, err)
-		}
-		return err
-	}
-
-	// The functions AfterCommit added run after the commit (D166).
-	return commitTx(ctx, tx, commit)
+	return db.runTransaction(ctx, db.pool.Begin, func(tx pgx.Tx, commit *txCommit) error {
+		return fn(db.txOf(tx, 0, commit))
+	})
 }
 
 // ReadOnly returns the reads of the Database that ReadReplica returns: the
@@ -414,29 +378,17 @@ func (e *ListLimitError) Unwrap() error {
 	return ErrListLimit
 }
 
-// uniqueViolationCode is the Postgres SQLSTATE unique_violation: an insert or
-// an update broke a unique constraint or a unique index.
-const uniqueViolationCode = "23505"
-
 // UniqueViolation returns the Postgres error that err wraps when it is a
 // unique_violation (SQLSTATE 23505), through %w and errors.Join. Read its
 // TableName or ConstraintName to tell which rule refused the write. Use
 // IsUniqueViolation when the constraint name is enough.
 func UniqueViolation(err error) (*pgconn.PgError, bool) {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolationCode {
-		return pgErr, true
-	}
-	return nil, false
+	return ormutil.UniqueViolation(err)
 }
 
 // IsUniqueViolation reports whether err wraps a Postgres unique_violation
 // (SQLSTATE 23505). With constraint names, it also requires that the
 // violated constraint or index is one of them.
 func IsUniqueViolation(err error, constraints ...string) bool {
-	pgErr, ok := UniqueViolation(err)
-	if !ok {
-		return false
-	}
-	return len(constraints) == 0 || slices.Contains(constraints, pgErr.ConstraintName)
+	return ormutil.IsUniqueViolation(err, constraints...)
 }

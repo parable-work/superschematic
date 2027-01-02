@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 func decodeTastingHistoryData(raw []byte) (*types.Tasting, error) {
@@ -236,7 +237,7 @@ func resolveTastingOrderBy(order TastingOrderBy, parentAlias, pathPrefix string,
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
 		return resolveRecipeOrderBy(*order.Recipe, alias, nextPath, desc, state)
 	}
 	if order.Ref != nil {
@@ -244,7 +245,7 @@ func resolveTastingOrderBy(order TastingOrderBy, parentAlias, pathPrefix string,
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
+		alias := state.Ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
 		return resolveRecipeRefOrderBy(*order.Ref, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -255,8 +256,16 @@ func resolveTastingOrderBy(order TastingOrderBy, parentAlias, pathPrefix string,
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildTastingOrderByPlan(orderBy []TastingOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildTastingOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildTastingOrderByTerms(orderBy []TastingOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -266,9 +275,9 @@ func buildTastingOrderByPlan(orderBy []TastingOrderBy, quotedTable string) (stri
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildTastingOrderByClause builds an ORDER BY clause for Tasting.
@@ -985,16 +994,43 @@ func (r *TastingRepository) findRelated(ctx context.Context, filter *TastingFilt
 	if err := validateFields(fieldStrings, TastingAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "tasting")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildTastingOrderByPlan(opts.OrderBy, `tasting`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM tasting%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildTastingOrderByTerms(opts.OrderBy, `tasting`)
+	read := func(where, order string, values []any, limit int) ([]*types.Tasting, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM tasting%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `tasting`, Key: `tasting.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Tasting) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Tasting{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1456,130 +1492,130 @@ func (r *TastingRepository) insertColumns(input *types.Tasting) (*types.Tasting,
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := tastingUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `taster`}
-		cell.value = input.Taster.ToUUID()
-		cell.set = true
+		cell := batchInsertCell{Column: `taster`}
+		cell.Value = input.Taster.ToUUID()
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `salty`}
-		cell.value = input.Salty
-		cell.set = true
+		cell := batchInsertCell{Column: `salty`}
+		cell.Value = input.Salty
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `score`}
-		cell.value = input.Score
-		cell.set = true
+		cell := batchInsertCell{Column: `score`}
+		cell.Value = input.Score
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `servings`}
-		cell.value = input.Servings
-		cell.set = true
+		cell := batchInsertCell{Column: `servings`}
+		cell.Value = input.Servings
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `tasted_on`}
-		cell.value = input.TastedOn
-		cell.set = true
+		cell := batchInsertCell{Column: `tasted_on`}
+		cell.Value = input.TastedOn
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `tasted_at`}
-		cell.value = time.Time(input.TastedAt)
-		cell.set = true
+		cell := batchInsertCell{Column: `tasted_at`}
+		cell.Value = time.Time(input.TastedAt)
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `served_at`}
-		cell.value = input.ServedAt
-		cell.set = true
+		cell := batchInsertCell{Column: `served_at`}
+		cell.Value = input.ServedAt
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `rested`}
-		cell.value = time.Duration(input.Rested)
-		cell.set = true
+		cell := batchInsertCell{Column: `rested`}
+		cell.Value = time.Duration(input.Rested)
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `verdict`}
-		cell.value = input.Verdict
-		cell.set = true
+		cell := batchInsertCell{Column: `verdict`}
+		cell.Value = input.Verdict
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `remarks`}
+		cell := batchInsertCell{Column: `remarks`}
 		jsonValue, err := marshalJSONFieldValue(input.Remarks)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal JSON field remarks: %w", err)
 		}
-		cell.value = jsonValue
-		cell.set = true
+		cell.Value = jsonValue
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `tags`}
-		cell.value = input.Tags
-		cell.set = true
+		cell := batchInsertCell{Column: `tags`}
+		cell.Value = input.Tags
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `helpers`}
-		cell.value = input.Helpers
-		cell.set = true
+		cell := batchInsertCell{Column: `helpers`}
+		cell.Value = input.Helpers
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `bites`}
+		cell := batchInsertCell{Column: `bites`}
 		jsonValue, err := marshalArrayOfArraysFieldValue(input.Bites)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal JSON field bites: %w", err)
 		}
-		cell.value = jsonValue
-		cell.set = true
+		cell.Value = jsonValue
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `entity_key`}
+		cell := batchInsertCell{Column: `entity_key`}
 		if !reflect.ValueOf(input.EntityKey).IsZero() {
-			cell.value = input.EntityKey.ToUUID()
-			cell.set = true
+			cell.Value = input.EntityKey.ToUUID()
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `deleted_on_ref`}
-		cell.value = input.DeletedOnRef
-		cell.set = true
+		cell := batchInsertCell{Column: `deleted_on_ref`}
+		cell.Value = input.DeletedOnRef
+		cell.Set = true
 		row = append(row, cell)
 	}
 
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: recipe (FK: recipe_id)
 	{
-		cell := batchInsertCell{column: `recipe_id`}
+		cell := batchInsertCell{Column: `recipe_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := tastingUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	// Relationship: ref (FK: ref_id)
 	{
-		cell := batchInsertCell{column: `ref_id`}
+		cell := batchInsertCell{Column: `ref_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := tastingUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -1590,43 +1626,43 @@ func (r *TastingRepository) insertColumns(input *types.Tasting) (*types.Tasting,
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *TastingRepository) updateSets(ctx context.Context, update *TastingUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Taster != nil {
-		out.set(`taster = $%d`, `tasting.taster`, `$%d`, (*update.Taster).ToUUID())
+		out.Set(`taster = $%d`, `tasting.taster`, `$%d`, (*update.Taster).ToUUID())
 	}
 	if update.Salty != nil {
-		out.set(`salty = $%d`, `tasting.salty`, `$%d`, *update.Salty)
+		out.Set(`salty = $%d`, `tasting.salty`, `$%d`, *update.Salty)
 	}
 	if update.Score != nil {
-		out.set(`score = $%d`, `tasting.score`, `$%d`, *update.Score)
+		out.Set(`score = $%d`, `tasting.score`, `$%d`, *update.Score)
 	}
 	if update.Servings != nil {
-		out.set(`servings = $%d`, `tasting.servings`, `$%d`, *update.Servings)
+		out.Set(`servings = $%d`, `tasting.servings`, `$%d`, *update.Servings)
 	}
 	if update.TastedOn != nil {
-		out.set(`tasted_on = $%d`, `tasting.tasted_on`, `$%d`, *update.TastedOn)
+		out.Set(`tasted_on = $%d`, `tasting.tasted_on`, `$%d`, *update.TastedOn)
 	}
 	if update.TastedAt != nil {
-		out.set(`tasted_at = $%d`, `tasting.tasted_at`, `$%d`, time.Time(*update.TastedAt))
+		out.Set(`tasted_at = $%d`, `tasting.tasted_at`, `$%d`, time.Time(*update.TastedAt))
 	}
 	if update.ServedAt != nil {
-		out.set(`served_at = $%d`, `tasting.served_at`, `$%d`, *update.ServedAt)
+		out.Set(`served_at = $%d`, `tasting.served_at`, `$%d`, *update.ServedAt)
 	}
 	if update.Rested != nil {
-		out.set(`rested = $%d`, `tasting.rested`, `$%d`, time.Duration(*update.Rested))
+		out.Set(`rested = $%d`, `tasting.rested`, `$%d`, time.Duration(*update.Rested))
 	}
 	if update.Verdict != nil {
-		out.set(`verdict = $%d`, `tasting.verdict`, `$%d`, *update.Verdict)
+		out.Set(`verdict = $%d`, `tasting.verdict`, `$%d`, *update.Verdict)
 	}
 	if update.Remarks != nil {
 		jsonValueRemarks, err := marshalJSONFieldValue(*update.Remarks)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field remarks: %w", err)
 		}
-		out.set(`remarks = $%d`, `tasting.remarks`, `$%d`, jsonValueRemarks)
+		out.Set(`remarks = $%d`, `tasting.remarks`, `$%d`, jsonValueRemarks)
 	}
 	if update.Tags != nil {
-		out.set(`tags = $%d`, `tasting.tags`, `$%d`, *update.Tags)
+		out.Set(`tags = $%d`, `tasting.tags`, `$%d`, *update.Tags)
 	}
 	if len(update.HelpersAdd) > 0 || len(update.HelpersRemove) > 0 {
 		if mode == bulkUpdate {
@@ -1639,64 +1675,64 @@ func (r *TastingRepository) updateSets(ctx context.Context, update *TastingUpdat
 			return nil, fmt.Errorf("helpers cannot be updated with both replacement and Add/Remove list operations")
 		}
 		listAddHelpers, listRemoveHelpers := dedupeListOp(update.HelpersAdd, update.HelpersRemove)
-		out.hasListOps = true
+		out.HasListOps = true
 		var addIdx, rmIdx int
 		if len(listRemoveHelpers) > 0 {
-			rmIdx = len(out.values) + 1
-			out.values = append(out.values, uuidListOpArgs(listRemoveHelpers))
-			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `helpers`, rmIdx))
+			rmIdx = len(out.Values) + 1
+			out.Values = append(out.Values, uuidListOpArgs(listRemoveHelpers))
+			out.ListChangedGuards = append(out.ListChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `helpers`, rmIdx))
 		}
 		if len(listAddHelpers) > 0 {
-			addIdx = len(out.values) + 1
-			out.values = append(out.values, uuidListOpArgs(listAddHelpers))
-			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `helpers`))
+			addIdx = len(out.Values) + 1
+			out.Values = append(out.Values, uuidListOpArgs(listAddHelpers))
+			out.ListChangedGuards = append(out.ListChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `helpers`))
 		}
 		switch {
 		case addIdx > 0 && rmIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `helpers`, `helpers`, rmIdx, addIdx, `helpers`))
+			out.Clauses = append(out.Clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `helpers`, `helpers`, rmIdx, addIdx, `helpers`))
 			if update.HelpersMax != nil && *update.HelpersMax > 0 {
-				out.values = append(out.values, *update.HelpersMax)
-				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `helpers`, `helpers`, rmIdx, addIdx, `helpers`, len(out.values)))
+				out.Values = append(out.Values, *update.HelpersMax)
+				out.ListMaxGuards = append(out.ListMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `helpers`, `helpers`, rmIdx, addIdx, `helpers`, len(out.Values)))
 			}
 		case addIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `helpers`, `helpers`, addIdx, `helpers`))
+			out.Clauses = append(out.Clauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `helpers`, `helpers`, addIdx, `helpers`))
 			if update.HelpersMax != nil && *update.HelpersMax > 0 {
-				out.values = append(out.values, *update.HelpersMax)
-				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `helpers`, addIdx, `helpers`, len(out.values)))
+				out.Values = append(out.Values, *update.HelpersMax)
+				out.ListMaxGuards = append(out.ListMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `helpers`, addIdx, `helpers`, len(out.Values)))
 			}
 		case rmIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `helpers`, `helpers`, rmIdx))
+			out.Clauses = append(out.Clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `helpers`, `helpers`, rmIdx))
 		}
 	}
 	if update.Helpers != nil {
-		out.set(`helpers = $%d`, `tasting.helpers`, `$%d`, *update.Helpers)
+		out.Set(`helpers = $%d`, `tasting.helpers`, `$%d`, *update.Helpers)
 	}
 	if update.Bites != nil {
 		jsonValueBites, err := marshalArrayOfArraysFieldValue(*update.Bites)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field bites: %w", err)
 		}
-		out.set(`bites = $%d`, `tasting.bites`, `$%d`, jsonValueBites)
+		out.Set(`bites = $%d`, `tasting.bites`, `$%d`, jsonValueBites)
 	}
 	if update.EntityKey != nil {
-		out.set(`entity_key = $%d`, `tasting.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
+		out.Set(`entity_key = $%d`, `tasting.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
 	}
 	if update.DeletedOnRef != nil {
-		out.set(`deleted_on_ref = $%d`, `tasting.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
+		out.Set(`deleted_on_ref = $%d`, `tasting.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
 	}
 	// Handle relationship foreign key: recipe
 	if update.RecipeID != nil {
-		out.set(`recipe_id = $%d`, `tasting.recipe_id`, `$%d`, update.RecipeID.ToUUID())
+		out.Set(`recipe_id = $%d`, `tasting.recipe_id`, `$%d`, update.RecipeID.ToUUID())
 	}
 	// Handle relationship foreign key: ref
 	if update.RefID != nil {
-		out.set(`ref_id = $%d`, `tasting.ref_id`, `$%d`, update.RefID.ToUUID())
+		out.Set(`ref_id = $%d`, `tasting.ref_id`, `$%d`, update.RefID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -2043,9 +2079,9 @@ func (r *TastingRepository) upsertRow(ctx context.Context, input *types.Tasting,
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -2286,7 +2322,7 @@ func (r *TastingRepository) upsertBatches(ctx context.Context, inputs []*types.T
 		matched := make([]*UpsertResult[*types.Tasting], len(prepared))
 		for n, row := range returned {
 			text, ok := tastingKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Tasting wrote a row whose %s no input holds", string(on))
 			}
@@ -2553,17 +2589,20 @@ func (r *TastingRepository) updateOne(ctx context.Context, id types.IdentityUUID
 	if update == nil {
 		update = &TastingUpdate{}
 	}
+	invalid := func(err error) (*types.Tasting, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
-	hasOrdinary, hasListOps := assignments.hasOrdinary, assignments.hasListOps
-	listChangedGuards, listMaxGuards := assignments.listChangedGuards, assignments.listMaxGuards
+	hasOrdinary, hasListOps := assignments.HasOrdinary, assignments.HasListOps
+	listChangedGuards, listMaxGuards := assignments.ListChangedGuards, assignments.ListMaxGuards
 	paramNum := len(values)
 
 	paramNum++
@@ -2587,7 +2626,6 @@ func (r *TastingRepository) updateOne(ctx context.Context, id types.IdentityUUID
 			query += " AND " + guard
 		}
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "recipe_id", "taster", "salty", "score", "servings", "tasted_on", "tasted_at", "served_at", "rested", "verdict", "remarks", "tags", "helpers", "bites", "entity_key", "ref_id", "deleted_on_ref", "_version"`
 
@@ -2643,7 +2681,7 @@ func (r *TastingRepository) UpdateMany(ctx context.Context, filter *TastingFilte
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -2676,13 +2714,13 @@ func (r *TastingRepository) UpdateMany(ctx context.Context, filter *TastingFilte
 // DeleteOne permanently deletes a single Tasting record by ID
 func (r *TastingRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM tasting WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
@@ -2701,7 +2739,6 @@ func (r *TastingRepository) DeleteOne(ctx context.Context, id types.IdentityUUID
 func (r *TastingRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
 	query := `DELETE FROM tasting WHERE id = $1 AND _version = $2`
 	queryArgs := []interface{}{id.ToUUID(), expectedVersion}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {

@@ -13,6 +13,7 @@ import (
 	types "example.com/schemas/types/go/fixture-user-model-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // OAuthCodeRepository provides database operations for OAuthCode
@@ -113,7 +114,7 @@ func resolveOAuthCodeOrderBy(order OAuthCodeOrderBy, parentAlias, pathPrefix str
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `client_id`, `oauth_client`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `client_id`, `oauth_client`, `id`, ``)
 		return resolveOAuthClientOrderBy(*order.Client, alias, nextPath, desc, state)
 	}
 	if order.User != nil {
@@ -121,7 +122,7 @@ func resolveOAuthCodeOrderBy(order OAuthCodeOrderBy, parentAlias, pathPrefix str
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `user_id`, `"user"`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `user_id`, `"user"`, `id`, ``)
 		return resolveUserOrderBy(*order.User, alias, nextPath, desc, state)
 	}
 	if order.Grant != nil {
@@ -129,7 +130,7 @@ func resolveOAuthCodeOrderBy(order OAuthCodeOrderBy, parentAlias, pathPrefix str
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `grant_id`, `oauth_grant`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `grant_id`, `oauth_grant`, `id`, ``)
 		return resolveOAuthGrantOrderBy(*order.Grant, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -140,8 +141,16 @@ func resolveOAuthCodeOrderBy(order OAuthCodeOrderBy, parentAlias, pathPrefix str
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildOAuthCodeOrderByPlan(orderBy []OAuthCodeOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildOAuthCodeOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildOAuthCodeOrderByTerms(orderBy []OAuthCodeOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -151,9 +160,9 @@ func buildOAuthCodeOrderByPlan(orderBy []OAuthCodeOrderBy, quotedTable string) (
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildOAuthCodeOrderByClause builds an ORDER BY clause for OAuthCode.
@@ -657,16 +666,43 @@ func (r *OAuthCodeRepository) findRelated(ctx context.Context, filter *OAuthCode
 	if err := validateFields(fieldStrings, OAuthCodeAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "oauth_code")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildOAuthCodeOrderByPlan(opts.OrderBy, `oauth_code`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM oauth_code%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildOAuthCodeOrderByTerms(opts.OrderBy, `oauth_code`)
+	read := func(where, order string, values []any, limit int) ([]*types.OAuthCode, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM oauth_code%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `oauth_code`, Key: `oauth_code.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.OAuthCode) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.OAuthCode{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1155,72 +1191,72 @@ func (r *OAuthCodeRepository) insertColumns(input *types.OAuthCode) (*types.OAut
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := oAuthCodeUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `redirect_uri`}
-		cell.value = input.RedirectUri
-		cell.set = true
+		cell := batchInsertCell{Column: `redirect_uri`}
+		cell.Value = input.RedirectUri
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `code_challenge`}
-		cell.value = input.CodeChallenge
-		cell.set = true
+		cell := batchInsertCell{Column: `code_challenge`}
+		cell.Value = input.CodeChallenge
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `state`}
+		cell := batchInsertCell{Column: `state`}
 		if !reflect.ValueOf(input.State).IsZero() {
-			cell.value = input.State
-			cell.set = true
+			cell.Value = input.State
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `scope`}
+		cell := batchInsertCell{Column: `scope`}
 		if !reflect.ValueOf(input.Scope).IsZero() {
-			cell.value = input.Scope
-			cell.set = true
+			cell.Value = input.Scope
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `resource`}
-		cell.value = input.Resource
-		cell.set = true
+		cell := batchInsertCell{Column: `resource`}
+		cell.Value = input.Resource
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `nonce`}
-		cell.value = input.Nonce
-		cell.set = true
+		cell := batchInsertCell{Column: `nonce`}
+		cell.Value = input.Nonce
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `code_hash`}
+		cell := batchInsertCell{Column: `code_hash`}
 		if input.CodeHash != nil {
-			cell.value = *input.CodeHash
-			cell.set = true
+			cell.Value = *input.CodeHash
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `expires_at`}
-		cell.value = time.Time(input.ExpiresAt)
-		cell.set = true
+		cell := batchInsertCell{Column: `expires_at`}
+		cell.Value = time.Time(input.ExpiresAt)
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `used_at`}
+		cell := batchInsertCell{Column: `used_at`}
 		if input.UsedAt != nil {
-			cell.value = time.Time(*input.UsedAt)
-			cell.set = true
+			cell.Value = time.Time(*input.UsedAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -1228,31 +1264,31 @@ func (r *OAuthCodeRepository) insertColumns(input *types.OAuthCode) (*types.OAut
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: client (FK: client_id)
 	{
-		cell := batchInsertCell{column: `client_id`}
+		cell := batchInsertCell{Column: `client_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := oAuthCodeUUIDValue(input.Client.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	// Relationship: user (FK: user_id)
 	{
-		cell := batchInsertCell{column: `user_id`}
+		cell := batchInsertCell{Column: `user_id`}
 		var zeroId types.IdentityUUID
 		if input.User != nil {
 			if relID, ok := oAuthCodeUUIDValue(input.User.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		row = append(row, cell)
 	}
 	// Relationship: grant (FK: grant_id)
 	{
-		cell := batchInsertCell{column: `grant_id`}
+		cell := batchInsertCell{Column: `grant_id`}
 		var zeroId types.IdentityUUID
 		if input.Grant != nil {
 			if relID, ok := oAuthCodeUUIDValue(input.Grant.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		row = append(row, cell)
@@ -1264,81 +1300,81 @@ func (r *OAuthCodeRepository) insertColumns(input *types.OAuthCode) (*types.OAut
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *OAuthCodeRepository) updateSets(ctx context.Context, update *OAuthCodeUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.RedirectUri != nil {
-		out.set(`redirect_uri = $%d`, `oauth_code.redirect_uri`, `$%d`, *update.RedirectUri)
+		out.Set(`redirect_uri = $%d`, `oauth_code.redirect_uri`, `$%d`, *update.RedirectUri)
 	}
 	if update.CodeChallenge != nil {
-		out.set(`code_challenge = $%d`, `oauth_code.code_challenge`, `$%d`, *update.CodeChallenge)
+		out.Set(`code_challenge = $%d`, `oauth_code.code_challenge`, `$%d`, *update.CodeChallenge)
 	}
 	if update.State != nil && update.StateSetNull {
 		return nil, fmt.Errorf("state cannot be updated with both value and null assignment")
 	}
 	if update.StateSetNull {
-		out.setNull(`state = NULL`, `oauth_code.state`, `NULL`)
+		out.SetNull(`state = NULL`, `oauth_code.state`, `NULL`)
 	} else if update.State != nil {
-		out.set(`state = $%d`, `oauth_code.state`, `$%d`, *update.State)
+		out.Set(`state = $%d`, `oauth_code.state`, `$%d`, *update.State)
 	}
 	if update.Scope != nil && update.ScopeSetNull {
 		return nil, fmt.Errorf("scope cannot be updated with both value and null assignment")
 	}
 	if update.ScopeSetNull {
-		out.setNull(`scope = NULL`, `oauth_code.scope`, `NULL`)
+		out.SetNull(`scope = NULL`, `oauth_code.scope`, `NULL`)
 	} else if update.Scope != nil {
-		out.set(`scope = $%d`, `oauth_code.scope`, `$%d`, *update.Scope)
+		out.Set(`scope = $%d`, `oauth_code.scope`, `$%d`, *update.Scope)
 	}
 	if update.Resource != nil {
-		out.set(`resource = $%d`, `oauth_code.resource`, `$%d`, *update.Resource)
+		out.Set(`resource = $%d`, `oauth_code.resource`, `$%d`, *update.Resource)
 	}
 	if update.Nonce != nil {
-		out.set(`nonce = $%d`, `oauth_code.nonce`, `$%d`, *update.Nonce)
+		out.Set(`nonce = $%d`, `oauth_code.nonce`, `$%d`, *update.Nonce)
 	}
 	if update.CodeHash != nil && update.CodeHashSetNull {
 		return nil, fmt.Errorf("code_hash cannot be updated with both value and null assignment")
 	}
 	if update.CodeHashSetNull {
-		out.setNull(`code_hash = NULL`, `oauth_code.code_hash`, `NULL`)
+		out.SetNull(`code_hash = NULL`, `oauth_code.code_hash`, `NULL`)
 	} else if update.CodeHash != nil {
-		out.set(`code_hash = $%d`, `oauth_code.code_hash`, `$%d`, *update.CodeHash)
+		out.Set(`code_hash = $%d`, `oauth_code.code_hash`, `$%d`, *update.CodeHash)
 	}
 	if update.ExpiresAt != nil {
-		out.set(`expires_at = $%d`, `oauth_code.expires_at`, `$%d`, time.Time(*update.ExpiresAt))
+		out.Set(`expires_at = $%d`, `oauth_code.expires_at`, `$%d`, time.Time(*update.ExpiresAt))
 	}
 	if update.UsedAt != nil && update.UsedAtSetNull {
 		return nil, fmt.Errorf("used_at cannot be updated with both value and null assignment")
 	}
 	if update.UsedAtSetNull {
-		out.setNull(`used_at = NULL`, `oauth_code.used_at`, `NULL`)
+		out.SetNull(`used_at = NULL`, `oauth_code.used_at`, `NULL`)
 	} else if update.UsedAt != nil {
-		out.set(`used_at = $%d`, `oauth_code.used_at`, `$%d`, time.Time(*update.UsedAt))
+		out.Set(`used_at = $%d`, `oauth_code.used_at`, `$%d`, time.Time(*update.UsedAt))
 	}
 	// Handle relationship foreign key: client
 	if update.ClientID != nil {
-		out.set(`client_id = $%d`, `oauth_code.client_id`, `$%d`, update.ClientID.ToUUID())
+		out.Set(`client_id = $%d`, `oauth_code.client_id`, `$%d`, update.ClientID.ToUUID())
 	}
 	// Handle relationship foreign key: user
 	if update.UserID != nil && update.UserIDSetNull {
 		return nil, fmt.Errorf("user_id cannot be updated with both value and null assignment")
 	}
 	if update.UserIDSetNull {
-		out.setNull(`user_id = NULL`, `oauth_code.user_id`, `NULL`)
+		out.SetNull(`user_id = NULL`, `oauth_code.user_id`, `NULL`)
 	} else if update.UserID != nil {
-		out.set(`user_id = $%d`, `oauth_code.user_id`, `$%d`, update.UserID.ToUUID())
+		out.Set(`user_id = $%d`, `oauth_code.user_id`, `$%d`, update.UserID.ToUUID())
 	}
 	// Handle relationship foreign key: grant
 	if update.GrantID != nil && update.GrantIDSetNull {
 		return nil, fmt.Errorf("grant_id cannot be updated with both value and null assignment")
 	}
 	if update.GrantIDSetNull {
-		out.setNull(`grant_id = NULL`, `oauth_code.grant_id`, `NULL`)
+		out.SetNull(`grant_id = NULL`, `oauth_code.grant_id`, `NULL`)
 	} else if update.GrantID != nil {
-		out.set(`grant_id = $%d`, `oauth_code.grant_id`, `$%d`, update.GrantID.ToUUID())
+		out.Set(`grant_id = $%d`, `oauth_code.grant_id`, `$%d`, update.GrantID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1606,9 +1642,9 @@ func (r *OAuthCodeRepository) upsertRow(ctx context.Context, input *types.OAuthC
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1824,7 +1860,7 @@ func (r *OAuthCodeRepository) upsertBatches(ctx context.Context, inputs []*types
 		matched := make([]*UpsertResult[*types.OAuthCode], len(prepared))
 		for n, row := range returned {
 			text, ok := oAuthCodeKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of OAuthCode wrote a row whose %s no input holds", string(on))
 			}
@@ -2058,14 +2094,17 @@ func (r *OAuthCodeRepository) UpdateOne(ctx context.Context, id types.IdentityUU
 	if update == nil {
 		update = &OAuthCodeUpdate{}
 	}
+	invalid := func(err error) (*types.OAuthCode, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -2077,7 +2116,6 @@ func (r *OAuthCodeRepository) UpdateOne(ctx context.Context, id types.IdentityUU
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "client_id", "user_id", "grant_id", "redirect_uri", "code_challenge", "state", "scope", "resource", "nonce", "code_hash", "created_at", "expires_at", "used_at"`
 
@@ -2107,7 +2145,7 @@ func (r *OAuthCodeRepository) UpdateMany(ctx context.Context, filter *OAuthCodeF
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -2140,13 +2178,13 @@ func (r *OAuthCodeRepository) UpdateMany(ctx context.Context, filter *OAuthCodeF
 // DeleteOne permanently deletes a single OAuthCode record by ID
 func (r *OAuthCodeRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM oauth_code WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

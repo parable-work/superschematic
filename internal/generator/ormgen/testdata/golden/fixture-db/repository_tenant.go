@@ -12,6 +12,7 @@ import (
 	types "example.com/schemas/types/go/fixture-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 func decodeTenantHistoryData(raw []byte) (*types.Tenant, error) {
@@ -171,8 +172,16 @@ func resolveTenantOrderBy(order TenantOrderBy, parentAlias, pathPrefix string, i
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildTenantOrderByPlan(orderBy []TenantOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildTenantOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildTenantOrderByTerms(orderBy []TenantOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -182,9 +191,9 @@ func buildTenantOrderByPlan(orderBy []TenantOrderBy, quotedTable string) (string
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildTenantOrderByClause builds an ORDER BY clause for Tenant.
@@ -620,16 +629,43 @@ func (r *TenantRepository) findRelated(ctx context.Context, filter *TenantFilter
 	if err := validateFields(fieldStrings, TenantAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "tenant")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildTenantOrderByPlan(opts.OrderBy, `tenant`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM tenant%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildTenantOrderByTerms(opts.OrderBy, `tenant`)
+	read := func(where, order string, values []any, limit int) ([]*types.Tenant, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM tenant%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `tenant`, Key: `tenant.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Tenant) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Tenant{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -850,7 +886,6 @@ func (r *TenantRepository) hydrateHasMany(ctx context.Context, results []*types.
 					Fields:         childFields,
 					OrderBy:        fields.UsersOrderBy,
 					IncludeDeleted: fields.UsersIncludeDeleted,
-					Limit:          1000000,
 				}
 				var (
 					children []*types.TenantUser
@@ -1081,60 +1116,60 @@ func (r *TenantRepository) insertColumns(input *types.Tenant) (*types.Tenant, []
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := tenantUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"name"`}
-		cell.value = input.Name
-		cell.set = true
+		cell := batchInsertCell{Column: `"name"`}
+		cell.Value = input.Name
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `slug`}
-		cell.value = input.Slug
-		cell.set = true
+		cell := batchInsertCell{Column: `slug`}
+		cell.Value = input.Slug
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `email`}
-		cell.value = input.Email
-		cell.set = true
+		cell := batchInsertCell{Column: `email`}
+		cell.Value = input.Email
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `status`}
-		cell.value = input.Status
+		cell := batchInsertCell{Column: `status`}
+		cell.Value = input.Status
 		if input.Status == "" {
-			cell.value = types.TenantStatus("active")
+			cell.Value = types.TenantStatus("active")
 		}
-		cell.set = true
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `is_active`}
-		cell.value = input.IsActive
-		cell.set = true
+		cell := batchInsertCell{Column: `is_active`}
+		cell.Value = input.IsActive
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `seat_count`}
-		cell.value = input.SeatCount
-		cell.set = true
+		cell := batchInsertCell{Column: `seat_count`}
+		cell.Value = input.SeatCount
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `metadata`}
+		cell := batchInsertCell{Column: `metadata`}
 		jsonValue, err := marshalJSONFieldValue(input.Metadata)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to marshal JSON field metadata: %w", err)
 		}
-		cell.value = jsonValue
-		cell.set = true
+		cell.Value = jsonValue
+		cell.Set = true
 		row = append(row, cell)
 	}
 
@@ -1146,42 +1181,42 @@ func (r *TenantRepository) insertColumns(input *types.Tenant) (*types.Tenant, []
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *TenantRepository) updateSets(ctx context.Context, update *TenantUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Name != nil {
-		out.set(`"name" = $%d`, `tenant."name"`, `$%d`, *update.Name)
+		out.Set(`"name" = $%d`, `tenant."name"`, `$%d`, *update.Name)
 	}
 	if update.Slug != nil {
-		out.set(`slug = $%d`, `tenant.slug`, `$%d`, *update.Slug)
+		out.Set(`slug = $%d`, `tenant.slug`, `$%d`, *update.Slug)
 	}
 	if update.Email != nil {
-		out.set(`email = $%d`, `tenant.email`, `$%d`, *update.Email)
+		out.Set(`email = $%d`, `tenant.email`, `$%d`, *update.Email)
 	}
 	if update.Status != nil {
-		out.set(`status = $%d`, `tenant.status`, `$%d`, *update.Status)
+		out.Set(`status = $%d`, `tenant.status`, `$%d`, *update.Status)
 	}
 	if update.IsActive != nil {
-		out.set(`is_active = $%d`, `tenant.is_active`, `$%d`, *update.IsActive)
+		out.Set(`is_active = $%d`, `tenant.is_active`, `$%d`, *update.IsActive)
 	}
 	if update.SeatCount != nil {
-		out.set(`seat_count = $%d`, `tenant.seat_count`, `$%d`, *update.SeatCount)
+		out.Set(`seat_count = $%d`, `tenant.seat_count`, `$%d`, *update.SeatCount)
 	}
 	if update.Metadata != nil {
 		jsonValueMetadata, err := marshalJSONFieldValue(*update.Metadata)
 		if err != nil {
 			return nil, fmt.Errorf("failed to marshal JSON field metadata: %w", err)
 		}
-		out.set(`metadata = $%d`, `tenant.metadata`, `$%d`, jsonValueMetadata)
+		out.Set(`metadata = $%d`, `tenant.metadata`, `$%d`, jsonValueMetadata)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	// Restoring without a patch keeps the original stamps.
-	if mode != restoreUpdate || out.assigned > 0 {
-		out.clauses = append(out.clauses, "updated_at = statement_timestamp()")
+	if mode != restoreUpdate || out.Assigned > 0 {
+		out.Clauses = append(out.Clauses, "updated_at = statement_timestamp()")
 	}
 	return out, nil
 }
@@ -1416,9 +1451,9 @@ func (r *TenantRepository) upsertRow(ctx context.Context, input *types.Tenant, o
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1616,7 +1651,7 @@ func (r *TenantRepository) upsertBatches(ctx context.Context, inputs []*types.Te
 		matched := make([]*UpsertResult[*types.Tenant], len(prepared))
 		for n, row := range returned {
 			text, ok := tenantKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Tenant wrote a row whose %s no input holds", string(on))
 			}
@@ -1883,14 +1918,17 @@ func (r *TenantRepository) updateOne(ctx context.Context, id types.IdentityUUID,
 	if update == nil {
 		update = &TenantUpdate{}
 	}
+	invalid := func(err error) (*types.Tenant, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1907,7 +1945,6 @@ func (r *TenantRepository) updateOne(ctx context.Context, id types.IdentityUUID,
 		values = append(values, *expectedVersion)
 		query += fmt.Sprintf(" AND _version = $%d", paramNum)
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "created_at", "updated_at", "id", "name", "slug", "email", "status", "is_active", "seat_count", "metadata", "_version"`
 
@@ -1940,7 +1977,7 @@ func (r *TenantRepository) UpdateMany(ctx context.Context, filter *TenantFilter,
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1973,13 +2010,13 @@ func (r *TenantRepository) UpdateMany(ctx context.Context, filter *TenantFilter,
 // DeleteOne permanently deletes a single Tenant record by ID
 func (r *TenantRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM tenant WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
@@ -1998,7 +2035,6 @@ func (r *TenantRepository) DeleteOne(ctx context.Context, id types.IdentityUUID)
 func (r *TenantRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
 	query := `DELETE FROM tenant WHERE id = $1 AND _version = $2`
 	queryArgs := []interface{}{id.ToUUID(), expectedVersion}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {

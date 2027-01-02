@@ -11,6 +11,7 @@ import (
 	types "example.com/schemas/types/go/fixture-references-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // NoteRepository provides database operations for Note
@@ -100,8 +101,16 @@ func resolveNoteOrderBy(order NoteOrderBy, parentAlias, pathPrefix string, inher
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildNoteOrderByPlan(orderBy []NoteOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildNoteOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildNoteOrderByTerms(orderBy []NoteOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -111,9 +120,9 @@ func buildNoteOrderByPlan(orderBy []NoteOrderBy, quotedTable string) (string, st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildNoteOrderByClause builds an ORDER BY clause for Note.
@@ -166,6 +175,16 @@ func (r *NoteRepository) accessWhere(ctx context.Context, filter *NoteFilter, ar
 		return ""
 	}
 	return " WHERE " + strings.Join(conditions, " AND ")
+}
+
+// accessAnd holds a statement already filtered by key to this operation's
+// reach. Check reach separately only to classify a failed write (D156).
+func (r *NoteRepository) accessAnd(ctx context.Context, args *[]any, write bool) string {
+	conditions := AccessConditions(ctx, "Note", args, len(*args), write)
+	if len(conditions) == 0 {
+		return ""
+	}
+	return " AND " + strings.Join(conditions, " AND ")
 }
 
 // requireReach returns ErrNotFound unless the row whose key is key, as a
@@ -266,9 +285,6 @@ func (r *NoteRepository) requireCreatedRows(ctx context.Context, rows []*types.N
 
 // GetOne retrieves a single Note by ID
 func (r *NoteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts *NoteGetOptions) (*types.Note, error) {
-	if err := r.requireReach(ctx, id.ToUUID(), false); err != nil {
-		return nil, err
-	}
 	var fields NoteFields
 	if opts != nil {
 		fields = opts.Fields
@@ -284,6 +300,7 @@ func (r *NoteRepository) GetOne(ctx context.Context, id types.IdentityUUID, opts
 		query = fmt.Sprintf(`SELECT %s FROM note WHERE id = $1`, selectFields)
 	}
 	queryArgs := []any{id.ToUUID()}
+	query += r.accessAnd(ctx, &queryArgs, false)
 	return r.findOneRow(ctx, "GetOne", query, queryArgs, fieldStrings, fields)
 }
 
@@ -339,10 +356,7 @@ func (r *NoteRepository) getManyByIDs(ctx context.Context, uniqueIDs []types.Ide
 
 	// The rows the caller sees alone, in the same statement: a row the
 	// caller does not see is one that is not there (D156).
-	paramNum := len(args)
-	if conditions := accessConditions(ctx, "Note", &args, &paramNum, false); len(conditions) > 0 {
-		query += " AND " + strings.Join(conditions, " AND ")
-	}
+	query += r.accessAnd(ctx, &args, false)
 
 	// Execute query
 	var rows pgx.Rows
@@ -491,16 +505,43 @@ func (r *NoteRepository) findRelated(ctx context.Context, filter *NoteFilter, op
 	if err := validateFields(fieldStrings, NoteAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "note")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := r.accessWhere(ctx, filter, &args, 0, false)
-	orderJoins, orderByClause := buildNoteOrderByPlan(opts.OrderBy, `note`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM note%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildNoteOrderByTerms(opts.OrderBy, `note`)
+	read := func(where, order string, values []any, limit int) ([]*types.Note, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM note%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `note`, Key: `note.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Note) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Note{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -832,66 +873,66 @@ func (r *NoteRepository) insertColumns(input *types.Note) (*types.Note, []batchI
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := noteUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `title`}
-		cell.value = input.Title
-		cell.set = true
+		cell := batchInsertCell{Column: `title`}
+		cell.Value = input.Title
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"owner"`}
-		cell.value = input.Owner.ToUUID()
-		cell.set = true
+		cell := batchInsertCell{Column: `"owner"`}
+		cell.Value = input.Owner.ToUUID()
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `audience`}
-		cell.value = input.Audience
+		cell := batchInsertCell{Column: `audience`}
+		cell.Value = input.Audience
 		if input.Audience == "" {
-			cell.value = string("everyone")
+			cell.Value = string("everyone")
 		}
-		cell.set = true
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `audience_named`}
+		cell := batchInsertCell{Column: `audience_named`}
 		if !reflect.ValueOf(input.AudienceNamed).IsZero() {
-			cell.value = input.AudienceNamed
-			cell.set = true
+			cell.Value = input.AudienceNamed
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `agent_access`}
-		cell.value = input.AgentAccess
+		cell := batchInsertCell{Column: `agent_access`}
+		cell.Value = input.AgentAccess
 		if input.AgentAccess == "" {
-			cell.value = string("followRole")
+			cell.Value = string("followRole")
 		}
-		cell.set = true
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `effective_audience`}
+		cell := batchInsertCell{Column: `effective_audience`}
 		if !reflect.ValueOf(input.EffectiveAudience).IsZero() {
-			cell.value = input.EffectiveAudience
-			cell.set = true
+			cell.Value = input.EffectiveAudience
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `effective_agents`}
-		cell.value = input.EffectiveAgents
+		cell := batchInsertCell{Column: `effective_agents`}
+		cell.Value = input.EffectiveAgents
 		if input.EffectiveAgents == "" {
-			cell.value = string("followRole")
+			cell.Value = string("followRole")
 		}
-		cell.set = true
+		cell.Set = true
 		row = append(row, cell)
 	}
 
@@ -903,15 +944,15 @@ func (r *NoteRepository) insertColumns(input *types.Note) (*types.Note, []batchI
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *NoteRepository) updateSets(ctx context.Context, update *NoteUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Title != nil {
-		out.set(`title = $%d`, `note.title`, `$%d`, *update.Title)
+		out.Set(`title = $%d`, `note.title`, `$%d`, *update.Title)
 	}
 	if update.Owner != nil {
-		out.set(`"owner" = $%d`, `note."owner"`, `$%d`, (*update.Owner).ToUUID())
+		out.Set(`"owner" = $%d`, `note."owner"`, `$%d`, (*update.Owner).ToUUID())
 	}
 	if update.Audience != nil {
-		out.set(`audience = $%d`, `note.audience`, `$%d`, *update.Audience)
+		out.Set(`audience = $%d`, `note.audience`, `$%d`, *update.Audience)
 	}
 	if len(update.AudienceNamedAdd) > 0 || len(update.AudienceNamedRemove) > 0 {
 		if mode == bulkUpdate {
@@ -924,45 +965,45 @@ func (r *NoteRepository) updateSets(ctx context.Context, update *NoteUpdate, mod
 			return nil, fmt.Errorf("audience_named cannot be updated with both replacement and Add/Remove list operations")
 		}
 		listAddAudienceNamed, listRemoveAudienceNamed := dedupeListOp(update.AudienceNamedAdd, update.AudienceNamedRemove)
-		out.hasListOps = true
+		out.HasListOps = true
 		var addIdx, rmIdx int
 		if len(listRemoveAudienceNamed) > 0 {
-			rmIdx = len(out.values) + 1
-			out.values = append(out.values, uuidListOpArgs(listRemoveAudienceNamed))
-			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `audience_named`, rmIdx))
+			rmIdx = len(out.Values) + 1
+			out.Values = append(out.Values, uuidListOpArgs(listRemoveAudienceNamed))
+			out.ListChangedGuards = append(out.ListChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `audience_named`, rmIdx))
 		}
 		if len(listAddAudienceNamed) > 0 {
-			addIdx = len(out.values) + 1
-			out.values = append(out.values, uuidListOpArgs(listAddAudienceNamed))
-			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `audience_named`))
+			addIdx = len(out.Values) + 1
+			out.Values = append(out.Values, uuidListOpArgs(listAddAudienceNamed))
+			out.ListChangedGuards = append(out.ListChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `audience_named`))
 		}
 		switch {
 		case addIdx > 0 && rmIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`))
+			out.Clauses = append(out.Clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`))
 			if update.AudienceNamedMax != nil && *update.AudienceNamedMax > 0 {
-				out.values = append(out.values, *update.AudienceNamedMax)
-				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`, len(out.values)))
+				out.Values = append(out.Values, *update.AudienceNamedMax)
+				out.ListMaxGuards = append(out.ListMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `audience_named`, `audience_named`, rmIdx, addIdx, `audience_named`, len(out.Values)))
 			}
 		case addIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `audience_named`, `audience_named`, addIdx, `audience_named`))
+			out.Clauses = append(out.Clauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `audience_named`, `audience_named`, addIdx, `audience_named`))
 			if update.AudienceNamedMax != nil && *update.AudienceNamedMax > 0 {
-				out.values = append(out.values, *update.AudienceNamedMax)
-				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `audience_named`, addIdx, `audience_named`, len(out.values)))
+				out.Values = append(out.Values, *update.AudienceNamedMax)
+				out.ListMaxGuards = append(out.ListMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `audience_named`, addIdx, `audience_named`, len(out.Values)))
 			}
 		case rmIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `audience_named`, `audience_named`, rmIdx))
+			out.Clauses = append(out.Clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `audience_named`, `audience_named`, rmIdx))
 		}
 	}
 	if update.AudienceNamed != nil && update.AudienceNamedSetNull {
 		return nil, fmt.Errorf("audience_named cannot be updated with both value and null assignment")
 	}
 	if update.AudienceNamedSetNull {
-		out.setNull(`audience_named = NULL`, `note.audience_named`, `NULL`)
+		out.SetNull(`audience_named = NULL`, `note.audience_named`, `NULL`)
 	} else if update.AudienceNamed != nil {
-		out.set(`audience_named = $%d`, `note.audience_named`, `$%d`, *update.AudienceNamed)
+		out.Set(`audience_named = $%d`, `note.audience_named`, `$%d`, *update.AudienceNamed)
 	}
 	if update.AgentAccess != nil {
-		out.set(`agent_access = $%d`, `note.agent_access`, `$%d`, *update.AgentAccess)
+		out.Set(`agent_access = $%d`, `note.agent_access`, `$%d`, *update.AgentAccess)
 	}
 	if len(update.EffectiveAudienceAdd) > 0 || len(update.EffectiveAudienceRemove) > 0 {
 		if mode == bulkUpdate {
@@ -975,51 +1016,51 @@ func (r *NoteRepository) updateSets(ctx context.Context, update *NoteUpdate, mod
 			return nil, fmt.Errorf("effective_audience cannot be updated with both replacement and Add/Remove list operations")
 		}
 		listAddEffectiveAudience, listRemoveEffectiveAudience := dedupeListOp(update.EffectiveAudienceAdd, update.EffectiveAudienceRemove)
-		out.hasListOps = true
+		out.HasListOps = true
 		var addIdx, rmIdx int
 		if len(listRemoveEffectiveAudience) > 0 {
-			rmIdx = len(out.values) + 1
-			out.values = append(out.values, uuidListOpArgs(listRemoveEffectiveAudience))
-			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `effective_audience`, rmIdx))
+			rmIdx = len(out.Values) + 1
+			out.Values = append(out.Values, uuidListOpArgs(listRemoveEffectiveAudience))
+			out.ListChangedGuards = append(out.ListChangedGuards, fmt.Sprintf(`COALESCE(%s, '{}'::uuid[]) && $%d::uuid[]`, `effective_audience`, rmIdx))
 		}
 		if len(listAddEffectiveAudience) > 0 {
-			addIdx = len(out.values) + 1
-			out.values = append(out.values, uuidListOpArgs(listAddEffectiveAudience))
-			out.listChangedGuards = append(out.listChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `effective_audience`))
+			addIdx = len(out.Values) + 1
+			out.Values = append(out.Values, uuidListOpArgs(listAddEffectiveAudience))
+			out.ListChangedGuards = append(out.ListChangedGuards, fmt.Sprintf(`EXISTS (SELECT 1 FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))`, addIdx, `effective_audience`))
 		}
 		switch {
 		case addIdx > 0 && rmIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`))
+			out.Clauses = append(out.Clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`))
 			if update.EffectiveAudienceMax != nil && *update.EffectiveAudienceMax > 0 {
-				out.values = append(out.values, *update.EffectiveAudienceMax)
-				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`, len(out.values)))
+				out.Values = append(out.Values, *update.EffectiveAudienceMax)
+				out.ListMaxGuards = append(out.ListMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) - (SELECT count(*) FROM unnest(COALESCE(%s, '{}'::uuid[])) AS _t(_e) WHERE _e = ANY($%d::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `effective_audience`, `effective_audience`, rmIdx, addIdx, `effective_audience`, len(out.Values)))
 			}
 		case addIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `effective_audience`, `effective_audience`, addIdx, `effective_audience`))
+			out.Clauses = append(out.Clauses, fmt.Sprintf(`%s = COALESCE(%s, '{}'::uuid[]) || ARRAY(SELECT _e FROM unnest($%d::uuid[]) WITH ORDINALITY AS _u(_e, _o) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))) ORDER BY _o)`, `effective_audience`, `effective_audience`, addIdx, `effective_audience`))
 			if update.EffectiveAudienceMax != nil && *update.EffectiveAudienceMax > 0 {
-				out.values = append(out.values, *update.EffectiveAudienceMax)
-				out.listMaxGuards = append(out.listMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `effective_audience`, addIdx, `effective_audience`, len(out.values)))
+				out.Values = append(out.Values, *update.EffectiveAudienceMax)
+				out.ListMaxGuards = append(out.ListMaxGuards, fmt.Sprintf(`(cardinality(COALESCE(%s, '{}'::uuid[])) + (SELECT count(*) FROM unnest($%d::uuid[]) AS _u(_e) WHERE NOT (_e = ANY(COALESCE(%s, '{}'::uuid[]))))) <= $%d`, `effective_audience`, addIdx, `effective_audience`, len(out.Values)))
 			}
 		case rmIdx > 0:
-			out.clauses = append(out.clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `effective_audience`, `effective_audience`, rmIdx))
+			out.Clauses = append(out.Clauses, fmt.Sprintf(`%s = COALESCE(ARRAY(SELECT _e FROM unnest(COALESCE(%s, '{}'::uuid[])) WITH ORDINALITY AS _t(_e, _o) WHERE NOT (_e = ANY($%d::uuid[])) ORDER BY _o), '{}'::uuid[])`, `effective_audience`, `effective_audience`, rmIdx))
 		}
 	}
 	if update.EffectiveAudience != nil && update.EffectiveAudienceSetNull {
 		return nil, fmt.Errorf("effective_audience cannot be updated with both value and null assignment")
 	}
 	if update.EffectiveAudienceSetNull {
-		out.setNull(`effective_audience = NULL`, `note.effective_audience`, `NULL`)
+		out.SetNull(`effective_audience = NULL`, `note.effective_audience`, `NULL`)
 	} else if update.EffectiveAudience != nil {
-		out.set(`effective_audience = $%d`, `note.effective_audience`, `$%d`, *update.EffectiveAudience)
+		out.Set(`effective_audience = $%d`, `note.effective_audience`, `$%d`, *update.EffectiveAudience)
 	}
 	if update.EffectiveAgents != nil {
-		out.set(`effective_agents = $%d`, `note.effective_agents`, `$%d`, *update.EffectiveAgents)
+		out.Set(`effective_agents = $%d`, `note.effective_agents`, `$%d`, *update.EffectiveAgents)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1314,9 +1355,9 @@ func (r *NoteRepository) upsertRow(ctx context.Context, input *types.Note, on No
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1513,7 +1554,7 @@ func (r *NoteRepository) upsertBatches(ctx context.Context, inputs []*types.Note
 		matched := make([]*UpsertResult[*types.Note], len(prepared))
 		for n, row := range returned {
 			text, ok := noteKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Note wrote a row whose %s no input holds", string(on))
 			}
@@ -1756,20 +1797,31 @@ func (r *NoteRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, u
 	if update == nil {
 		update = &NoteUpdate{}
 	}
-	if err := r.requireReach(ctx, id.ToUUID(), true); err != nil {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
+		return nil, err
+	}
+	// Preserve access error precedence if validation stops the write or
+	// the statement misses (including a list no-op or version mismatch).
+	writeAccess := func() error {
+		return r.requireReach(ctx, id.ToUUID(), true)
+	}
+	invalid := func(err error) (*types.Note, error) {
+		if accessErr := writeAccess(); accessErr != nil {
+			return nil, accessErr
+		}
 		return nil, err
 	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
-	hasOrdinary, hasListOps := assignments.hasOrdinary, assignments.hasListOps
-	listChangedGuards, listMaxGuards := assignments.listChangedGuards, assignments.listMaxGuards
+	hasOrdinary, hasListOps := assignments.HasOrdinary, assignments.HasListOps
+	listChangedGuards, listMaxGuards := assignments.ListChangedGuards, assignments.ListMaxGuards
 	paramNum := len(values)
 
 	paramNum++
@@ -1788,7 +1840,7 @@ func (r *NoteRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, u
 			query += " AND " + guard
 		}
 	}
-
+	query += r.accessAnd(ctx, &values, true)
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "title", "owner", "created_at", "audience", "audience_named", "agent_access", "effective_audience", "effective_agents"`
 
@@ -1803,6 +1855,9 @@ func (r *NoteRepository) UpdateOne(ctx context.Context, id types.IdentityUUID, u
 	result, err := r.scanReturned(row, nil)
 	if err != nil {
 		if err == pgx.ErrNoRows {
+			if accessErr := writeAccess(); accessErr != nil {
+				return nil, accessErr
+			}
 			if hasListOps {
 				current, getErr := r.GetOne(ctx, id, nil)
 				if getErr != nil {
@@ -1851,7 +1906,7 @@ func (r *NoteRepository) UpdateMany(ctx context.Context, filter *NoteFilter, upd
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1883,23 +1938,27 @@ func (r *NoteRepository) UpdateMany(ctx context.Context, filter *NoteFilter, upd
 
 // DeleteOne permanently deletes a single Note record by ID
 func (r *NoteRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
-	if err := r.requireReach(ctx, id.ToUUID(), true); err != nil {
+	if err := refuseLinkWrite(ctx, "Note"); err != nil {
 		return err
 	}
 	query := `DELETE FROM note WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
+	query += r.accessAnd(ctx, &queryArgs, true)
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
 	}
 
 	if result.RowsAffected() == 0 {
+		if err := r.requireReach(ctx, id.ToUUID(), true); err != nil {
+			return err
+		}
 		return ErrNotFound
 	}
 

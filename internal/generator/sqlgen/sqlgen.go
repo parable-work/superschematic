@@ -1334,6 +1334,24 @@ func convertTypeToTable(
 		}
 		pending = append(pending, pendingIndex{index: index, keys: idx.Keys, name: idx.Name, origin: idx.Origin})
 	}
+	// A host resolves to one tenant ignoring case. Keep the declared key
+	// for exact comparisons and references, and serve LOWER(host) on both
+	// Postgres and SQLite. Use the physical column, including any rename.
+	if tenant := typeDef.Tenant; tenant != nil && tenant.HostField != "" {
+		col := fieldColumn(&table, tenant.HostField)
+		if col == nil {
+			return table, fmt.Errorf("type %s has no host column for %q", typeDef.Name, tenant.HostField)
+		}
+		expr := "lower(" + col.QuotedName + ")"
+		pending = append(pending, pendingIndex{
+			name: "tenant_host_lower", origin: ir.OriginTenancy,
+			keys: []ir.IndexKey{{Fields: []string{tenant.HostField}, Expression: expr}},
+			index: Index{
+				Columns: []string{col.QuotedName}, Type: "BTREE", Unique: true,
+				Keys: []IndexKey{{Expression: expr}},
+			},
+		})
+	}
 	indexes, err := assignIndexNames(typeDef, pending)
 	if err != nil {
 		return table, err
@@ -1678,10 +1696,12 @@ func applyTenantScoping(table *Table, typeDef *ir.TypeDef, tenantTable *ir.TypeD
 		}
 	}
 
-	// Prepend tenant_id to every unique index.
+	// A tenant counts its own MCP event sequences, so head, bounds,
+	// deduplication and retention must seek within the tenant's log.
+	eventLog := typeDef.MCPEvents != nil && typeDef.MCPEvents.Part == ir.MCPEventsPartLog
 	for i := range table.Indexes {
 		idx := &table.Indexes[i]
-		if !idx.Unique {
+		if !idx.Unique && !eventLog {
 			continue
 		}
 		if first := idx.KeyList()[0]; first.Column != "" && sqlutil.Unquote(first.Column) == ir.TenantIDColumn {

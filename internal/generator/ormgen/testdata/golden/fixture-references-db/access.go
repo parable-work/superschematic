@@ -6,10 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormaccess"
 )
 
 /*
@@ -98,33 +97,21 @@ func restoredOutOfReach(err error, table string, id any, parent string) error {
 	return fmt.Errorf("%s %v: restored without a live %s, the caller could not read the row; name one: %w", table, id, parent, ErrAccessRefused)
 }
 
-// accessStep is a relation a path steps through: the table it reaches, the
-// condition that keeps the rows whose relation reaches a row of it of the
-// WHERE %s, and that table's live condition.
-type accessStep struct {
-	target, probe, live string
-}
-
-// accessTable is a table as access reads it: an @audience table's
-// resolved columns, its key and how a grant's target binds to it, and the
-// relations a path steps through.
-type accessTable struct {
-	effective, agents, probe string
-	key, keyKind             string
-	steps                    map[string]accessStep
-}
+type accessTable = ormaccess.Table
+type accessStep = ormaccess.Step
+type audienceLevel = ormaccess.Level
 
 // accessTables are the database's tables, by type.
 var accessTables = map[string]accessTable{
 	"Note": {
-		effective: `note.effective_audience`,
-		agents:    `note.effective_agents`,
-		key:       `note.id`,
-		keyKind:   "uuid",
+		Effective: `note.effective_audience`,
+		Agents:    `note.effective_agents`,
+		Key:       `note.id`,
+		KeyKind:   "uuid",
 	},
 	"Ticket": {
-		key:     `ticket.id`,
-		keyKind: "uuid",
+		Key:     `ticket.id`,
+		KeyKind: "uuid",
 	},
 }
 
@@ -133,13 +120,7 @@ var accessTables = map[string]accessTable{
 // link alone (#1360), which has no row of a table that no link opens.
 func accessHeld(ctx context.Context, table string) bool {
 	caller, ok := PrincipalOf(ctx)
-	return ok && (accessTables[table].effective != "" || caller.Grants != nil || caller.Kind == access.KindLink)
-}
-
-// audience is what the table's definition says of its rows, by which
-// access.Audience decides whom a caller is to them (#1360).
-func (def accessTable) audience() access.Audience {
-	return access.Audience{}
+	return ok && (accessTables[table].Effective != "" || caller.Grants != nil || caller.Kind == access.KindLink)
 }
 
 // accessGranted reports whether ctx's caller calls through grants.
@@ -200,96 +181,23 @@ func accessConditions(ctx context.Context, table string, args *[]any, paramNum *
 	if !ok {
 		return nil
 	}
-	def := accessTables[table]
-	if caller.Kind == access.KindLink && (def.effective == "" || !def.audience().Links) {
-		// A share link alone has no row of a table no link opens (#1360).
-		return []string{"FALSE"}
-	}
-	var out []string
-	if def.effective != "" {
-		out = append(out, audienceCondition(def, caller, args, paramNum, write))
-	}
-	if caller.Grants == nil {
-		return out
-	}
-	start, startNum := len(*args), *paramNum
-	var branches []string
-	for _, grant := range caller.Grants {
-		if grant.TargetType == table {
-			if value, ok := accessKey(def, grant.TargetID); ok {
-				*paramNum++
-				*args = append(*args, value)
-				branches = append(branches, fmt.Sprintf("%s = $%d", def.key, *paramNum))
-			}
-		}
-		for _, path := range grant.Reaches[table] {
-			if path == "*" {
-				// Every row of the table: the other branches go, and their
-				// values with them.
-				*args, *paramNum = (*args)[:start], startNum
-				return out
-			}
-			if condition, ok := reachCondition(table, path, grant.TargetType, grant.TargetID, args, paramNum); ok {
-				branches = append(branches, condition)
-			}
-		}
-	}
-	if len(branches) == 0 {
-		// No grant reaches a row of the table: none is there.
-		return append(out, "FALSE")
-	}
-	return append(out, "("+strings.Join(branches, " OR ")+")")
+	return pgAccess.Conditions(table, caller, args, paramNum, ormaccess.Need(write))
 }
 
-// audienceCondition is the condition of an @audience table's rows caller
-// may see, or with write write (D156): the rows whose effective audience is
-// everyone or holds the caller's id, or for an agent run its own or the id
-// of whom it acts for, and whose agent access lets an agent run read them,
-// or with write write them. Whose ids they are, the members' among them, and
-// whether a null is for the caller is access.Audience's to say (#1360); a
-// caller with neither has no row.
-func audienceCondition(def accessTable, caller access.Principal, args *[]any, paramNum *int, write bool) string {
-	whom := def.audience().For(caller)
-	var placeholders []string
-	for _, text := range whom.IDs {
+// Bind UUIDs through the configured ID scalar.
+var pgAccess = ormaccess.Dialect{
+	Tables:      accessTables,
+	HasSeats:    false,
+	Placeholder: "$%d",
+	ParseUUID: func(text string) (any, bool) {
 		id, err := ParseUserID(text)
 		if err != nil {
-			continue
+			return nil, false
 		}
-		*paramNum++
-		*args = append(*args, id.ToUUID())
-		placeholders = append(placeholders, fmt.Sprintf("$%d", *paramNum))
-	}
-	parts := []string{audiencePart(def.effective, whom.Null(false), len(placeholders) > 0, def.effective+" && ARRAY["+strings.Join(placeholders, ", ")+"]::uuid[]")}
-	if caller.Kind == access.KindAgent {
-		if write {
-			parts = append(parts, def.agents+" = 'followRole'")
-		} else {
-			parts = append(parts, def.agents+" <> 'none'")
-		}
-	}
-	text := strings.Join(parts, " AND ")
-	if def.probe != "" {
-		// A projection's rows are its source's rows the caller sees.
-		return fmt.Sprintf(def.probe, " WHERE "+text)
-	}
-	return text
+		return id.ToUUID(), true
+	},
 }
-
-// audiencePart is the condition of one resolved column: the rows whose null
-// is for the caller, with null, and with ids those that holds, its condition
-// on the caller's ids, keeps; FALSE with neither.
-func audiencePart(effective string, null, ids bool, holds string) string {
-	switch {
-	case null && ids:
-		return "(" + effective + " IS NULL OR " + holds + ")"
-	case null:
-		return effective + " IS NULL"
-	case ids:
-		return "(" + holds + ")"
-	}
-	return "FALSE"
-}
+var accessKey = pgAccess.Key
 
 // withAccess is conditions, a filter's of a read of table whose values
 // are args, then the conditions that keep the read to what ctx's caller
@@ -297,59 +205,4 @@ func audiencePart(effective string, null, ids bool, holds string) string {
 func withAccess(ctx context.Context, table string, conditions []string, args *[]any) []string {
 	paramNum := len(*args)
 	return append(conditions, accessConditions(ctx, table, args, &paramNum, false)...)
-}
-
-// reachCondition is the condition of the rows of table a role's path
-// leads from to a grant's target (D156): unit.contract keeps the rows
-// whose unit's contract is the target, each step a to-one or a one-to-many
-// relation of the table it is on, one semijoin per step. false for a path
-// that names no relation, or that ends at another table than the target's:
-// it reaches no row.
-func reachCondition(table, path, targetType, targetID string, args *[]any, paramNum *int) (string, bool) {
-	var chain []accessStep
-	at := table
-	for _, name := range strings.Split(path, ".") {
-		step, ok := accessTables[at].steps[name]
-		if !ok {
-			return "", false
-		}
-		chain = append(chain, step)
-		at = step.target
-	}
-	if at != targetType {
-		return "", false
-	}
-	target := accessTables[at]
-	value, ok := accessKey(target, targetID)
-	if !ok {
-		return "", false
-	}
-	*paramNum++
-	*args = append(*args, value)
-	condition := fmt.Sprintf("%s = $%d", target.key, *paramNum)
-	for i := len(chain) - 1; i >= 0; i-- {
-		where := " WHERE " + condition
-		if chain[i].live != "" {
-			where += " AND " + chain[i].live
-		}
-		condition = fmt.Sprintf(chain[i].probe, where)
-	}
-	return condition, true
-}
-
-// accessKey is a grant's target id as a statement binds def's key, and
-// false for one that is no key of it.
-func accessKey(def accessTable, text string) (any, bool) {
-	switch def.keyKind {
-	case "uuid":
-		id, err := ParseUserID(text)
-		if err != nil {
-			return nil, false
-		}
-		return id.ToUUID(), true
-	case "int":
-		n, err := strconv.ParseInt(text, 10, 64)
-		return n, err == nil
-	}
-	return text, true
 }

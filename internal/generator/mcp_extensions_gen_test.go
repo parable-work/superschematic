@@ -95,6 +95,8 @@ func TestSQLGenHandlesMCPTasksAndEventsDBParts(t *testing.T) {
 		"secret TEXT NOT NULL",
 		"idx_mcp_task_caller_id",
 		"idx_mcp_event_log_name_seq",
+		"idx_mcp_event_log_seq",
+		"idx_mcp_event_log_event_id_name",
 		"idx_mcp_event_subscription_event_expires",
 	} {
 		if !strings.Contains(pgSQL, want) {

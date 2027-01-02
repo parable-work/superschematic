@@ -704,7 +704,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := boardSQLite.keyArg(id)
+		held, err := boardSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -718,7 +718,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := deliverySQLite.keyArg(id)
+		held, err := deliverySQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -732,7 +732,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := invitationSQLite.keyArg(id)
+		held, err := invitationSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -746,7 +746,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := noteSQLite.keyArg(id)
+		held, err := noteSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -760,7 +760,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := noticeSQLite.keyArg(id)
+		held, err := noticeSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -774,7 +774,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := noticeRouteSQLite.keyArg(id)
+		held, err := noticeRouteSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -788,7 +788,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := oAuthClientSQLite.keyArg(id)
+		held, err := oAuthClientSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -802,7 +802,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := oAuthCodeSQLite.keyArg(id)
+		held, err := oAuthCodeSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -816,7 +816,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := oAuthGrantSQLite.keyArg(id)
+		held, err := oAuthGrantSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -830,7 +830,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := oAuthTokenSQLite.keyArg(id)
+		held, err := oAuthTokenSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -844,7 +844,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := pageSQLite.keyArg(id)
+		held, err := pageSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -858,7 +858,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := personSQLite.keyArg(id)
+		held, err := personSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -872,7 +872,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := sessionSQLite.keyArg(id)
+		held, err := sessionSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -886,7 +886,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := shareLinkSQLite.keyArg(id)
+		held, err := shareLinkSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -900,7 +900,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := userApiKeySQLite.keyArg(id)
+		held, err := userApiKeySQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}
@@ -914,7 +914,7 @@ func (h sqliteRowFeaturesHost) RequireWrite(ctx context.Context, typeName, key s
 		if !ok {
 			return unwritableRow(ErrNotFound, typeName, key)
 		}
-		held, err := userCredentialSQLite.keyArg(id)
+		held, err := userCredentialSQLite.KeyArg(id)
 		if err != nil {
 			return err
 		}

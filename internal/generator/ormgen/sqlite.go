@@ -49,7 +49,7 @@ type SQLiteTable struct {
 
 	// Filters are the conditions of each member of the table's filter, on
 	// SQLite, and Search the condition of a word of its SearchText. At
-	// execution time, sqliteRewriteSearch accelerates >=3-code-point terms
+	// execution time, sqlitert.RewriteSearch accelerates >=3-code-point terms
 	// through the table's FTS5 trigram virtual table (<table_name>_search_fts)
 	// and falls back to Search's LIKE clause for shorter terms (D62, #642).
 	Filters []SQLiteFilter
@@ -560,20 +560,20 @@ func sqliteConditions(field string, kind sqlutil.FilterKind, qualified string, j
 		case sqlutil.FilterUUID:
 			return "sqliteUUIDText(" + expr + ")"
 		case sqlutil.FilterDateTime:
-			return "sqliteTimeText(" + expr + ")"
+			return "sqlitert.TimeText(" + expr + ")"
 		case sqlutil.FilterBool:
-			return "sqliteBoolValue(" + expr + ")"
+			return "sqlitert.BoolValue(" + expr + ")"
 		case sqlutil.FilterDuration:
-			return "sqliteDurationText(" + expr + ")"
+			return "sqlitert.DurationText(" + expr + ")"
 		case sqlutil.FilterUUIDList:
 			return "sqliteUUIDListJSON(" + expr + ")"
 		case sqlutil.FilterDateTimeList:
-			return "sqliteTimeListJSON(" + expr + ")"
+			return "sqlitert.TimeListJSON(" + expr + ")"
 		case sqlutil.FilterDurationList:
-			return "sqliteDurationListJSON(" + expr + ")"
+			return "sqlitert.DurationListJSON(" + expr + ")"
 		}
 		if kind.IsList() {
-			return "sqliteListJSON(" + expr + ")"
+			return "sqlitert.ListJSON(" + expr + ")"
 		}
 		return expr
 	}

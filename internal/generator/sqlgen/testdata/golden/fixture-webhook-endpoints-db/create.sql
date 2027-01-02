@@ -181,6 +181,10 @@ CREATE INDEX idx_delivery_ended ON delivery USING BTREE (ended_at);
 
 CREATE INDEX idx_mcp_event_log_name_seq ON mcp_event_log USING BTREE ("name", seq);
 
+CREATE INDEX idx_mcp_event_log_seq ON mcp_event_log USING BTREE (seq);
+
+CREATE INDEX idx_mcp_event_log_event_id_name ON mcp_event_log USING BTREE (event_id, "name");
+
 CREATE INDEX idx_mcp_event_log_created_at ON mcp_event_log USING BTREE (created_at);
 
 CREATE INDEX idx_mcp_event_subscription_event_expires ON mcp_event_subscription USING BTREE (event_name, expires_at);

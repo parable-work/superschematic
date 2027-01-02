@@ -7,10 +7,21 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/goutil"
+	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/testpaths"
 )
 
-// TestRelationHydrationGuardBehavior compiles the generated utils.go (stdlib
-// only) and asserts the cycle / explicit-nested / depth halves of
+// writeUtilsModule compiles the generated adapters with this checkout's runtime.
+func writeUtilsModule(t *testing.T, dir string) {
+	t.Helper()
+	module := naming.Default().SchemaRuntimeGoModule
+	source := "module utilstest\n\ngo " + goutil.GoVersion + "\n\nrequire " + module + " v0.0.0\nreplace " + module + " => " + filepath.ToSlash(testpaths.Local(t).SchemaRuntimeGo) + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(source), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestRelationHydrationGuardBehavior compiles the generated utils.go and asserts the cycle / explicit-nested / depth halves of
 // enterRelationHydration, including observer events and sibling-path isolation.
 func TestRelationHydrationGuardBehavior(t *testing.T) {
 	output := generateFixtureDB(t)
@@ -33,14 +44,12 @@ func TestRelationHydrationGuardBehavior(t *testing.T) {
 		}
 	}
 
-	if err := os.WriteFile(filepath.Join(outDir, "go.mod"), []byte("module hydrationtest\n\ngo "+goutil.GoVersion+"\n"), 0o644); err != nil {
-		t.Fatalf("write go.mod: %v", err)
-	}
+	writeUtilsModule(t, outDir)
 	if err := os.WriteFile(filepath.Join(outDir, "hydration_guard_test.go"), []byte(relationHydrationGuardPackageTest), 0o644); err != nil {
 		t.Fatalf("write hydration_guard_test.go: %v", err)
 	}
 
-	cmd := exec.Command("go", "test", ".", "-count=1", "-run", "TestRelationHydrationGuard")
+	cmd := exec.Command("go", "test", "-mod=mod", ".", "-count=1", "-run", "TestRelationHydrationGuard")
 	cmd.Dir = outDir
 	cmd.Env = append(os.Environ(), "GOTOOLCHAIN=go"+goutil.GoVersion)
 	out, err := cmd.CombinedOutput()

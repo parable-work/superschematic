@@ -48,6 +48,7 @@ DROP INDEX IF EXISTS idx_page_deadline_queue_row_key CASCADE;
 DROP INDEX IF EXISTS idx_notice_work_queue_due_at CASCADE;
 DROP INDEX IF EXISTS idx_notice_work_queue_claim_expires_at CASCADE;
 DROP INDEX IF EXISTS idx_notice_work_queue_updated_at CASCADE;
+DROP INDEX IF EXISTS uq_workspace_tenant_host_lower CASCADE;
 DROP INDEX IF EXISTS idx_user_api_key_user CASCADE;
 DROP INDEX IF EXISTS idx_share_link_target CASCADE;
 DROP INDEX IF EXISTS idx_session_user CASCADE;

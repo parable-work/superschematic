@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 	versiongraph "github.com/parable-work/superschematic/runtime/versiongraph/go"
 	"github.com/parable-work/superschematic/runtime/versiongraph/go/canonical"
 	"github.com/parable-work/superschematic/runtime/versiongraph/go/engine"
@@ -483,52 +483,16 @@ func (tx *Tx) GetUtensilReadOnlyRepository() ReadOnlyUtensilRepositoryInterface 
 	return tx.Utensil
 }
 
-// rollbackErrorWithContextCause is the error of a transaction whose rollback
-// failed after its function failed with callbackErr. A rollback on a
-// cancelled or expired context fails too, and its error need not wrap the
-// context's, so the error joins context.Canceled or
-// context.DeadlineExceeded when callbackErr is one: errors.Is then finds
-// why the transaction stopped.
-func rollbackErrorWithContextCause(rollbackErr, callbackErr error) error {
-	err := fmt.Errorf("failed to rollback transaction: %w (original error: %v)", rollbackErr, callbackErr)
-	if errors.Is(callbackErr, context.Canceled) {
-		err = errors.Join(err, context.Canceled)
-	}
-	if errors.Is(callbackErr, context.DeadlineExceeded) {
-		err = errors.Join(err, context.DeadlineExceeded)
-	}
-	return err
-}
+var rollbackErrorWithContextCause = ormutil.RollbackErrorWithContextCause
 
 // Transaction executes a function within a database transaction. It commits
 // when fn returns nil, then runs the functions the transaction's
 // AfterCommit added (D166), and rolls back when fn returns an error or
 // panics, which runs none of them.
 func (db *Database) Transaction(ctx context.Context, fn func(TxInterface) error) error {
-	tx, err := db.pool.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-
-	commit := &txCommit{}
-	txWrapper := db.txOf(tx, 0, commit)
-
-	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
-			panic(p)
-		}
-	}()
-
-	if err := fn(txWrapper); err != nil {
-		if rbErr := tx.Rollback(ctx); rbErr != nil {
-			return rollbackErrorWithContextCause(rbErr, err)
-		}
-		return err
-	}
-
-	// The functions AfterCommit added run after the commit (D166).
-	return commitTx(ctx, tx, commit)
+	return db.runTransaction(ctx, db.pool.Begin, func(tx pgx.Tx, commit *txCommit) error {
+		return fn(db.txOf(tx, 0, commit))
+	})
 }
 
 // ReadOnly returns the reads of the Database that ReadReplica returns: the
@@ -740,31 +704,8 @@ func (e *ListLimitError) Unwrap() error {
 	return ErrListLimit
 }
 
-// dedupeListOp deduplicates add in order and drops any item present in add from
-// remove (and deduplicates remove), so add wins and the two slices are disjoint (#814).
 func dedupeListOp[T comparable](add, remove []T) ([]T, []T) {
-	var dedupAdd []T
-	addSet := make(map[T]struct{}, len(add))
-	for _, v := range add {
-		if _, ok := addSet[v]; ok {
-			continue
-		}
-		addSet[v] = struct{}{}
-		dedupAdd = append(dedupAdd, v)
-	}
-	var effRemove []T
-	removeSet := make(map[T]struct{}, len(remove))
-	for _, v := range remove {
-		if _, inAdd := addSet[v]; inAdd {
-			continue
-		}
-		if _, seen := removeSet[v]; seen {
-			continue
-		}
-		removeSet[v] = struct{}{}
-		effRemove = append(effRemove, v)
-	}
-	return dedupAdd, effRemove
+	return ormutil.DedupeListOp(add, remove)
 }
 
 // uuidListOpArgs converts a list of UUID scalars to the 16-byte values pgx
@@ -777,60 +718,23 @@ func uuidListOpArgs(ids []types.IdentityUUID) [][16]byte {
 	return out
 }
 
-// listOpDelta evaluates a disjoint (dedupAdd, effRemove) delta against current,
-// returning the resulting length, number of newly added entries, and whether
-// the list changed (#814).
 func listOpDelta[T comparable](current, dedupAdd, effRemove []T) (afterLen, added int, changed bool) {
-	removeSet := make(map[T]struct{}, len(effRemove))
-	for _, v := range effRemove {
-		removeSet[v] = struct{}{}
-	}
-	keptSet := make(map[T]struct{}, len(current))
-	keptLen := 0
-	for _, v := range current {
-		if _, rm := removeSet[v]; rm {
-			changed = true
-			continue
-		}
-		keptSet[v] = struct{}{}
-		keptLen++
-	}
-	for _, v := range dedupAdd {
-		if _, exists := keptSet[v]; exists {
-			continue
-		}
-		keptSet[v] = struct{}{}
-		added++
-		changed = true
-	}
-	return keptLen + added, added, changed
+	return ormutil.ListOpDelta(current, dedupAdd, effRemove)
 }
-
-// uniqueViolationCode is the Postgres SQLSTATE unique_violation: an insert or
-// an update broke a unique constraint or a unique index.
-const uniqueViolationCode = "23505"
 
 // UniqueViolation returns the Postgres error that err wraps when it is a
 // unique_violation (SQLSTATE 23505), through %w and errors.Join. Read its
 // TableName or ConstraintName to tell which rule refused the write. Use
 // IsUniqueViolation when the constraint name is enough.
 func UniqueViolation(err error) (*pgconn.PgError, bool) {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == uniqueViolationCode {
-		return pgErr, true
-	}
-	return nil, false
+	return ormutil.UniqueViolation(err)
 }
 
 // IsUniqueViolation reports whether err wraps a Postgres unique_violation
 // (SQLSTATE 23505). With constraint names, it also requires that the
 // violated constraint or index is one of them.
 func IsUniqueViolation(err error, constraints ...string) bool {
-	pgErr, ok := UniqueViolation(err)
-	if !ok {
-		return false
-	}
-	return len(constraints) == 0 || slices.Contains(constraints, pgErr.ConstraintName)
+	return ormutil.IsUniqueViolation(err, constraints...)
 }
 
 // The version-graph facades (versiongraph_<name>.go) run each graph's
@@ -1034,27 +938,11 @@ func (s graphSession) runGraph(ctx context.Context, runtime *graphRuntime, walkC
 	if s.parent != nil {
 		begin = s.parent
 	}
-	tx, err := begin.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	defer func() {
-		if p := recover(); p != nil {
-			_ = tx.Rollback(ctx)
-			panic(p)
-		}
-	}()
-	e := runtime.engine.WithStorage(runtime.adapter.Storage(postgres.Pgx(tx))).WithWalkCeiling(walkCeiling)
-	if err := fn(tx, e, uuidText(GetUserID(ctx))); err != nil {
-		if rbErr := tx.Rollback(ctx); rbErr != nil {
-			return rollbackErrorWithContextCause(rbErr, err)
-		}
-		return graphError(err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("failed to commit transaction: %w", err)
-	}
-	return nil
+	hooks := ormutil.TxHooks{OnError: graphError}
+	return ormutil.Transaction(ctx, begin.Begin, hooks, func(tx pgx.Tx) error {
+		e := runtime.engine.WithStorage(runtime.adapter.Storage(postgres.Pgx(tx))).WithWalkCeiling(walkCeiling)
+		return fn(tx, e, uuidText(GetUserID(ctx)))
+	})
 }
 
 // sweepGraph runs fn with the graph's engine over the ORM's pool, at

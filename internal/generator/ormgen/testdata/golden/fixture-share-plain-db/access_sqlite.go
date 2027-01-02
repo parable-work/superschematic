@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/runtime/schema/go/access"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormaccess"
 )
 
 /*
@@ -53,130 +54,26 @@ func sqliteAccessConditionsAt(ctx context.Context, table string, args *[]any, ne
 	if !ok {
 		return nil
 	}
-	def := accessTables[table]
-	if caller.Kind == access.KindLink && (def.effective == "" || !def.audience().Links) {
-		// A share link alone has no row of a table no link opens (#1360).
-		return []string{"FALSE"}
-	}
-	var out []string
-	if def.effective != "" {
-		out = append(out, sqliteAudienceCondition(def, caller, args, need))
-	}
-	if caller.Grants == nil {
-		return out
-	}
-	start := len(*args)
-	var branches []string
-	for _, grant := range caller.Grants {
-		if grant.TargetType == table {
-			if value, ok := sqliteAccessKey(def, grant.TargetID); ok {
-				*args = append(*args, value)
-				branches = append(branches, fmt.Sprintf("%s = ?%d", def.key, len(*args)))
-			}
-		}
-		for _, path := range grant.Reaches[table] {
-			if path == "*" {
-				// Every row of the table: the other branches go, and their
-				// values with them.
-				*args = (*args)[:start]
-				return out
-			}
-			if condition, ok := sqliteReachCondition(table, path, grant.TargetType, grant.TargetID, args); ok {
-				branches = append(branches, condition)
-			}
-		}
-	}
-	if len(branches) == 0 {
-		// No grant reaches a row of the table: none is there.
-		return append(out, "FALSE")
-	}
-	return append(out, "("+strings.Join(branches, " OR ")+")")
+	return sqliteAccess.Conditions(table, caller, args, nil, need)
 }
 
-// sqliteAudienceCondition is audienceCondition on SQLite: the rows whose
-// effective audience, a JSON array of ids, is everyone (null) or holds the
-// caller's id, or for an agent run its own or the id of whom it acts for,
-// and whose agent access lets an agent run read them, or with write write
-// them. Whose ids they are and whether a null is for the caller is
-// access.Audience's to say (#1360).
-// need is the level asked for (#1324), read for a read.
-func sqliteAudienceCondition(def accessTable, caller access.Principal, args *[]any, need string) string {
-	whom := def.audience().For(caller)
-	var placeholders []string
-	for _, id := range whom.IDs {
-		*args = append(*args, id)
-		placeholders = append(placeholders, fmt.Sprintf(`?%d`, len(*args)))
-	}
-	var parts []string
-	for i, effective := range def.audiences(need) {
-		parts = append(parts, audiencePart(effective, whom.Null(i > 0), len(placeholders) > 0, fmt.Sprintf(`EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))`, effective, strings.Join(placeholders, ", "))))
-	}
-	if caller.Kind == access.KindAgent {
-		if need != accessRead {
-			parts = append(parts, def.agents+" = 'followRole'")
-		} else {
-			parts = append(parts, def.agents+" <> 'none'")
-		}
-	}
-	text := strings.Join(parts, " AND ")
-	if def.probe != "" {
-		// A projection's rows are its source's rows the caller sees.
-		return fmt.Sprintf(def.probe, " WHERE "+text)
-	}
-	return text
-}
-
-// sqliteReachCondition is reachCondition on SQLite: the rows of table a
-// role's path leads from to a grant's target, one semijoin per step; false
-// for a path that names no relation, or that ends at another table than
-// the target's.
-func sqliteReachCondition(table, path, targetType, targetID string, args *[]any) (string, bool) {
-	var chain []accessStep
-	at := table
-	for _, name := range strings.Split(path, ".") {
-		step, ok := accessTables[at].steps[name]
-		if !ok {
-			return "", false
-		}
-		chain = append(chain, step)
-		at = step.target
-	}
-	if at != targetType {
-		return "", false
-	}
-	target := accessTables[at]
-	value, ok := sqliteAccessKey(target, targetID)
-	if !ok {
-		return "", false
-	}
-	*args = append(*args, value)
-	condition := fmt.Sprintf("%s = ?%d", target.key, len(*args))
-	for i := len(chain) - 1; i >= 0; i-- {
-		where := " WHERE " + condition
-		if chain[i].live != "" {
-			where += " AND " + chain[i].live
-		}
-		condition = fmt.Sprintf(chain[i].probe, where)
-	}
-	return condition, true
-}
-
-// sqliteAccessKey is a grant's target id as SQLite holds def's key: a
-// UUID's lowercase hyphenated text, a whole number, or the text itself;
-// false for one that is no key of it.
-func sqliteAccessKey(def accessTable, text string) (any, bool) {
-	switch def.keyKind {
-	case "uuid":
+var sqliteAccess = ormaccess.Dialect{
+	Tables:      accessTables,
+	HasSeats:    false,
+	Contains:    `EXISTS (SELECT 1 FROM json_each(%s) WHERE json_each.value IN (%s))`,
+	Placeholder: `?%d`,
+	ParseUUID: func(text string) (any, bool) {
 		id, err := ParseUserID(text)
 		if err != nil {
 			return nil, false
 		}
 		return id.ToUUID().String(), true
-	case "int":
-		n, err := strconv.ParseInt(text, 10, 64)
-		return n, err == nil
-	}
-	return text, true
+	},
+}
+var sqliteAccessKey = sqliteAccess.Key
+
+func sqliteAudienceCondition(def accessTable, caller access.Principal, args *[]any, need string) string {
+	return sqliteAccess.AudienceCondition(def, caller, args, nil, need)
 }
 
 // sqliteRequireReach returns ErrNotFound unless the row of table, quoted,
@@ -188,7 +85,7 @@ func sqliteRequireReach(ctx context.Context, q sqliteQuerier, table, quoted stri
 		return nil
 	}
 	args := []any{key}
-	conditions := append([]string{accessTables[table].key + " = ?1"}, sqliteAccessConditions(ctx, table, &args, write)...)
+	conditions := append([]string{accessTables[table].Key + " = ?1"}, sqliteAccessConditions(ctx, table, &args, write)...)
 	found, err := sqliteExists(ctx, q, "SELECT EXISTS (SELECT 1 FROM "+quoted+" WHERE "+strings.Join(conditions, " AND ")+")", args...)
 	if err != nil {
 		return fmt.Errorf("failed to read the access of %s: %w", table, err)
@@ -219,7 +116,7 @@ func sqliteRequireCreated(ctx context.Context, q sqliteQuerier, table, quoted st
 		for i := range batch {
 			placeholders[i] = "?" + strconv.Itoa(i+1)
 		}
-		conditions := append([]string{accessTables[table].key + " IN (" + strings.Join(placeholders, ", ") + ")"}, sqliteAccessConditions(ctx, table, &args, true)...)
+		conditions := append([]string{accessTables[table].Key + " IN (" + strings.Join(placeholders, ", ") + ")"}, sqliteAccessConditions(ctx, table, &args, true)...)
 		rows, err := q.QueryContext(ctx, "SELECT count(*) FROM "+quoted+" WHERE "+strings.Join(conditions, " AND "), args...)
 		if err != nil {
 			return fmt.Errorf("failed to read the access of %s: %w", table, sqliteFailure(err))

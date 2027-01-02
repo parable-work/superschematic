@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // SessionRepository provides database operations for Session
@@ -444,8 +445,16 @@ func resolveSessionOrderBy(order SessionOrderBy, parentAlias, pathPrefix string,
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildSessionOrderByPlan(orderBy []SessionOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildSessionOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildSessionOrderByTerms(orderBy []SessionOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -455,9 +464,9 @@ func buildSessionOrderByPlan(orderBy []SessionOrderBy, quotedTable string) (stri
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildSessionOrderByClause builds an ORDER BY clause for Session.
@@ -697,16 +706,43 @@ func (r *SessionRepository) findRelated(ctx context.Context, filter *SessionFilt
 	if err := validateFields(fieldStrings, SessionAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "session")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildSessionOrderByPlan(opts.OrderBy, `"session"`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM "session"%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildSessionOrderByTerms(opts.OrderBy, `"session"`)
+	read := func(where, order string, values []any, limit int) ([]*types.Session, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM "session"%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `"session"`, Key: `"session".id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Session) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Session{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1043,72 +1079,72 @@ func (r *SessionRepository) insertColumns(input *types.Session) (*types.Session,
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := sessionUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `device`}
-		cell.value = input.Device.ToUUID()
-		cell.set = true
+		cell := batchInsertCell{Column: `device`}
+		cell.Value = input.Device.ToUUID()
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `agent`}
-		cell.value = input.Agent
-		cell.set = true
+		cell := batchInsertCell{Column: `agent`}
+		cell.Value = input.Agent
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `presence_deadline`}
+		cell := batchInsertCell{Column: `presence_deadline`}
 		if input.PresenceDeadline != nil {
-			cell.value = time.Time(*input.PresenceDeadline)
-			cell.set = true
+			cell.Value = time.Time(*input.PresenceDeadline)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `presence_last_beat_at`}
+		cell := batchInsertCell{Column: `presence_last_beat_at`}
 		if input.PresenceLastBeatAt != nil {
-			cell.value = time.Time(*input.PresenceLastBeatAt)
-			cell.set = true
+			cell.Value = time.Time(*input.PresenceLastBeatAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `presence_missed`}
+		cell := batchInsertCell{Column: `presence_missed`}
 		if input.PresenceMissed != nil {
-			cell.value = *input.PresenceMissed
-			cell.set = true
+			cell.Value = *input.PresenceMissed
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `presence_released`}
+		cell := batchInsertCell{Column: `presence_released`}
 		if input.PresenceReleased != nil {
 			jsonValue, err := marshalJSONFieldValue(input.PresenceReleased)
 			if err != nil {
 				return nil, nil, fmt.Errorf("failed to marshal JSON field presenceReleased: %w", err)
 			}
-			cell.value = jsonValue
-			cell.set = true
+			cell.Value = jsonValue
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `status`}
-		cell.value = input.Status
-		cell.set = true
+		cell := batchInsertCell{Column: `status`}
+		cell.Value = input.Status
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `status_entered_at`}
+		cell := batchInsertCell{Column: `status_entered_at`}
 		if input.StatusEnteredAt != nil {
-			cell.value = time.Time(*input.StatusEnteredAt)
-			cell.set = true
+			cell.Value = time.Time(*input.StatusEnteredAt)
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -1121,18 +1157,18 @@ func (r *SessionRepository) insertColumns(input *types.Session) (*types.Session,
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *SessionRepository) updateSets(ctx context.Context, update *SessionUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Device != nil {
-		out.set(`device = $%d`, `"session".device`, `$%d`, (*update.Device).ToUUID())
+		out.Set(`device = $%d`, `"session".device`, `$%d`, (*update.Device).ToUUID())
 	}
 	if update.Agent != nil {
-		out.set(`agent = $%d`, `"session".agent`, `$%d`, *update.Agent)
+		out.Set(`agent = $%d`, `"session".agent`, `$%d`, *update.Agent)
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1306,9 +1342,9 @@ func (r *SessionRepository) upsertRow(ctx context.Context, input *types.Session,
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1433,7 +1469,7 @@ func (r *SessionRepository) upsertBatches(ctx context.Context, inputs []*types.S
 		matched := make([]*UpsertResult[*types.Session], len(prepared))
 		for n, row := range returned {
 			text, ok := sessionKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Session wrote a row whose %s no input holds", string(on))
 			}
@@ -1654,7 +1690,7 @@ func (r *SessionRepository) UpdateMany(ctx context.Context, filter *SessionFilte
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")

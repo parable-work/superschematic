@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlgen"
 	"github.com/parable-work/superschematic/internal/generator/typegen"
 	"github.com/parable-work/superschematic/internal/pgtest"
@@ -126,6 +127,12 @@ func TestArraysOfArraysOnPostgres(t *testing.T) {
 	}
 	if err := os.WriteFile(filepath.Join(module, "utils.go"), utils, 0o644); err != nil {
 		t.Fatal(err)
+	}
+	runtimeModule := naming.Default().SchemaRuntimeGoModule
+	edit := exec.Command("go", "mod", "edit", "-require="+runtimeModule+"@v0.0.0", "-replace="+runtimeModule+"="+testpaths.Local(t).SchemaRuntimeGo)
+	edit.Dir = module
+	if out, err := edit.CombinedOutput(); err != nil {
+		t.Fatalf("bind pgarrays to the local schema runtime: %v: %s", err, out)
 	}
 	cmd := exec.Command("go", "test", "-count=1", "-v", "./...")
 	cmd.Dir = module

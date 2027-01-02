@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // CategoryRepository provides database operations for Category
@@ -86,7 +87,7 @@ func resolveCategoryOrderBy(order CategoryOrderBy, parentAlias, pathPrefix strin
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `parent_id`, `category`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `parent_id`, `category`, `id`, ``)
 		return resolveCategoryOrderBy(*order.Parent, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -97,8 +98,16 @@ func resolveCategoryOrderBy(order CategoryOrderBy, parentAlias, pathPrefix strin
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildCategoryOrderByPlan(orderBy []CategoryOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildCategoryOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildCategoryOrderByTerms(orderBy []CategoryOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -108,9 +117,9 @@ func buildCategoryOrderByPlan(orderBy []CategoryOrderBy, quotedTable string) (st
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildCategoryOrderByClause builds an ORDER BY clause for Category.
@@ -438,16 +447,43 @@ func (r *CategoryRepository) findRelated(ctx context.Context, filter *CategoryFi
 	if err := validateFields(fieldStrings, CategoryAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "category")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildCategoryOrderByPlan(opts.OrderBy, `category`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM category%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildCategoryOrderByTerms(opts.OrderBy, `category`)
+	read := func(where, order string, values []any, limit int) ([]*types.Category, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM category%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `category`, Key: `category.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Category) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Category{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -805,32 +841,32 @@ func (r *CategoryRepository) insertColumns(input *types.Category) (*types.Catego
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := categoryUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"name"`}
-		cell.value = input.Name
-		cell.set = true
+		cell := batchInsertCell{Column: `"name"`}
+		cell.Value = input.Name
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `budget`}
+		cell := batchInsertCell{Column: `budget`}
 		if input.Budget != nil {
-			cell.value = *input.Budget
-			cell.set = true
+			cell.Value = *input.Budget
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `budget_since`}
+		cell := batchInsertCell{Column: `budget_since`}
 		if input.BudgetSince != nil {
-			cell.value = *input.BudgetSince
-			cell.set = true
+			cell.Value = *input.BudgetSince
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
@@ -838,11 +874,11 @@ func (r *CategoryRepository) insertColumns(input *types.Category) (*types.Catego
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: parent (FK: parent_id)
 	{
-		cell := batchInsertCell{column: `parent_id`}
+		cell := batchInsertCell{Column: `parent_id`}
 		var zeroId types.IdentityUUID
 		if input.Parent != nil {
 			if relID, ok := categoryUUIDValue(input.Parent.Id); ok && relID != zeroId {
-				cell.value, cell.set = relID.ToUUID(), true
+				cell.Value, cell.Set = relID.ToUUID(), true
 			}
 		}
 		row = append(row, cell)
@@ -854,40 +890,40 @@ func (r *CategoryRepository) insertColumns(input *types.Category) (*types.Catego
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *CategoryRepository) updateSets(ctx context.Context, update *CategoryUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Name != nil {
-		out.set(`"name" = $%d`, `category."name"`, `$%d`, *update.Name)
+		out.Set(`"name" = $%d`, `category."name"`, `$%d`, *update.Name)
 	}
 	if update.Budget != nil && update.BudgetSetNull {
 		return nil, fmt.Errorf("budget cannot be updated with both value and null assignment")
 	}
 	if update.BudgetSetNull {
-		out.setNull(`budget = NULL`, `category.budget`, `NULL`)
+		out.SetNull(`budget = NULL`, `category.budget`, `NULL`)
 	} else if update.Budget != nil {
-		out.set(`budget = $%d`, `category.budget`, `$%d`, *update.Budget)
+		out.Set(`budget = $%d`, `category.budget`, `$%d`, *update.Budget)
 	}
 	if update.BudgetSince != nil && update.BudgetSinceSetNull {
 		return nil, fmt.Errorf("budget_since cannot be updated with both value and null assignment")
 	}
 	if update.BudgetSinceSetNull {
-		out.setNull(`budget_since = NULL`, `category.budget_since`, `NULL`)
+		out.SetNull(`budget_since = NULL`, `category.budget_since`, `NULL`)
 	} else if update.BudgetSince != nil {
-		out.set(`budget_since = $%d`, `category.budget_since`, `$%d`, *update.BudgetSince)
+		out.Set(`budget_since = $%d`, `category.budget_since`, `$%d`, *update.BudgetSince)
 	}
 	// Handle relationship foreign key: parent
 	if update.ParentID != nil && update.ParentIDSetNull {
 		return nil, fmt.Errorf("parent_id cannot be updated with both value and null assignment")
 	}
 	if update.ParentIDSetNull {
-		out.setNull(`parent_id = NULL`, `category.parent_id`, `NULL`)
+		out.SetNull(`parent_id = NULL`, `category.parent_id`, `NULL`)
 	} else if update.ParentID != nil {
-		out.set(`parent_id = $%d`, `category.parent_id`, `$%d`, update.ParentID.ToUUID())
+		out.Set(`parent_id = $%d`, `category.parent_id`, `$%d`, update.ParentID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1118,9 +1154,9 @@ func (r *CategoryRepository) upsertRow(ctx context.Context, input *types.Categor
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1293,7 +1329,7 @@ func (r *CategoryRepository) upsertBatches(ctx context.Context, inputs []*types.
 		matched := make([]*UpsertResult[*types.Category], len(prepared))
 		for n, row := range returned {
 			text, ok := categoryKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Category wrote a row whose %s no input holds", string(on))
 			}
@@ -1527,14 +1563,17 @@ func (r *CategoryRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 	if update == nil {
 		update = &CategoryUpdate{}
 	}
+	invalid := func(err error) (*types.Category, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1546,7 +1585,6 @@ func (r *CategoryRepository) UpdateOne(ctx context.Context, id types.IdentityUUI
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "name", "parent_id", "budget", "budget_since"`
 
@@ -1576,7 +1614,7 @@ func (r *CategoryRepository) UpdateMany(ctx context.Context, filter *CategoryFil
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1609,13 +1647,13 @@ func (r *CategoryRepository) UpdateMany(ctx context.Context, filter *CategoryFil
 // DeleteOne permanently deletes a single Category record by ID
 func (r *CategoryRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM category WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)

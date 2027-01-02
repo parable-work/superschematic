@@ -13,6 +13,7 @@ import (
 	types "example.com/schemas/types/go/fixture-version-graph-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 func decodeUtensilHistoryData(raw []byte) (*types.Utensil, error) {
@@ -141,7 +142,7 @@ func resolveUtensilOrderBy(order UtensilOrderBy, parentAlias, pathPrefix string,
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `recipe_id`, `recipe`, `id`, ``)
 		return resolveRecipeOrderBy(*order.Recipe, alias, nextPath, desc, state)
 	}
 	if order.Ref != nil {
@@ -149,7 +150,7 @@ func resolveUtensilOrderBy(order UtensilOrderBy, parentAlias, pathPrefix string,
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
+		alias := state.Ensure(nextPath, parentAlias, `ref_id`, `recipe_ref`, `id`, `deleted_at`)
 		return resolveRecipeRefOrderBy(*order.Ref, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -160,8 +161,16 @@ func resolveUtensilOrderBy(order UtensilOrderBy, parentAlias, pathPrefix string,
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildUtensilOrderByPlan(orderBy []UtensilOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildUtensilOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildUtensilOrderByTerms(orderBy []UtensilOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -171,9 +180,9 @@ func buildUtensilOrderByPlan(orderBy []UtensilOrderBy, quotedTable string) (stri
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildUtensilOrderByClause builds an ORDER BY clause for Utensil.
@@ -890,16 +899,43 @@ func (r *UtensilRepository) findRelated(ctx context.Context, filter *UtensilFilt
 	if err := validateFields(fieldStrings, UtensilAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "utensil")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildUtensilOrderByPlan(opts.OrderBy, `utensil`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM utensil%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildUtensilOrderByTerms(opts.OrderBy, `utensil`)
+	read := func(where, order string, values []any, limit int) ([]*types.Utensil, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM utensil%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `utensil`, Key: `utensil.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.Utensil) (any, error) {
+		key := last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.Utensil{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -1301,50 +1337,50 @@ func (r *UtensilRepository) insertColumns(input *types.Utensil) (*types.Utensil,
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := utensilUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `"name"`}
-		cell.value = input.Name
-		cell.set = true
+		cell := batchInsertCell{Column: `"name"`}
+		cell.Value = input.Name
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `entity_key`}
+		cell := batchInsertCell{Column: `entity_key`}
 		if !reflect.ValueOf(input.EntityKey).IsZero() {
-			cell.value = input.EntityKey.ToUUID()
-			cell.set = true
+			cell.Value = input.EntityKey.ToUUID()
+			cell.Set = true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `deleted_on_ref`}
-		cell.value = input.DeletedOnRef
-		cell.set = true
+		cell := batchInsertCell{Column: `deleted_on_ref`}
+		cell.Value = input.DeletedOnRef
+		cell.Set = true
 		row = append(row, cell)
 	}
 
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: recipe (FK: recipe_id)
 	{
-		cell := batchInsertCell{column: `recipe_id`}
+		cell := batchInsertCell{Column: `recipe_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := utensilUUIDValue(input.Recipe.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	// Relationship: ref (FK: ref_id)
 	{
-		cell := batchInsertCell{column: `ref_id`}
+		cell := batchInsertCell{Column: `ref_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := utensilUUIDValue(input.Ref.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -1355,29 +1391,29 @@ func (r *UtensilRepository) insertColumns(input *types.Utensil) (*types.Utensil,
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *UtensilRepository) updateSets(ctx context.Context, update *UtensilUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.Name != nil {
-		out.set(`"name" = $%d`, `utensil."name"`, `$%d`, *update.Name)
+		out.Set(`"name" = $%d`, `utensil."name"`, `$%d`, *update.Name)
 	}
 	if update.EntityKey != nil {
-		out.set(`entity_key = $%d`, `utensil.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
+		out.Set(`entity_key = $%d`, `utensil.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
 	}
 	if update.DeletedOnRef != nil {
-		out.set(`deleted_on_ref = $%d`, `utensil.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
+		out.Set(`deleted_on_ref = $%d`, `utensil.deleted_on_ref`, `$%d`, *update.DeletedOnRef)
 	}
 	// Handle relationship foreign key: recipe
 	if update.RecipeID != nil {
-		out.set(`recipe_id = $%d`, `utensil.recipe_id`, `$%d`, update.RecipeID.ToUUID())
+		out.Set(`recipe_id = $%d`, `utensil.recipe_id`, `$%d`, update.RecipeID.ToUUID())
 	}
 	// Handle relationship foreign key: ref
 	if update.RefID != nil {
-		out.set(`ref_id = $%d`, `utensil.ref_id`, `$%d`, update.RefID.ToUUID())
+		out.Set(`ref_id = $%d`, `utensil.ref_id`, `$%d`, update.RefID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1605,9 +1641,9 @@ func (r *UtensilRepository) upsertRow(ctx context.Context, input *types.Utensil,
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1788,7 +1824,7 @@ func (r *UtensilRepository) upsertBatches(ctx context.Context, inputs []*types.U
 		matched := make([]*UpsertResult[*types.Utensil], len(prepared))
 		for n, row := range returned {
 			text, ok := utensilKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of Utensil wrote a row whose %s no input holds", string(on))
 			}
@@ -2055,14 +2091,17 @@ func (r *UtensilRepository) updateOne(ctx context.Context, id types.IdentityUUID
 	if update == nil {
 		update = &UtensilUpdate{}
 	}
+	invalid := func(err error) (*types.Utensil, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -2079,7 +2118,6 @@ func (r *UtensilRepository) updateOne(ctx context.Context, id types.IdentityUUID
 		values = append(values, *expectedVersion)
 		query += fmt.Sprintf(" AND _version = $%d", paramNum)
 	}
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "recipe_id", "name", "entity_key", "ref_id", "deleted_on_ref", "_version"`
 
@@ -2112,7 +2150,7 @@ func (r *UtensilRepository) UpdateMany(ctx context.Context, filter *UtensilFilte
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -2145,13 +2183,13 @@ func (r *UtensilRepository) UpdateMany(ctx context.Context, filter *UtensilFilte
 // DeleteOne permanently deletes a single Utensil record by ID
 func (r *UtensilRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM utensil WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
@@ -2170,7 +2208,6 @@ func (r *UtensilRepository) DeleteOne(ctx context.Context, id types.IdentityUUID
 func (r *UtensilRepository) DeleteOneIfVersion(ctx context.Context, id types.IdentityUUID, expectedVersion int64) error {
 	query := `DELETE FROM utensil WHERE id = $1 AND _version = $2`
 	queryArgs := []interface{}{id.ToUUID(), expectedVersion}
-
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {

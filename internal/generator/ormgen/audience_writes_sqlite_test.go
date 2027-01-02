@@ -3,8 +3,10 @@ package ormgen
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 )
 
@@ -68,11 +70,8 @@ const audienceWritesSchema = `{
   }
 }`
 
-// TestAudienceWritesOnSQLite holds the writes of a tenant's soft-deleted
-// @audience tables to what the row they go under and the row itself ask
-// (#1324), on a SQLite file: a row of another tenant, and one a delete
-// left, are not there. The module's Postgres repositories compile beside.
-func TestAudienceWritesOnSQLite(t *testing.T) {
+func loadAudienceWritesSchema(t *testing.T) *ir.Schema {
+	t.Helper()
 	dir := filepath.Join(t.TempDir(), "audience-writes-db")
 	for name, content := range map[string]string{
 		"schema.config.json": `{
@@ -95,6 +94,15 @@ func TestAudienceWritesOnSQLite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return schema
+}
+
+// TestAudienceWritesOnSQLite holds the writes of a tenant's soft-deleted
+// @audience tables to what the row they go under and the row itself ask
+// (#1324), on a SQLite file: a row of another tenant, and one a delete
+// left, are not there. The module's Postgres repositories compile beside.
+func TestAudienceWritesOnSQLite(t *testing.T) {
+	schema := loadAudienceWritesSchema(t)
 	ormDir := generateORMModuleOf(t, schema, "audience-writes-db", func(o *Options) { o.SQLite = true })
 	runSQLiteTestIn(t, ormDir, schema, "audience-writes-db", audienceWritesSQLiteTest, "TestAudienceWrites")
 }
@@ -133,6 +141,41 @@ func TestAudienceWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+` + audienceWritesCases
+
+// Run the same access and tenant checks for SQLite reads and PostgreSQL
+// statements with the caller's reach folded into their predicates.
+func TestAudienceWritesOnPostgres(t *testing.T) {
+	if testing.Short() || os.Getenv("SUPERSCHEMATIC_ORMGEN_TEST_DATABASE_URL") == "" {
+		t.Skip("requires the generated ORM and Postgres")
+	}
+	ormDir := generateORMModuleOf(t, loadAudienceWritesSchema(t), "audience-writes-db")
+	src := `package orm
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"testing"
+	"time"
+
+	types "example.com/schemas/types/go/audience-writes-db"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
+	"github.com/parable-work/superschematic/runtime/schema/go/access"
+)
+
+func TestAudienceWrites(t *testing.T) {` + strings.Replace(pageTestSetup, "PREFIX", "ormgen_audience_writes", 1) + audienceWritesCases
+	if err := os.WriteFile(filepath.Join(ormDir, "audience_writes_test.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out := runORMModule(t, ormDir); !strings.Contains(out, "--- PASS: TestAudienceWrites") {
+		t.Fatalf("the generated ORM did not run TestAudienceWrites:\n%s", out)
+	}
+}
+
+const audienceWritesCases = `
 	person := func(last string) types.IdentityUUID {
 		id, err := ParseUserID("00000000-0000-4000-8000-0000000000" + last)
 		if err != nil {
@@ -193,6 +236,14 @@ func TestAudienceWrites(t *testing.T) {
 	name := func(text string) *FolderUpdate { return &FolderUpdate{Name: &text} }
 
 	shared := must(folder(here(owner), "Shared", nil))
+	_, err = db.Folder.UpdateOne(here(reader), shared.Id, name("Mine"))
+	needs("a reader's update", err, "edit")
+	needs("a reader's delete", db.Folder.DeleteOne(here(reader), shared.Id), "edit")
+	_, err = db.Folder.UpdateOne(here(stranger), shared.Id, name("Mine"))
+	gone("a stranger's update", err)
+	gone("a stranger's delete", db.Folder.DeleteOne(here(stranger), shared.Id))
+	_, err = db.Folder.UpdateOne(here(editor), shared.Id, name("Shared"))
+	held("an editor's update", err)
 	_, err = folder(here(editor), "Under", shared)
 	held("an editor's create", err)
 	_, err = folder(here(reader), "Under", shared)

@@ -10,6 +10,7 @@ import (
 	types "example.com/schemas/types/go/fixture-version-graph-db"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/parable-work/superschematic/runtime/schema/go/ormutil"
 )
 
 // RecipeSnapshotEntryRepository provides database operations for RecipeSnapshotEntry
@@ -87,7 +88,7 @@ func resolveRecipeSnapshotEntryOrderBy(order RecipeSnapshotEntryOrderBy, parentA
 		if pathPrefix != "" {
 			nextPath = pathPrefix + "." + nextPath
 		}
-		alias := state.ensure(nextPath, parentAlias, `commit_id`, `recipe_commit`, `id`, ``)
+		alias := state.Ensure(nextPath, parentAlias, `commit_id`, `recipe_commit`, `id`, ``)
 		return resolveRecipeCommitOrderBy(*order.Commit, alias, nextPath, desc, state)
 	}
 	return "", false
@@ -98,8 +99,16 @@ func resolveRecipeSnapshotEntryOrderBy(order RecipeSnapshotEntryOrderBy, parentA
 // quotedTable is the table's name as the FROM clause spells it, quoted when
 // it is a keyword (a table named order is "order").
 func buildRecipeSnapshotEntryOrderByPlan(orderBy []RecipeSnapshotEntryOrderBy, quotedTable string) (string, string) {
-	if len(orderBy) == 0 {
+	joins, terms := buildRecipeSnapshotEntryOrderByTerms(orderBy, quotedTable)
+	if len(terms) == 0 {
 		return "", ""
+	}
+	return joins, " ORDER BY " + strings.Join(terms, ", ")
+}
+
+func buildRecipeSnapshotEntryOrderByTerms(orderBy []RecipeSnapshotEntryOrderBy, quotedTable string) (string, []string) {
+	if len(orderBy) == 0 {
+		return "", nil
 	}
 	var state orderByJoinState
 	var clauses []string
@@ -109,9 +118,9 @@ func buildRecipeSnapshotEntryOrderByPlan(orderBy []RecipeSnapshotEntryOrderBy, q
 		}
 	}
 	if len(clauses) == 0 {
-		return "", ""
+		return "", nil
 	}
-	return strings.Join(state.joins, ""), " ORDER BY " + strings.Join(clauses, ", ")
+	return strings.Join(state.Joins, ""), clauses
 }
 
 // buildRecipeSnapshotEntryOrderByClause builds an ORDER BY clause for RecipeSnapshotEntry.
@@ -439,16 +448,43 @@ func (r *RecipeSnapshotEntryRepository) findRelated(ctx context.Context, filter 
 	if err := validateFields(fieldStrings, RecipeSnapshotEntryAllowedFields); err != nil {
 		return nil, err
 	}
+	// An unlimited include needs its key only to advance the cursor.
+	hideKey := opts.Limit == 0 && !containsString(fieldStrings, "id")
+	if hideKey {
+		fieldStrings = append(fieldStrings, "id")
+	}
 	selectFields := buildSelectFieldsTyped(fieldStrings, "recipe_snapshot_entry")
 	if selectFields == "" {
 		return nil, fmt.Errorf("no valid fields specified")
 	}
 	var args []interface{}
 	whereClause := filter.buildWhereClause(&args, 0)
-	orderJoins, orderByClause := buildRecipeSnapshotEntryOrderByPlan(opts.OrderBy, `recipe_snapshot_entry`)
-	limitOffsetClause := buildLimitOffsetClauseTyped(opts.Limit, opts.Offset)
-	query := fmt.Sprintf(`SELECT %s FROM recipe_snapshot_entry%s%s%s`, selectFields, orderJoins+whereClause, orderByClause, limitOffsetClause)
-	return r.findRows(ctx, "FindMany", query, args, fieldStrings, opts.Fields)
+	orderJoins, terms := buildRecipeSnapshotEntryOrderByTerms(opts.OrderBy, `recipe_snapshot_entry`)
+	read := func(where, order string, values []any, limit int) ([]*types.RecipeSnapshotEntry, error) {
+		limitOffsetClause := buildLimitOffsetClauseTyped(limit, opts.Offset)
+		query := fmt.Sprintf(`SELECT %s FROM recipe_snapshot_entry%s%s%s`, selectFields, orderJoins+where, order, limitOffsetClause)
+		return r.findRows(ctx, "FindMany", query, values, fieldStrings, opts.Fields)
+	}
+	if opts.Limit > 0 {
+		order := ""
+		if len(terms) > 0 {
+			order = " ORDER BY " + strings.Join(terms, ", ")
+		}
+		return read(whereClause, order, args, opts.Limit)
+	}
+	rows, err := ormutil.ReadRelated(ormutil.Relation{
+		Table: `recipe_snapshot_entry`, Key: `recipe_snapshot_entry.id`,
+		Joins: orderJoins, Where: whereClause, Terms: terms,
+	}, args, read, func(last *types.RecipeSnapshotEntry) (any, error) {
+		key := *last.Id
+		return key.ToUUID(), nil
+	})
+	if hideKey {
+		for _, row := range rows {
+			row.Id = (types.RecipeSnapshotEntry{}).Id
+		}
+	}
+	return rows, err
 }
 
 // findRelatedPerParent reads up to perParentLimit rows per distinct value of
@@ -805,45 +841,45 @@ func (r *RecipeSnapshotEntryRepository) insertColumns(input *types.RecipeSnapsho
 	// Primary key: id. Schema-owned identities may supply a stable
 	// UUID, matching CreateOne; a row without one takes the generated default.
 	{
-		cell := batchInsertCell{column: `id`}
+		cell := batchInsertCell{Column: `id`}
 		var zeroPrimaryKey types.IdentityUUID
 		if primaryKey, ok := recipeSnapshotEntryUUIDValue(input.Id); ok && primaryKey != zeroPrimaryKey {
-			cell.value, cell.set = primaryKey.ToUUID(), true
+			cell.Value, cell.Set = primaryKey.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `entity_kind`}
-		cell.value = input.EntityKind
-		cell.set = true
+		cell := batchInsertCell{Column: `entity_kind`}
+		cell.Value = input.EntityKind
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `entity_key`}
-		cell.value = input.EntityKey.ToUUID()
-		cell.set = true
+		cell := batchInsertCell{Column: `entity_key`}
+		cell.Value = input.EntityKey.ToUUID()
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `entity_id`}
-		cell.value = input.EntityId.ToUUID()
-		cell.set = true
+		cell := batchInsertCell{Column: `entity_id`}
+		cell.Value = input.EntityId.ToUUID()
+		cell.Set = true
 		row = append(row, cell)
 	}
 	{
-		cell := batchInsertCell{column: `entity_version`}
-		cell.value = input.EntityVersion
-		cell.set = true
+		cell := batchInsertCell{Column: `entity_version`}
+		cell.Value = input.EntityVersion
+		cell.Set = true
 		row = append(row, cell)
 	}
 
 	// Relationship foreign key columns, matching CreateOne
 	// Relationship: commit (FK: commit_id)
 	{
-		cell := batchInsertCell{column: `commit_id`}
+		cell := batchInsertCell{Column: `commit_id`}
 		var zeroId types.IdentityUUID
 		if relID, ok := recipeSnapshotEntryUUIDValue(input.Commit.Id); ok && relID != zeroId {
-			cell.value, cell.set = relID.ToUUID(), true
+			cell.Value, cell.Set = relID.ToUUID(), true
 		}
 		row = append(row, cell)
 	}
@@ -854,28 +890,28 @@ func (r *RecipeSnapshotEntryRepository) insertColumns(input *types.RecipeSnapsho
 // values (the insert arguments on conflict). Keep audit and fence columns
 // out of both the user assignment count and the only-if-changed comparison.
 func (r *RecipeSnapshotEntryRepository) updateSets(ctx context.Context, update *RecipeSnapshotEntryUpdate, mode updateMode, values []any) (*updateAssignments, error) {
-	out := &updateAssignments{mode: mode, values: values}
+	out := &updateAssignments{Mode: mode, Values: values}
 	if update.EntityKind != nil {
-		out.set(`entity_kind = $%d`, `recipe_snapshot_entry.entity_kind`, `$%d`, *update.EntityKind)
+		out.Set(`entity_kind = $%d`, `recipe_snapshot_entry.entity_kind`, `$%d`, *update.EntityKind)
 	}
 	if update.EntityKey != nil {
-		out.set(`entity_key = $%d`, `recipe_snapshot_entry.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
+		out.Set(`entity_key = $%d`, `recipe_snapshot_entry.entity_key`, `$%d`, (*update.EntityKey).ToUUID())
 	}
 	if update.EntityId != nil {
-		out.set(`entity_id = $%d`, `recipe_snapshot_entry.entity_id`, `$%d`, (*update.EntityId).ToUUID())
+		out.Set(`entity_id = $%d`, `recipe_snapshot_entry.entity_id`, `$%d`, (*update.EntityId).ToUUID())
 	}
 	if update.EntityVersion != nil {
-		out.set(`entity_version = $%d`, `recipe_snapshot_entry.entity_version`, `$%d`, *update.EntityVersion)
+		out.Set(`entity_version = $%d`, `recipe_snapshot_entry.entity_version`, `$%d`, *update.EntityVersion)
 	}
 	// Handle relationship foreign key: commit
 	if update.CommitID != nil {
-		out.set(`commit_id = $%d`, `recipe_snapshot_entry.commit_id`, `$%d`, update.CommitID.ToUUID())
+		out.Set(`commit_id = $%d`, `recipe_snapshot_entry.commit_id`, `$%d`, update.CommitID.ToUUID())
 	}
 
-	out.assigned = len(out.clauses)
+	out.Assigned = len(out.Clauses)
 	// A conflict with no user assignments leaves the row untouched. For a
 	// behavior table the core performs the conflict update and stamps it.
-	if mode == conflictUpdate && out.assigned == 0 {
+	if mode == conflictUpdate && out.Assigned == 0 {
 		return out, nil
 	}
 	return out, nil
@@ -1097,9 +1133,9 @@ func (r *RecipeSnapshotEntryRepository) upsertRow(ctx context.Context, input *ty
 	if setErr != nil {
 		return nil, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
-	assigned := assignments.assigned
-	compareCurrent, compareNext := assignments.compareCurrent, assignments.compareNext
+	setClauses, values := assignments.Clauses, assignments.Values
+	assigned := assignments.Assigned
+	compareCurrent, compareNext := assignments.CompareCurrent, assignments.CompareNext
 	if assigned == 0 {
 		// An update that sets no field compares none, so its WHERE is FALSE:
 		// it leaves the row as it is, its version, stamps and history all,
@@ -1277,7 +1313,7 @@ func (r *RecipeSnapshotEntryRepository) upsertBatches(ctx context.Context, input
 		matched := make([]*UpsertResult[*types.RecipeSnapshotEntry], len(prepared))
 		for n, row := range returned {
 			text, ok := recipeSnapshotEntryKeyOf(on, row)
-			i := matcher.take(text, ok)
+			i := matcher.Take(text, ok)
 			if i < 0 {
 				return nil, fmt.Errorf("orm: UpsertMany of RecipeSnapshotEntry wrote a row whose %s no input holds", string(on))
 			}
@@ -1511,14 +1547,17 @@ func (r *RecipeSnapshotEntryRepository) UpdateOne(ctx context.Context, id types.
 	if update == nil {
 		update = &RecipeSnapshotEntryUpdate{}
 	}
+	invalid := func(err error) (*types.RecipeSnapshotEntry, error) {
+		return nil, err
+	}
 	mode := singleUpdate
 	assignments, setErr := r.updateSets(ctx, update, mode, nil)
 	if setErr != nil {
-		return nil, setErr
+		return invalid(setErr)
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	if len(setClauses) == 0 {
-		return nil, fmt.Errorf("no fields to update")
+		return invalid(fmt.Errorf("no fields to update"))
 	}
 	paramNum := len(values)
 
@@ -1530,7 +1569,6 @@ func (r *RecipeSnapshotEntryRepository) UpdateOne(ctx context.Context, id types.
 		strings.Join(setClauses, ", "),
 		paramNum,
 	)
-
 	// Build RETURNING clause with explicit column order matching scan order (using OrderedMembers for schema order)
 	query += ` RETURNING "id", "commit_id", "entity_kind", "entity_key", "entity_id", "entity_version"`
 
@@ -1560,7 +1598,7 @@ func (r *RecipeSnapshotEntryRepository) UpdateMany(ctx context.Context, filter *
 	if setErr != nil {
 		return 0, setErr
 	}
-	setClauses, values := assignments.clauses, assignments.values
+	setClauses, values := assignments.Clauses, assignments.Values
 	paramNum := len(values)
 	if len(setClauses) == 0 {
 		return 0, fmt.Errorf("no fields to update")
@@ -1593,13 +1631,13 @@ func (r *RecipeSnapshotEntryRepository) UpdateMany(ctx context.Context, filter *
 // DeleteOne permanently deletes a single RecipeSnapshotEntry record by ID
 func (r *RecipeSnapshotEntryRepository) DeleteOne(ctx context.Context, id types.IdentityUUID) error {
 	query := `DELETE FROM recipe_snapshot_entry WHERE id = $1`
-
+	queryArgs := []interface{}{id.ToUUID()}
 	var result pgconn.CommandTag
 	var err error
 	if r.tx != nil {
-		result, err = r.tx.Exec(ctx, query, id.ToUUID())
+		result, err = r.tx.Exec(ctx, query, queryArgs...)
 	} else {
-		result, err = r.db.pool.Exec(ctx, query, id.ToUUID())
+		result, err = r.db.pool.Exec(ctx, query, queryArgs...)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to delete record: %w", err)
