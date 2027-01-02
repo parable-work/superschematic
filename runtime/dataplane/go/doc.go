@@ -5,6 +5,10 @@
 // `scripts/dataplane-archive.sh` and building/testing with `-tags dataplane_cgo`.
 // Without the `dataplane_cgo` build tag, NewEngine returns ErrNotBuilt so pure
 // Go builds in environments without the Rust archive remain unaffected.
+//
+// Each handle owns native memory. Use it by pointer and do not copy it.
+// Close releases that memory deterministically. Do not call Close or
+// DetachPointers while any goroutine is using the handle or its pointers.
 package dataplane
 
 import "errors"

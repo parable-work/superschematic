@@ -7,7 +7,6 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use superschematic_tasks_sandbox_api_sdk::client::MAX_RATE_LIMIT_WAIT;
 use superschematic_tasks_sandbox_api_sdk::namespaces::executions::StreamExecutionEventsQueryParams;
 use superschematic_tasks_sandbox_api_sdk::namespaces::files::ReadFileQueryParams;
 use superschematic_tasks_sandbox_api_sdk::runtime::RequestOptions;
@@ -20,22 +19,19 @@ pub use superschematic_tasks_sandbox_api_types::{
     ServiceResourcesSpec, StartExecutionInput, TemplateView, TransferContentSummary,
     TransferDirection, TransferView, WriteFileInput,
 };
-use tokio::io::AsyncWriteExt;
 
-use crate::error::{format_api_error, format_reqwest_error, Error};
+use crate::error::{format_api_error, Error};
 use crate::store::{hex_encode, sha256_file};
 
+use crate::transfer::{self, retry_after, Transfer};
+
 mod bundles;
+mod events;
 
 const DEFAULT_PODS_TIMEOUT_MS: u64 = 120_000;
-const STREAM_TRANSFER_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
-const STREAM_TRANSFER_TCP_KEEPALIVE: Duration = Duration::from_secs(60);
-const STREAM_TRANSFER_READ_TIMEOUT: Duration = Duration::from_secs(120);
-const STREAM_TRANSFER_TIMEOUT: Duration = Duration::from_secs(1800);
 // Allow a brief service restart without synchronizing all the runners on recovery.
 // Keep the shorter retry budget for large, potentially long-running streams.
 const CONTROL_RETRY_MS: [u64; 5] = [500, 1_500, 3_000, 5_000, 6_000];
-const STREAM_RETRY_MS: [u64; 3] = [500, 1_500, 3_000];
 
 fn jitter(delay: Duration) -> Duration {
     use std::hash::{BuildHasher, RandomState};
@@ -215,23 +211,6 @@ impl FileEndpoint {
     }
 }
 
-// Match the SDK's wait limit for both forms of Retry-After.
-fn retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
-    let value = headers
-        .get(reqwest::header::RETRY_AFTER)?
-        .to_str()
-        .ok()?
-        .trim();
-    let wait = match value.parse::<u64>() {
-        Ok(seconds) => Duration::from_secs(seconds),
-        Err(_) => httpdate::parse_http_date(value)
-            .ok()?
-            .duration_since(std::time::SystemTime::now())
-            .ok()?,
-    };
-    (!wait.is_zero()).then_some(wait.min(MAX_RATE_LIMIT_WAIT))
-}
-
 // Only retry failed connections before sending the request. A server may
 // have created a pod, written a file or started a command even when the
 // client sees a dropped reply, a body timeout or a server error.
@@ -332,25 +311,6 @@ impl Submission {
     }
 }
 
-fn build_upload_http_client() -> Result<reqwest::Client, Error> {
-    reqwest::Client::builder()
-        .connect_timeout(STREAM_TRANSFER_CONNECT_TIMEOUT)
-        .tcp_keepalive(Some(STREAM_TRANSFER_TCP_KEEPALIVE))
-        .timeout(STREAM_TRANSFER_TIMEOUT)
-        .build()
-        .map_err(|err| Error::Pods(format!("building streaming upload HTTP client: {err}")))
-}
-
-fn build_download_http_client(read_timeout: Duration) -> Result<reqwest::Client, Error> {
-    reqwest::Client::builder()
-        .connect_timeout(STREAM_TRANSFER_CONNECT_TIMEOUT)
-        .tcp_keepalive(Some(STREAM_TRANSFER_TCP_KEEPALIVE))
-        .read_timeout(read_timeout)
-        .timeout(STREAM_TRANSFER_TIMEOUT)
-        .build()
-        .map_err(|err| Error::Pods(format!("building streaming download HTTP client: {err}")))
-}
-
 impl PodsClient {
     /// Creates a new pods client pointed at `base_url` with an optional Bearer token.
     pub fn new(base_url: impl Into<String>, token: Option<String>) -> Result<Self, Error> {
@@ -365,8 +325,8 @@ impl PodsClient {
         let execution_start = Submission::StartExecution.sdk(&config)?;
         let file_write = Submission::WriteFile.sdk(&config)?;
         let sdk = TasksSandboxApiSdk::new(config).map_err(|err| map_sdk_error("pods.init", err))?;
-        let http_upload = build_upload_http_client()?;
-        let http_download = build_download_http_client(STREAM_TRANSFER_READ_TIMEOUT)?;
+        let http_upload = Transfer::Pod.client(None)?;
+        let http_download = Transfer::Pod.client(Some(transfer::READ_TIMEOUT))?;
         Ok(Self {
             base_url,
             token,
@@ -382,7 +342,7 @@ impl PodsClient {
             http_download,
             poll_interval: Duration::from_millis(150),
             retry_delays: CONTROL_RETRY_MS.map(Duration::from_millis).into(),
-            stream_retry_delays: STREAM_RETRY_MS.map(Duration::from_millis).into(),
+            stream_retry_delays: transfer::RETRY_MS.map(Duration::from_millis).into(),
         })
     }
 
@@ -401,7 +361,7 @@ impl PodsClient {
     /// Overrides the idle read timeout on streaming download requests without
     /// arming a read timeout on streaming uploads (useful in tests).
     pub fn with_download_read_timeout(mut self, read_timeout: Duration) -> Result<Self, Error> {
-        self.http_download = build_download_http_client(read_timeout)?;
+        self.http_download = Transfer::Pod.client(Some(read_timeout))?;
         Ok(self)
     }
 
@@ -632,37 +592,47 @@ impl PodsClient {
         exec_id: &str,
         cursor: i64,
     ) -> Result<(String, i64), Error> {
+        let mut page = self.execution_event_page(pod_id, exec_id, cursor).await?;
+        let mut text = String::new();
+        while let Some(chunk) = page.next_text().await? {
+            text.push_str(&chunk);
+        }
+        Ok((text, page.cursor))
+    }
+
+    pub(crate) async fn execution_event_page(
+        &self,
+        pod_id: &str,
+        exec_id: &str,
+        cursor: i64,
+    ) -> Result<events::EventPage, Error> {
         let query = StreamExecutionEventsQueryParams {
             cursor: Some(cursor),
             follow: None,
         };
         // Only retry this read. Until the entire response arrives the
         // cursor still points at the previous complete poll.
-        let (body, header_cursor) = self
-            .retry_transient("execution_events", || async {
-                let stream = self
-                    .sdk
-                    .executions
-                    .stream_execution_events(
-                        pod_id.to_string(),
-                        exec_id.to_string(),
-                        Some(&query),
-                        None,
-                    )
-                    .await?;
-                let header_cursor = stream
-                    .response
-                    .headers()
-                    .get("x-last-event-seq")
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.trim().parse::<i64>().ok());
-                Ok((stream.response.text().await?, header_cursor))
-            })
-            .await
-            .map_err(|err| map_sdk_error("executions.stream_execution_events", err))?;
-        let (text, parsed_cursor) = parse_sse_output_with_cursor(&body, cursor);
-        let next_cursor = header_cursor.map_or(parsed_cursor, |h| parsed_cursor.max(h));
-        Ok((text, next_cursor))
+        self.retry_transient("execution_events", || async {
+            let stream = self
+                .sdk
+                .executions
+                .stream_execution_events(
+                    pod_id.to_string(),
+                    exec_id.to_string(),
+                    Some(&query),
+                    None,
+                )
+                .await?;
+            let header_cursor = stream
+                .response
+                .headers()
+                .get("x-last-event-seq")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.trim().parse::<i64>().ok());
+            events::read(stream.response, cursor, header_cursor).await
+        })
+        .await
+        .map_err(|err| map_sdk_error("executions.stream_execution_events", err))
     }
 
     /// Reads SSE execution log events (`GET /api/v1/pods/{pod_id}/executions/{exec_id}/events?cursor=0`).
@@ -951,76 +921,30 @@ impl PodsClient {
         Ok((Some(result), sent))
     }
 
-    async fn upload_transfer_content_with_retry(
+    fn authorize_transfer(
         &self,
-        target_url: &str,
-        local_path: &Path,
-        size_bytes: u64,
-    ) -> Result<(), Error> {
-        let mut attempt = 0usize;
-        loop {
-            match self
-                .upload_transfer_content_once(target_url, local_path, size_bytes)
-                .await
-            {
-                Ok(()) => return Ok(()),
-                Err((err, Some(wait))) if attempt < self.stream_retry_delays.len() => {
-                    eprintln!(
-                        "warning: transient transfer upload failure (attempt {}/{}): {err}; retrying",
-                        attempt + 1,
-                        self.stream_retry_delays.len() + 1
-                    );
-                    tokio::time::sleep(self.stream_retry_delays[attempt].max(wait)).await;
-                    attempt += 1;
-                }
-                Err((err, _)) => return Err(err),
+        url: &str,
+        req: reqwest::RequestBuilder,
+    ) -> reqwest::RequestBuilder {
+        if same_origin(&self.base_url, url) {
+            if let Some(ref token) = self.token {
+                return req.bearer_auth(token);
             }
         }
+        req
     }
 
-    async fn upload_transfer_content_once(
+    async fn upload_transfer_content_with_retry(
         &self,
-        target_url: &str,
-        local_path: &Path,
-        size_bytes: u64,
-    ) -> Result<(), (Error, Option<Duration>)> {
-        let file = tokio::fs::File::open(local_path)
-            .await
-            .map_err(|err| (Error::Io(err), None))?;
-        let mut req = self
-            .http_upload
-            .put(target_url)
-            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
-            .header(reqwest::header::CONTENT_LENGTH, size_bytes)
-            .body(reqwest::Body::from(file));
-        if same_origin(&self.base_url, target_url) {
-            if let Some(ref tok) = self.token {
-                req = req.bearer_auth(tok);
-            }
-        }
-        let resp = req.send().await.map_err(|err| {
-            (
-                Error::Pods(format!(
-                    "uploading transfer content to {target_url}: {}",
-                    format_reqwest_error(&err)
-                )),
-                Some(Duration::ZERO),
-            )
-        })?;
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let wait = retry_after(resp.headers()).unwrap_or_default();
-            let body = resp.text().await.unwrap_or_default();
-            return Err((
-                Error::Http {
-                    status,
-                    url: target_url.to_string(),
-                    message: body,
-                },
-                is_transient_http_status(status).then_some(wait),
-            ));
-        }
-        Ok(())
+        url: &str,
+        path: &Path,
+        size: u64,
+    ) -> Result<(), Error> {
+        transfer::retry("transfer upload", &self.stream_retry_delays, || {
+            let req = self.authorize_transfer(url, self.http_upload.put(url));
+            Transfer::Pod.put(req, url, path, size)
+        })
+        .await
     }
 
     /// Downloads a workspace file to `dest_path`, returning `(sha256_hex, size_bytes)`.
@@ -1106,99 +1030,14 @@ impl PodsClient {
 
     async fn download_transfer_content_with_retry(
         &self,
-        download_url: &str,
-        dest_path: &Path,
+        url: &str,
+        path: &Path,
     ) -> Result<(String, u64), Error> {
-        let mut attempt = 0usize;
-        loop {
-            match self
-                .download_transfer_content_once(download_url, dest_path)
-                .await
-            {
-                Ok(pair) => return Ok(pair),
-                Err((err, Some(wait))) if attempt < self.stream_retry_delays.len() => {
-                    eprintln!(
-                        "warning: transient transfer download failure (attempt {}/{}): {err}; retrying",
-                        attempt + 1,
-                        self.stream_retry_delays.len() + 1
-                    );
-                    tokio::time::sleep(self.stream_retry_delays[attempt].max(wait)).await;
-                    attempt += 1;
-                }
-                Err((err, _)) => return Err(err),
-            }
-        }
-    }
-
-    async fn download_transfer_content_once(
-        &self,
-        download_url: &str,
-        dest_path: &Path,
-    ) -> Result<(String, u64), (Error, Option<Duration>)> {
-        let mut req = self.http_download.get(download_url);
-        if same_origin(&self.base_url, download_url) {
-            if let Some(ref tok) = self.token {
-                req = req.bearer_auth(tok);
-            }
-        }
-        let mut response = req.send().await.map_err(|err| {
-            (
-                Error::Pods(format!(
-                    "downloading transfer content from {download_url}: {}",
-                    format_reqwest_error(&err)
-                )),
-                Some(Duration::ZERO),
-            )
-        })?;
-        if !response.status().is_success() {
-            let status = response.status().as_u16();
-            let wait = retry_after(response.headers()).unwrap_or_default();
-            let body = response.text().await.unwrap_or_default();
-            return Err((
-                Error::Http {
-                    status,
-                    url: download_url.to_string(),
-                    message: body,
-                },
-                is_transient_http_status(status).then_some(wait),
-            ));
-        }
-
-        if let Some(parent) = dest_path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .map_err(|err| (Error::Io(err), None))?;
-        }
-        let mut out = tokio::fs::File::create(dest_path)
-            .await
-            .map_err(|err| (Error::Io(err), None))?;
-        let mut hasher = Sha256::new();
-        let mut total: u64 = 0;
-        loop {
-            match response.chunk().await {
-                Ok(Some(chunk)) => {
-                    hasher.update(&chunk);
-                    out.write_all(&chunk)
-                        .await
-                        .map_err(|err| (Error::Io(err), None))?;
-                    total = total.saturating_add(u64::try_from(chunk.len()).unwrap_or(u64::MAX));
-                }
-                Ok(None) => break,
-                Err(err) => {
-                    drop(out);
-                    let _ = tokio::fs::remove_file(dest_path).await;
-                    return Err((
-                        Error::Pods(format!(
-                            "reading transfer download stream: {}",
-                            format_reqwest_error(&err)
-                        )),
-                        Some(Duration::ZERO),
-                    ));
-                }
-            }
-        }
-        out.flush().await.map_err(|err| (Error::Io(err), None))?;
-        Ok((hex_encode(&hasher.finalize()), total))
+        transfer::retry("transfer download", &self.stream_retry_delays, || {
+            let req = self.authorize_transfer(url, self.http_download.get(url));
+            Transfer::Pod.get(req, url, path)
+        })
+        .await
     }
 
     async fn download_inline_to_path(
@@ -1314,10 +1153,6 @@ pub fn execution_has_attestation(exec: &ExecutionView) -> bool {
     has_str("jwt") || has_str("pqc_jwt") || has_str("pqcJwt")
 }
 
-fn is_transient_http_status(status: u16) -> bool {
-    matches!(status, 408 | 429 | 500..=599)
-}
-
 fn is_transient_sdk_error(err: &SDKError) -> bool {
     match err {
         SDKError::Network(_) | SDKError::Timeout(_) => true,
@@ -1347,68 +1182,6 @@ fn map_sdk_error(op: &str, err: SDKError) -> Error {
             ),
         },
         other => Error::Pods(format!("{op}: {other}")),
-    }
-}
-
-/// Extracts log text and the highest SSE `id:` sequence number from an SSE
-/// payload, skipping frames whose `id:` is `<= initial_cursor` when
-/// `initial_cursor > 0` so repeated polls never duplicate lines.
-pub(crate) fn parse_sse_output_with_cursor(raw: &str, initial_cursor: i64) -> (String, i64) {
-    let mut out = String::new();
-    let mut saw_sse_syntax = false;
-    let mut max_cursor = initial_cursor;
-    let mut current_id: Option<i64> = None;
-
-    for line in raw.lines() {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        if line.is_empty() {
-            current_id = None;
-            continue;
-        }
-        if line.starts_with(':') || line.starts_with("event:") || line.starts_with("retry:") {
-            saw_sse_syntax = true;
-            continue;
-        }
-        if let Some(id_raw) = line.strip_prefix("id:") {
-            saw_sse_syntax = true;
-            if let Ok(seq) = id_raw.trim().parse::<i64>() {
-                current_id = Some(seq);
-                if seq > max_cursor {
-                    max_cursor = seq;
-                }
-            }
-            continue;
-        }
-        let Some(payload) = line.strip_prefix("data:") else {
-            continue;
-        };
-        saw_sse_syntax = true;
-        if initial_cursor > 0 && current_id.is_some_and(|seq| seq <= initial_cursor) {
-            continue;
-        }
-        let trimmed = payload.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-            if let Some(text) = extract_event_text(&val) {
-                out.push_str(&text);
-                if !text.ends_with('\n') {
-                    out.push('\n');
-                }
-            }
-        } else {
-            out.push_str(trimmed);
-            out.push('\n');
-        }
-    }
-
-    if saw_sse_syntax {
-        (out, max_cursor)
-    } else if initial_cursor == 0 {
-        (raw.to_string(), max_cursor)
-    } else {
-        (String::new(), max_cursor)
     }
 }
 

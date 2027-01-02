@@ -510,41 +510,41 @@ func TestPlanTaskInvalidShapes(t *testing.T) {
 			t.Errorf("%s: Plan.Encode unexpectedly succeeded", tc.name)
 		}
 	}
+}
 
-	// Invalid JSON task shapes must fail DecodePlan via schema validation.
-	baseDoc := func(task map[string]any) []byte {
-		doc := map[string]any{
-			"version":    PlanVersion,
-			"keyVersion": "3:sha1",
-			"commit":     strings.Repeat("1", 40),
-			"order":      []string{"t"},
-			"tasks":      map[string]any{"t": task},
-		}
-		data, err := json.Marshal(doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return data
+// This corpus also runs in runtime/tasks/rust/tests/schema_parity.rs.
+func TestValidationCorpus(t *testing.T) {
+	data, err := os.ReadFile("testdata/validation.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	rawAwait := []map[string]any{{"task": "build", "output": "bin", "by": "content"}}
-	for _, tc := range []struct {
-		name string
-		task map[string]any
-	}{
-		{"neither key nor preKey", map[string]any{"workHash": key}},
-		{"both key and preKey with awaits", map[string]any{"workHash": key, "key": key, "preKey": preKey, "awaits": rawAwait}},
-		{"key null and preKey with awaits", map[string]any{"workHash": key, "key": nil, "preKey": preKey, "awaits": rawAwait}},
-		{"preKey without awaits", map[string]any{"workHash": key, "preKey": preKey}},
-		{"preKey with empty awaits", map[string]any{"workHash": key, "preKey": preKey, "awaits": []any{}}},
-		{"ready key with awaits", map[string]any{"workHash": key, "key": key, "awaits": rawAwait}},
-		{"null key with awaits", map[string]any{"workHash": key, "key": nil, "awaits": rawAwait}},
-		{"awaits alone", map[string]any{"workHash": key, "awaits": rawAwait}},
-		{"invalid await by", map[string]any{"workHash": key, "preKey": preKey, "awaits": []map[string]any{{"task": "build", "output": "bin", "by": "digest"}}}},
-		{"unknown await field", map[string]any{"workHash": key, "preKey": preKey, "awaits": []map[string]any{{"task": "build", "output": "bin", "by": "content", "extra": 1}}}},
-	} {
-		if _, err := DecodePlan(baseDoc(tc.task)); err == nil {
-			t.Errorf("%s: DecodePlan unexpectedly succeeded", tc.name)
-		}
+	var cases []struct {
+		Name     string
+		Kind     string
+		Accept   bool
+		Document json.RawMessage
+	}
+	if err := json.Unmarshal(data, &cases); err != nil {
+		t.Fatal(err)
+	}
+	if len(cases) == 0 {
+		t.Fatal("empty validation corpus")
+	}
+	for _, tc := range cases {
+		t.Run(tc.Kind+"/"+tc.Name, func(t *testing.T) {
+			var err error
+			switch tc.Kind {
+			case "file":
+				_, err = Decode(tc.Document)
+			case "plan":
+				_, err = DecodePlan(tc.Document)
+			default:
+				t.Fatalf("unknown document kind %q", tc.Kind)
+			}
+			if (err == nil) != tc.Accept {
+				t.Errorf("want accepted=%t, got error %v for %s", tc.Accept, err, tc.Document)
+			}
+		})
 	}
 }
 
@@ -1048,17 +1048,6 @@ func TestToolchainDigestAndWorkHashCompatibility(t *testing.T) {
 	if h1 == h2 {
 		t.Fatalf("changing toolchain left WorkHash unchanged: %s", h1)
 	}
-
-	// Mutual exclusivity and v1 refusal in Decode.
-	for _, bad := range []string{
-		`{"version":2,"image":"` + imgA + `","toolchain":"` + tcA + `","tasks":{}}`,
-		`{"version":2,"tasks":{"a":{"run":["true"],"hermetic":true,"image":"` + imgA + `","toolchain":"` + tcA + `"}}}`,
-		`{"version":1,"toolchain":"` + tcA + `","tasks":{}}`,
-	} {
-		if _, err := Decode([]byte(bad)); err == nil {
-			t.Errorf("Decode accepted invalid %s", bad)
-		}
-	}
 }
 
 func TestMultiPlatformProfilesAndPlanFields(t *testing.T) {
@@ -1122,18 +1111,6 @@ func TestMultiPlatformProfilesAndPlanFields(t *testing.T) {
 		t.Fatalf("package use platform = %q", got)
 	}
 
-	// Mutual exclusivity and v1 refusals in Decode.
-	for _, bad := range []string{
-		`{"version":2,"platforms":{"darwin/arm64":{"image":"` + imgLinux + `","toolchain":"` + tcDarwin + `"}},"tasks":{}}`,
-		`{"version":2,"tasks":{"a":{"run":["true"],"hermetic":true,"platform":"linux/amd64","platforms":["linux/amd64"]}}}`,
-		`{"version":1,"platforms":{"darwin/arm64":{"toolchain":"` + tcDarwin + `"}},"tasks":{}}`,
-		`{"version":1,"tasks":{"a":{"run":["true"],"hermetic":true,"platforms":["linux/amd64"]}}}`,
-	} {
-		if _, err := Decode([]byte(bad)); err == nil {
-			t.Errorf("Decode accepted invalid %s", bad)
-		}
-	}
-
 	// Plan encode/decode with multi-platform metadata fields.
 	key := strings.Repeat("ab", 32)
 	plan := &Plan{
@@ -1163,15 +1140,6 @@ func TestMultiPlatformProfilesAndPlanFields(t *testing.T) {
 	pt := pDecoded.Tasks["build-darwin-arm64"]
 	if pt.SourceTask != "build" || pt.Platform != "darwin/arm64" || pt.Toolchain != tcDarwin {
 		t.Fatalf("decoded PlanTask = %+v", pt)
-	}
-	// Plan refuses both image and toolchain, and refuses v1 sourceTask/platform.
-	for _, bad := range []string{
-		`{"version":2,"keyVersion":"3:sha1","commit":"` + strings.Repeat("1", 40) + `","order":["a"],"tasks":{"a":{"workHash":"` + key + `","key":"` + key + `","image":"` + imgLinux + `","toolchain":"` + tcDarwin + `"}}}`,
-		`{"version":1,"keyVersion":"3:sha1","commit":"` + strings.Repeat("1", 40) + `","order":["a"],"tasks":{"a":{"workHash":"` + key + `","key":"` + key + `","sourceTask":"build"}}}`,
-	} {
-		if _, err := DecodePlan([]byte(bad)); err == nil {
-			t.Errorf("DecodePlan accepted invalid %s", bad)
-		}
 	}
 }
 

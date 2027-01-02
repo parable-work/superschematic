@@ -1,8 +1,10 @@
+mod support;
+use support::{run_git, start_server, FakeForge, FakePods, HttpResponse, TempDir};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -14,178 +16,6 @@ use superschematic_tasks_runner::{
     evaluate_test_reports_in_dir, format_test_report_summary, parse_junit_xml, ExecutorMode,
     ForgeClient, GitMode, LocalFileStore, PodsClient, Runner, RunnerConfig, TestReportSummary,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "superschematic-tasks-runner-junit-{prefix}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-#[derive(Debug)]
-struct HttpRequest {
-    method: String,
-    path: String,
-    query: String,
-    body: Vec<u8>,
-}
-
-struct HttpResponse {
-    status: u16,
-    content_type: String,
-    body: Vec<u8>,
-}
-
-impl HttpResponse {
-    fn json(status: u16, mut val: Value) -> Self {
-        if (200..300).contains(&status) {
-            if let Some(obj) = val.as_object_mut() {
-                obj.entry("meta".to_string())
-                    .or_insert_with(|| json!({ "requestId": "req-junit" }));
-            }
-        }
-        Self {
-            status,
-            content_type: String::from("application/json"),
-            body: serde_json::to_vec(&val).unwrap(),
-        }
-    }
-
-    fn text(status: u16, content_type: &str, text: impl Into<String>) -> Self {
-        Self {
-            status,
-            content_type: content_type.to_string(),
-            body: text.into().into_bytes(),
-        }
-    }
-}
-
-async fn start_server<F>(handler: F) -> String
-where
-    F: Fn(HttpRequest) -> HttpResponse + Send + Sync + 'static,
-{
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().unwrap();
-    let handler = Arc::new(handler);
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let h = Arc::clone(&handler);
-            tokio::spawn(async move {
-                if let Some(req) = read_http_request(&mut stream).await {
-                    let resp = h(req);
-                    write_http_response(&mut stream, resp).await;
-                }
-            });
-        }
-    });
-    format!("http://{addr}")
-}
-
-async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpRequest> {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let mut lines = head.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let target = parts.next()?.to_string();
-    let (path, query) = match target.split_once('?') {
-        Some((p, q)) => (p.to_string(), q.to_string()),
-        None => (target, String::new()),
-    };
-    let mut content_length = 0usize;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.eq_ignore_ascii_case("content-length") {
-                content_length = v.trim().parse().unwrap_or(0);
-            }
-        }
-    }
-    let mut body = buf[header_end + 4..].to_vec();
-    while body.len() < content_length {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_length);
-    Some(HttpRequest {
-        method,
-        path,
-        query,
-        body,
-    })
-}
-
-async fn write_http_response(stream: &mut tokio::net::TcpStream, resp: HttpResponse) {
-    let reason = match resp.status {
-        200 => "OK",
-        201 => "Created",
-        202 => "Accepted",
-        404 => "Not Found",
-        _ => "Error",
-    };
-    let head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        resp.status,
-        reason,
-        resp.content_type,
-        resp.body.len()
-    );
-    let _ = stream.write_all(head.as_bytes()).await;
-    let _ = stream.write_all(&resp.body).await;
-    let _ = stream.shutdown().await;
-}
-
-fn run_git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 fn init_repo(root: &Path, task_file_json: &Value) -> (PathBuf, String) {
     let work = root.join("src-repo");
@@ -403,25 +233,15 @@ async fn host_executor_evaluates_junit_reports_and_fails_on_forbidden_skip() {
     let forge_url = start_server(move |req| {
         let mut st = forge_st.lock().unwrap();
         match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-jh" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+            ("POST", "/api/runners/register") => FakeForge::registered("r-jh"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/report") => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
                 st.reports.push((p.to_string(), body));
                 HttpResponse::json(200, json!({ "data": { "id": "ok" } }))
             }
-            ("POST", p) if p.ends_with("/log") => HttpResponse::json(
-                200,
-                json!({ "data": { "nextOffset": 0, "bytesStored": 0 } }),
-            ),
-            ("POST", p) if p.ends_with("/heartbeat") => {
-                HttpResponse::json(200, json!({ "data": { "ok": true } }))
-            }
+            ("POST", p) if p.ends_with("/log") => FakeForge::log(),
+            ("POST", p) if p.ends_with("/heartbeat") => FakeForge::heartbeat(),
             _ => HttpResponse::json(404, json!({ "error": "not found" })),
         }
     })
@@ -570,25 +390,15 @@ async fn sandbox_executor_evaluates_packed_junit_reports_and_fails_on_min_tests(
     let forge_url = start_server(move |req| {
         let mut st = forge_st.lock().unwrap();
         match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-jp" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+            ("POST", "/api/runners/register") => FakeForge::registered("r-jp"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/report") => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
                 st.reported.push(body);
                 HttpResponse::json(200, json!({ "data": { "id": "chk-pod-junit" } }))
             }
-            ("POST", p) if p.ends_with("/log") => HttpResponse::json(
-                200,
-                json!({ "data": { "nextOffset": 0, "bytesStored": 0 } }),
-            ),
-            ("POST", p) if p.ends_with("/heartbeat") => {
-                HttpResponse::json(200, json!({ "data": { "ok": true } }))
-            }
+            ("POST", p) if p.ends_with("/log") => FakeForge::log(),
+            ("POST", p) if p.ends_with("/heartbeat") => FakeForge::heartbeat(),
             _ => HttpResponse::json(404, json!({ "error": "not found" })),
         }
     })
@@ -598,19 +408,12 @@ async fn sandbox_executor_evaluates_packed_junit_reports_and_fails_on_min_tests(
     let pods_url = start_server(move |req| {
         let mut st = pods_st.lock().unwrap();
         match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/v1/capabilities") => {
-                HttpResponse::json(200, json!({ "data": { "profiles": [{ "profileId": "mock" }] } }))
-            }
+            ("GET", "/api/v1/capabilities") => FakePods::capabilities("mock"),
             ("POST", "/api/v1/templates") => {
                 HttpResponse::json(201, json!({ "data": { "id": "tpl-1", "name": "n", "digest": "d", "imageRef": "i" } }))
             }
-            ("POST", "/api/v1/pods") => {
-                HttpResponse::json(202, json!({ "data": { "podId": "pod-1" } }))
-            }
-            ("GET", "/api/v1/pods/pod-1") => HttpResponse::json(
-                200,
-                json!({ "data": { "id": "pod-1", "state": "running", "runtimeEpoch": 1, "readiness": { "commandsReady": true } } }),
-            ),
+            ("POST", "/api/v1/pods") => FakePods::accepted(202,"pod-1"),
+            ("GET", "/api/v1/pods/pod-1") => FakePods::ready("pod-1"),
             ("DELETE", "/api/v1/pods/pod-1") => {
                 HttpResponse::json(200, json!({ "data": { "podId": "pod-1", "state": "terminated" } }))
             }

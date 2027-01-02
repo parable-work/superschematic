@@ -37,6 +37,7 @@ dependencies = [
 name = "acme-shop-orders-server"
 version = "0.0.0"
 dependencies = [
+ "acme-shop-db-types",
  "acme-shop-orders-api",
  "async-trait",
  "axum",
@@ -3329,6 +3330,7 @@ name = "superschematic-rules-adapter"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "rusqlite",
  "serde",
  "serde_json",
  "superschematic-engine-pg",

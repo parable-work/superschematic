@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    types, AbiParam, Endianness, FuncRef, InstBuilder, MemFlagsData, Signature, StackSlotData,
-    StackSlotKind, Type, Value,
+    types, AbiParam, Block, Endianness, FuncRef, InstBuilder, MemFlagsData, StackSlot,
+    StackSlotData, StackSlotKind, Type, Value,
 };
 use cranelift_codegen::isa::{TargetFrontendConfig, TargetIsa};
 use cranelift_codegen::settings::{self, Configurable};
@@ -17,7 +17,8 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_module::{FuncId, Linkage, Module};
 
 use crate::filter::{BoundFilterNode, BoundFilterPlan, CmpOp};
-use crate::plan::{FieldValueKind, SchemaHash, TypePlan};
+use crate::plan::{FieldPlan, FieldValueKind, SchemaHash, TypePlan};
+use crate::runtime_helpers::abi::{FilterImports, RuntimeImports};
 use crate::DataplaneError;
 
 /// Options controlling Cranelift code generation.
@@ -322,7 +323,7 @@ fn emit_length_bucket(
     b: &mut FunctionBuilder<'_>,
     key_ptr: Value,
     entries: &[(usize, &[u8])],
-    miss_block: cranelift_codegen::ir::Block,
+    miss_block: Block,
     endianness: Endianness,
 ) {
     let flags = MemFlagsData::new();
@@ -383,46 +384,6 @@ fn emit_length_bucket(
     }
 }
 
-struct RuntimeImports {
-    open_object: FuncRef,
-    next_key: FuncRef,
-    scan_i64: FuncRef,
-    scan_f64: FuncRef,
-    scan_bool: FuncRef,
-    emit_i64: FuncRef,
-    emit_f64: FuncRef,
-    emit_bool: FuncRef,
-    record_i64_min: FuncRef,
-    record_i64_max: FuncRef,
-    record_f64_min: FuncRef,
-    record_f64_max: FuncRef,
-    handle_field: FuncRef,
-    handle_unknown: FuncRef,
-    record_missing_word: FuncRef,
-    finish_row: FuncRef,
-    dispatch: FuncRef,
-}
-
-fn declare_import<M: Module>(
-    module: &mut M,
-    func: &mut cranelift_codegen::ir::Function,
-    name: &str,
-    params: &[Type],
-    returns: &[Type],
-) -> Result<FuncRef, DataplaneError> {
-    let mut sig: Signature = module.make_signature();
-    for &ty in params {
-        sig.params.push(AbiParam::new(ty));
-    }
-    for &ty in returns {
-        sig.returns.push(AbiParam::new(ty));
-    }
-    let id = module
-        .declare_function(name, Linkage::Import, &sig)
-        .map_err(|e| DataplaneError::Codegen(format!("import {name}: {e}")))?;
-    Ok(module.declare_func_in_func(id, func))
-}
-
 #[allow(clippy::too_many_arguments)]
 fn emit_decode_row_fn<M: Module>(
     module: &mut M,
@@ -449,151 +410,149 @@ fn emit_decode_row_fn<M: Module>(
     ctx.clear();
     ctx.func.signature = sig;
 
-    let rt = RuntimeImports {
-        open_object: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_open_object",
-            &[ptr_ty, ptr_ty, ptr_ty, ptr_ty],
-            &[types::I32],
-        )?,
-        next_key: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_next_key",
-            &[ptr_ty, ptr_ty, ptr_ty, types::I8, ptr_ty, ptr_ty, ptr_ty],
-            &[types::I32],
-        )?,
-        scan_i64: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_scan_i64_or_null",
-            &[ptr_ty, ptr_ty, ptr_ty, ptr_ty, ptr_ty, types::I32],
-            &[types::I32],
-        )?,
-        scan_f64: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_scan_f64_or_null",
-            &[ptr_ty, ptr_ty, ptr_ty, ptr_ty, ptr_ty, types::I32],
-            &[types::I32],
-        )?,
-        scan_bool: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_scan_bool_or_null",
-            &[ptr_ty, ptr_ty, ptr_ty, ptr_ty, ptr_ty, types::I32],
-            &[types::I32],
-        )?,
-        emit_i64: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_emit_i64",
-            &[ptr_ty, types::I32, types::I64],
-            &[types::I32],
-        )?,
-        emit_f64: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_emit_f64",
-            &[ptr_ty, types::I32, types::F64],
-            &[types::I32],
-        )?,
-        emit_bool: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_emit_bool",
-            &[ptr_ty, types::I32, types::I8],
-            &[types::I32],
-        )?,
-        record_i64_min: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_record_i64_min",
-            &[ptr_ty, types::I32, types::I64],
-            &[],
-        )?,
-        record_i64_max: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_record_i64_max",
-            &[ptr_ty, types::I32, types::I64],
-            &[],
-        )?,
-        record_f64_min: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_record_f64_min",
-            &[ptr_ty, types::I32, types::F64],
-            &[],
-        )?,
-        record_f64_max: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_record_f64_max",
-            &[ptr_ty, types::I32, types::F64],
-            &[],
-        )?,
-        handle_field: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_handle_field",
-            &[ptr_ty, ptr_ty, ptr_ty, ptr_ty, types::I32],
-            &[types::I32],
-        )?,
-        handle_unknown: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_handle_unknown",
-            &[ptr_ty, ptr_ty, ptr_ty, ptr_ty, ptr_ty, ptr_ty],
-            &[types::I32],
-        )?,
-        record_missing_word: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_record_missing_word",
-            &[ptr_ty, types::I32, types::I64],
-            &[],
-        )?,
-        finish_row: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_finish_row",
-            &[ptr_ty, ptr_ty, ptr_ty, ptr_ty, types::I32, ptr_ty],
-            &[types::I32],
-        )?,
-        dispatch: module.declare_func_in_func(dispatch_id, &mut ctx.func),
-    };
-
-    let ptr_size = u32::from(frontend_cfg.pointer_bytes());
-    let word_count = plan.required_mask.len();
-
-    build_decode_row_body(
-        &mut ctx.func,
-        fb_ctx,
-        &rt,
-        plan,
-        frontend_cfg,
-        ptr_ty,
-        ptr_size,
-        word_count,
-    );
+    let rt = RuntimeImports::declare(module, &mut ctx.func)?;
+    let dispatch = module.declare_func_in_func(dispatch_id, &mut ctx.func);
+    build_decode_row_body(&mut ctx.func, fb_ctx, &rt, dispatch, plan, frontend_cfg);
 
     finalize_function(module, func_id, symbol, ctx, opts, clif_out)?;
     Ok(func_id)
 }
 
-#[allow(clippy::too_many_arguments, clippy::cognitive_complexity)]
+// Select the CLIF operations once at compile time. No type dispatch is
+// emitted into the generated row or filter loop.
+#[derive(Clone, Copy)]
+enum Primitive {
+    I64,
+    F64,
+    Bool,
+}
+
+impl Primitive {
+    fn ty(self) -> Type {
+        match self {
+            Self::I64 => types::I64,
+            Self::F64 => types::F64,
+            Self::Bool => types::I8,
+        }
+    }
+
+    fn compare(self, b: &mut FunctionBuilder<'_>, op: CmpOp, lhs: Value, rhs: Value) -> Value {
+        match self {
+            Self::F64 => {
+                let cc = match op {
+                    CmpOp::Eq => FloatCC::Equal,
+                    CmpOp::Ne => FloatCC::NotEqual,
+                    CmpOp::Gt => FloatCC::GreaterThan,
+                    CmpOp::Gte => FloatCC::GreaterThanOrEqual,
+                    CmpOp::Lt => FloatCC::LessThan,
+                    CmpOp::Lte => FloatCC::LessThanOrEqual,
+                };
+                b.ins().fcmp(cc, lhs, rhs)
+            }
+            Self::I64 | Self::Bool => {
+                let cc = match op {
+                    CmpOp::Eq => IntCC::Equal,
+                    CmpOp::Ne => IntCC::NotEqual,
+                    CmpOp::Gt => IntCC::SignedGreaterThan,
+                    CmpOp::Gte => IntCC::SignedGreaterThanOrEqual,
+                    CmpOp::Lt => IntCC::SignedLessThan,
+                    CmpOp::Lte => IntCC::SignedLessThanOrEqual,
+                };
+                b.ins().icmp(cc, lhs, rhs)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum InlineField {
+    I64(Option<i64>, Option<i64>),
+    F64(Option<f64>, Option<f64>),
+    Bool,
+}
+
+impl InlineField {
+    fn of(f: &FieldPlan) -> Option<Self> {
+        if let Some((min, max)) = f.kind.inline_i64_bounds(&f.constraints) {
+            Some(Self::I64(min, max))
+        } else if let Some((min, max)) = f.kind.inline_f64_bounds(&f.constraints) {
+            Some(Self::F64(min, max))
+        } else {
+            f.kind.is_inline_bool().then_some(Self::Bool)
+        }
+    }
+
+    fn scan(self, rt: &RuntimeImports) -> FuncRef {
+        match self {
+            Self::I64(..) => rt.scan_i64,
+            Self::F64(..) => rt.scan_f64,
+            Self::Bool => rt.scan_bool,
+        }
+    }
+
+    fn emit(
+        self,
+        b: &mut FunctionBuilder<'_>,
+        rt: &RuntimeImports,
+        ctx: Value,
+        field: Value,
+        ptr_ty: Type,
+        slot: StackSlot,
+    ) -> Value {
+        let (kind, emit, min, max) = match self {
+            Self::I64(lo, hi) => (
+                Primitive::I64,
+                rt.emit_i64,
+                lo.map(|x| (b.ins().iconst(types::I64, x), rt.record_i64_min)),
+                hi.map(|x| (b.ins().iconst(types::I64, x), rt.record_i64_max)),
+            ),
+            Self::F64(lo, hi) => (
+                Primitive::F64,
+                rt.emit_f64,
+                lo.map(|x| (b.ins().f64const(x), rt.record_f64_min)),
+                hi.map(|x| (b.ins().f64const(x), rt.record_f64_max)),
+            ),
+            Self::Bool => (Primitive::Bool, rt.emit_bool, None, None),
+        };
+        let value = b.ins().stack_load(ptr_ty, kind.ty(), slot, 0);
+        for (op, bound) in [(CmpOp::Lt, min), (CmpOp::Gt, max)] {
+            let Some((limit, record)) = bound else {
+                continue;
+            };
+            let violated = kind.compare(b, op, value, limit);
+            let error = b.create_block();
+            let next = b.create_block();
+            b.ins().brif(violated, error, &[], next, &[]);
+            b.switch_to_block(error);
+            b.seal_block(error);
+            b.ins().call(record, &[ctx, field, limit]);
+            b.ins().jump(next, &[]);
+            b.switch_to_block(next);
+            b.seal_block(next);
+        }
+        let call = b.ins().call(emit, &[ctx, field, value]);
+        b.inst_results(call)[0]
+    }
+}
+
+// The native helpers write one i64, f64 or i8 into an aligned slot. A
+// value is loaded only on the branch where the helper initialized it.
+fn scratch_slot(b: &mut FunctionBuilder<'_>) -> StackSlot {
+    b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3))
+}
+
+#[allow(clippy::cognitive_complexity)]
 fn build_decode_row_body(
     func: &mut cranelift_codegen::ir::Function,
     fb_ctx: &mut FunctionBuilderContext,
     rt: &RuntimeImports,
+    dispatch: FuncRef,
     plan: &TypePlan,
     frontend_cfg: TargetFrontendConfig,
-    ptr_ty: Type,
-    ptr_size: u32,
-    word_count: usize,
 ) {
+    let ptr_ty = frontend_cfg.pointer_type();
+    let ptr_size = u32::from(frontend_cfg.pointer_bytes());
+    let word_count = plan.required_mask.len();
     let mut b = FunctionBuilder::new(func, fb_ctx);
     let entry = b.create_block();
     b.append_block_params_for_function_params(entry);
@@ -615,20 +574,13 @@ fn build_decode_row_body(
         (word_count as u32) * 8,
         3,
     ));
-    let val_i64_slot =
-        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-    let val_f64_slot =
-        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-    let val_bool_slot =
-        b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+    let value_slot = scratch_slot(&mut b);
 
     let pos_addr = b.ins().stack_addr(ptr_ty, pos_slot, 0);
     let key_ptr_addr = b.ins().stack_addr(ptr_ty, key_ptr_slot, 0);
     let key_len_addr = b.ins().stack_addr(ptr_ty, key_len_slot, 0);
     let seen_addr = b.ins().stack_addr(ptr_ty, seen_slot, 0);
-    let val_i64_addr = b.ins().stack_addr(ptr_ty, val_i64_slot, 0);
-    let val_f64_addr = b.ins().stack_addr(ptr_ty, val_f64_slot, 0);
-    let val_bool_addr = b.ins().stack_addr(ptr_ty, val_bool_slot, 0);
+    let value_addr = b.ins().stack_addr(ptr_ty, value_slot, 0);
 
     let zero_ptr = b.ins().iconst(ptr_ty, 0);
     b.ins().stack_store(ptr_ty, zero_ptr, pos_slot, 0);
@@ -722,7 +674,7 @@ fn build_decode_row_body(
     b.seal_block(dispatch_block);
     let key_ptr = b.ins().stack_load(ptr_ty, ptr_ty, key_ptr_slot, 0);
     let key_len = b.ins().stack_load(ptr_ty, ptr_ty, key_len_slot, 0);
-    let disp_call = b.ins().call(rt.dispatch, &[key_ptr, key_len]);
+    let disp_call = b.ins().call(dispatch, &[key_ptr, key_len]);
     let field_idx_val = b.inst_results(disp_call)[0];
 
     let unknown_block = b.create_block();
@@ -749,229 +701,51 @@ fn build_decode_row_body(
         let word_off = ((f.index / 64) as i32) * 8;
         let bit_mask = (1_u64 << (f.index % 64)) as i64;
 
-        if let Some((min_opt, max_opt)) = f.kind.inline_i64_bounds(&f.constraints) {
-            let scan_call = b.ins().call(
-                rt.scan_i64,
+        let inline = InlineField::of(f);
+        let call = match inline {
+            Some(kernel) => b.ins().call(
+                kernel.scan(rt),
                 &[
-                    input_ptr,
-                    input_len,
-                    pos_addr,
-                    val_i64_addr,
-                    ctx_ptr,
-                    f_idx_i32,
+                    input_ptr, input_len, pos_addr, value_addr, ctx_ptr, f_idx_i32,
                 ],
-            );
-            let tag = b.inst_results(scan_call)[0];
-            let is_err = b.ins().icmp_imm_s(IntCC::SignedLessThan, tag, 0);
-            let ok_blk = b.create_block();
-            b.ins()
-                .brif(is_err, abort_block, &[tag.into()], ok_blk, &[]);
-
-            b.switch_to_block(ok_blk);
-            b.seal_block(ok_blk);
-            let is_null = b.ins().icmp_imm_s(IntCC::Equal, tag, 0);
-            let present_blk = b.create_block();
-            b.ins().brif(is_null, loop_continue, &[], present_blk, &[]);
-
-            b.switch_to_block(present_blk);
-            b.seal_block(present_blk);
-            let cur_mask = b.ins().stack_load(ptr_ty, types::I64, seen_slot, word_off);
-            let new_mask = b.ins().bor_imm_s(cur_mask, bit_mask);
-            b.ins().stack_store(ptr_ty, new_mask, seen_slot, word_off);
-
-            let is_valid_num = b.ins().icmp_imm_s(IntCC::Equal, tag, 1);
-            let check_blk = b.create_block();
-            b.ins()
-                .brif(is_valid_num, check_blk, &[], loop_continue, &[]);
-
-            b.switch_to_block(check_blk);
-            b.seal_block(check_blk);
-            let val = b.ins().stack_load(ptr_ty, types::I64, val_i64_slot, 0);
-            if let Some(lo) = min_opt {
-                let too_low = b.ins().icmp_imm_s(IntCC::SignedLessThan, val, lo);
-                let min_err_blk = b.create_block();
-                let after_min = b.create_block();
-                b.ins().brif(too_low, min_err_blk, &[], after_min, &[]);
-                b.switch_to_block(min_err_blk);
-                b.seal_block(min_err_blk);
-                let lo_val = b.ins().iconst(types::I64, lo);
-                b.ins()
-                    .call(rt.record_i64_min, &[ctx_ptr, f_idx_i32, lo_val]);
-                b.ins().jump(after_min, &[]);
-                b.switch_to_block(after_min);
-                b.seal_block(after_min);
-            }
-            if let Some(hi) = max_opt {
-                let too_high = b.ins().icmp_imm_s(IntCC::SignedGreaterThan, val, hi);
-                let max_err_blk = b.create_block();
-                let after_max = b.create_block();
-                b.ins().brif(too_high, max_err_blk, &[], after_max, &[]);
-                b.switch_to_block(max_err_blk);
-                b.seal_block(max_err_blk);
-                let hi_val = b.ins().iconst(types::I64, hi);
-                b.ins()
-                    .call(rt.record_i64_max, &[ctx_ptr, f_idx_i32, hi_val]);
-                b.ins().jump(after_max, &[]);
-                b.switch_to_block(after_max);
-                b.seal_block(after_max);
-            }
-            let emit_call = b.ins().call(rt.emit_i64, &[ctx_ptr, f_idx_i32, val]);
-            let emit_rc = b.inst_results(emit_call)[0];
-            let emit_failed = b.ins().icmp_imm_s(IntCC::SignedLessThan, emit_rc, 0);
-            b.ins().brif(
-                emit_failed,
-                abort_block,
-                &[emit_rc.into()],
-                loop_continue,
-                &[],
-            );
-        } else if let Some((min_opt, max_opt)) = f.kind.inline_f64_bounds(&f.constraints) {
-            let scan_call = b.ins().call(
-                rt.scan_f64,
-                &[
-                    input_ptr,
-                    input_len,
-                    pos_addr,
-                    val_f64_addr,
-                    ctx_ptr,
-                    f_idx_i32,
-                ],
-            );
-            let tag = b.inst_results(scan_call)[0];
-            let is_err = b.ins().icmp_imm_s(IntCC::SignedLessThan, tag, 0);
-            let ok_blk = b.create_block();
-            b.ins()
-                .brif(is_err, abort_block, &[tag.into()], ok_blk, &[]);
-
-            b.switch_to_block(ok_blk);
-            b.seal_block(ok_blk);
-            let is_null = b.ins().icmp_imm_s(IntCC::Equal, tag, 0);
-            let present_blk = b.create_block();
-            b.ins().brif(is_null, loop_continue, &[], present_blk, &[]);
-
-            b.switch_to_block(present_blk);
-            b.seal_block(present_blk);
-            let cur_mask = b.ins().stack_load(ptr_ty, types::I64, seen_slot, word_off);
-            let new_mask = b.ins().bor_imm_s(cur_mask, bit_mask);
-            b.ins().stack_store(ptr_ty, new_mask, seen_slot, word_off);
-
-            let is_valid_num = b.ins().icmp_imm_s(IntCC::Equal, tag, 1);
-            let check_blk = b.create_block();
-            b.ins()
-                .brif(is_valid_num, check_blk, &[], loop_continue, &[]);
-
-            b.switch_to_block(check_blk);
-            b.seal_block(check_blk);
-            let val = b.ins().stack_load(ptr_ty, types::F64, val_f64_slot, 0);
-            if let Some(lo) = min_opt {
-                let lo_val = b.ins().f64const(lo);
-                let too_low = b.ins().fcmp(FloatCC::LessThan, val, lo_val);
-                let min_err_blk = b.create_block();
-                let after_min = b.create_block();
-                b.ins().brif(too_low, min_err_blk, &[], after_min, &[]);
-                b.switch_to_block(min_err_blk);
-                b.seal_block(min_err_blk);
-                b.ins()
-                    .call(rt.record_f64_min, &[ctx_ptr, f_idx_i32, lo_val]);
-                b.ins().jump(after_min, &[]);
-                b.switch_to_block(after_min);
-                b.seal_block(after_min);
-            }
-            if let Some(hi) = max_opt {
-                let hi_val = b.ins().f64const(hi);
-                let too_high = b.ins().fcmp(FloatCC::GreaterThan, val, hi_val);
-                let max_err_blk = b.create_block();
-                let after_max = b.create_block();
-                b.ins().brif(too_high, max_err_blk, &[], after_max, &[]);
-                b.switch_to_block(max_err_blk);
-                b.seal_block(max_err_blk);
-                b.ins()
-                    .call(rt.record_f64_max, &[ctx_ptr, f_idx_i32, hi_val]);
-                b.ins().jump(after_max, &[]);
-                b.switch_to_block(after_max);
-                b.seal_block(after_max);
-            }
-            let emit_call = b.ins().call(rt.emit_f64, &[ctx_ptr, f_idx_i32, val]);
-            let emit_rc = b.inst_results(emit_call)[0];
-            let emit_failed = b.ins().icmp_imm_s(IntCC::SignedLessThan, emit_rc, 0);
-            b.ins().brif(
-                emit_failed,
-                abort_block,
-                &[emit_rc.into()],
-                loop_continue,
-                &[],
-            );
-        } else if f.kind.is_inline_bool() {
-            let scan_call = b.ins().call(
-                rt.scan_bool,
-                &[
-                    input_ptr,
-                    input_len,
-                    pos_addr,
-                    val_bool_addr,
-                    ctx_ptr,
-                    f_idx_i32,
-                ],
-            );
-            let tag = b.inst_results(scan_call)[0];
-            let is_err = b.ins().icmp_imm_s(IntCC::SignedLessThan, tag, 0);
-            let ok_blk = b.create_block();
-            b.ins()
-                .brif(is_err, abort_block, &[tag.into()], ok_blk, &[]);
-
-            b.switch_to_block(ok_blk);
-            b.seal_block(ok_blk);
-            let is_null = b.ins().icmp_imm_s(IntCC::Equal, tag, 0);
-            let present_blk = b.create_block();
-            b.ins().brif(is_null, loop_continue, &[], present_blk, &[]);
-
-            b.switch_to_block(present_blk);
-            b.seal_block(present_blk);
-            let cur_mask = b.ins().stack_load(ptr_ty, types::I64, seen_slot, word_off);
-            let new_mask = b.ins().bor_imm_s(cur_mask, bit_mask);
-            b.ins().stack_store(ptr_ty, new_mask, seen_slot, word_off);
-
-            let is_valid_bool = b.ins().icmp_imm_s(IntCC::Equal, tag, 1);
-            let emit_blk = b.create_block();
-            b.ins()
-                .brif(is_valid_bool, emit_blk, &[], loop_continue, &[]);
-
-            b.switch_to_block(emit_blk);
-            b.seal_block(emit_blk);
-            let val = b.ins().stack_load(ptr_ty, types::I8, val_bool_slot, 0);
-            let emit_call = b.ins().call(rt.emit_bool, &[ctx_ptr, f_idx_i32, val]);
-            let emit_rc = b.inst_results(emit_call)[0];
-            let emit_failed = b.ins().icmp_imm_s(IntCC::SignedLessThan, emit_rc, 0);
-            b.ins().brif(
-                emit_failed,
-                abort_block,
-                &[emit_rc.into()],
-                loop_continue,
-                &[],
-            );
-        } else {
-            let call = b.ins().call(
+            ),
+            None => b.ins().call(
                 rt.handle_field,
                 &[input_ptr, input_len, pos_addr, ctx_ptr, f_idx_i32],
-            );
-            let rc = b.inst_results(call)[0];
-            let is_err = b.ins().icmp_imm_s(IntCC::SignedLessThan, rc, 0);
-            let ok_blk = b.create_block();
-            b.ins().brif(is_err, abort_block, &[rc.into()], ok_blk, &[]);
+            ),
+        };
+        let tag = b.inst_results(call)[0];
+        let failed = b.ins().icmp_imm_s(IntCC::SignedLessThan, tag, 0);
+        let ok = b.create_block();
+        b.ins().brif(failed, abort_block, &[tag.into()], ok, &[]);
 
-            b.switch_to_block(ok_blk);
-            b.seal_block(ok_blk);
-            let is_present = b.ins().icmp_imm_s(IntCC::Equal, rc, 1);
-            let mark_blk = b.create_block();
-            b.ins().brif(is_present, mark_blk, &[], loop_continue, &[]);
+        b.switch_to_block(ok);
+        b.seal_block(ok);
+        let is_null = b.ins().icmp_imm_s(IntCC::Equal, tag, 0);
+        let present = b.create_block();
+        b.ins().brif(is_null, loop_continue, &[], present, &[]);
 
-            b.switch_to_block(mark_blk);
-            b.seal_block(mark_blk);
-            let cur_mask = b.ins().stack_load(ptr_ty, types::I64, seen_slot, word_off);
-            let new_mask = b.ins().bor_imm_s(cur_mask, bit_mask);
-            b.ins().stack_store(ptr_ty, new_mask, seen_slot, word_off);
+        // A type mismatch (tag 2) counts as seen, but leaves the value
+        // slot unwritten. The generic handler already emitted its value.
+        b.switch_to_block(present);
+        b.seal_block(present);
+        let cur_mask = b.ins().stack_load(ptr_ty, types::I64, seen_slot, word_off);
+        let new_mask = b.ins().bor_imm_s(cur_mask, bit_mask);
+        b.ins().stack_store(ptr_ty, new_mask, seen_slot, word_off);
+        let Some(kernel) = inline else {
             b.ins().jump(loop_continue, &[]);
-        }
+            continue;
+        };
+
+        let valid = b.ins().icmp_imm_s(IntCC::Equal, tag, 1);
+        let emit = b.create_block();
+        b.ins().brif(valid, emit, &[], loop_continue, &[]);
+        b.switch_to_block(emit);
+        b.seal_block(emit);
+        let rc = kernel.emit(&mut b, rt, ctx_ptr, f_idx_i32, ptr_ty, value_slot);
+        let failed = b.ins().icmp_imm_s(IntCC::SignedLessThan, rc, 0);
+        b.ins()
+            .brif(failed, abort_block, &[rc.into()], loop_continue, &[]);
     }
 
     // Unknown field block.
@@ -1041,17 +815,6 @@ fn build_decode_row_body(
 
 // ---- Filter predicate compiler ----
 
-struct FilterImports {
-    is_null: FuncRef,
-    get_i64: FuncRef,
-    get_f64: FuncRef,
-    get_bool: FuncRef,
-    get_u128: FuncRef,
-    cmp_str: FuncRef,
-    in_str: FuncRef,
-    cmp_col_str: FuncRef,
-}
-
 /// Compiles a [`BoundFilterPlan`] into a native short-circuiting predicate
 /// function `ss_eval_filter_<hex>(ctx_ptr) -> i32` (`1` = keep, `0` = drop).
 pub fn emit_filter_module<M: Module>(
@@ -1074,71 +837,7 @@ pub fn emit_filter_module<M: Module>(
     let mut ctx = module.make_context();
     ctx.func.signature = sig;
 
-    let rt = FilterImports {
-        is_null: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_row_is_null",
-            &[ptr_ty, types::I32],
-            &[types::I32],
-        )?,
-        get_i64: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_row_get_i64",
-            &[ptr_ty, types::I32, ptr_ty],
-            &[types::I32],
-        )?,
-        get_f64: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_row_get_f64",
-            &[ptr_ty, types::I32, ptr_ty],
-            &[types::I32],
-        )?,
-        get_bool: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_row_get_bool",
-            &[ptr_ty, types::I32, ptr_ty],
-            &[types::I32],
-        )?,
-        get_u128: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_row_get_u128",
-            &[ptr_ty, types::I32, ptr_ty, ptr_ty],
-            &[types::I32],
-        )?,
-        cmp_str: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_row_cmp_str",
-            &[ptr_ty, types::I32, types::I32, types::I32],
-            &[types::I32],
-        )?,
-        in_str: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_row_in_str",
-            &[
-                ptr_ty,
-                types::I32,
-                types::I32,
-                types::I32,
-                types::I32,
-                types::I32,
-            ],
-            &[types::I32],
-        )?,
-        cmp_col_str: declare_import(
-            module,
-            &mut ctx.func,
-            "ss_rt_row_cmp_col_str",
-            &[ptr_ty, types::I32, types::I32, types::I32],
-            &[types::I32],
-        )?,
-    };
+    let rt = FilterImports::declare(module, &mut ctx.func)?;
 
     let literal_words;
     let mut fb_ctx = FunctionBuilderContext::new();
@@ -1150,22 +849,6 @@ pub fn emit_filter_module<M: Module>(
         b.seal_block(entry);
 
         let ctx_ptr = b.block_params(entry)[0];
-        let scratch_i64 =
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let scratch_i64_rhs =
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let scratch_f64 =
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let scratch_f64_rhs =
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let scratch_bool =
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let scratch_bool_rhs =
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let scratch_u128_hi =
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
-        let scratch_u128_lo =
-            b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
         // The first field of repr(C) FilterContext is the per-binding table.
         let literals = b.ins().load(ptr_ty, MemFlagsData::new(), ctx_ptr, 0);
         let mut slots = FilterSlots {
@@ -1173,14 +856,8 @@ pub fn emit_filter_module<M: Module>(
             next_word: 0,
             ptr_ty,
             ctx_ptr,
-            i64_slot: scratch_i64,
-            i64_slot_rhs: scratch_i64_rhs,
-            f64_slot: scratch_f64,
-            f64_slot_rhs: scratch_f64_rhs,
-            bool_slot: scratch_bool,
-            bool_slot_rhs: scratch_bool_rhs,
-            u128_hi_slot: scratch_u128_hi,
-            u128_lo_slot: scratch_u128_lo,
+            lhs: scratch_slot(&mut b),
+            rhs: scratch_slot(&mut b),
         };
 
         let true_blk = b.create_block();
@@ -1222,14 +899,9 @@ struct FilterSlots {
     next_word: usize,
     ptr_ty: Type,
     ctx_ptr: Value,
-    i64_slot: cranelift_codegen::ir::StackSlot,
-    i64_slot_rhs: cranelift_codegen::ir::StackSlot,
-    f64_slot: cranelift_codegen::ir::StackSlot,
-    f64_slot_rhs: cranelift_codegen::ir::StackSlot,
-    bool_slot: cranelift_codegen::ir::StackSlot,
-    bool_slot_rhs: cranelift_codegen::ir::StackSlot,
-    u128_hi_slot: cranelift_codegen::ir::StackSlot,
-    u128_lo_slot: cranelift_codegen::ir::StackSlot,
+    // One predicate at a time: two primitive operands, or one UUID's halves.
+    lhs: StackSlot,
+    rhs: StackSlot,
 }
 
 impl FilterSlots {
@@ -1240,6 +912,131 @@ impl FilterSlots {
         self.next_word += 1;
         b.ins().load(ty, MemFlagsData::new(), self.literals, offset)
     }
+
+    // Emit the call only. Its output slot is uninitialized on the null path.
+    fn read(
+        &self,
+        b: &mut FunctionBuilder<'_>,
+        get: FuncRef,
+        col: usize,
+        slot: StackSlot,
+    ) -> Value {
+        let index = b.ins().iconst(types::I32, col as i64);
+        let out = b.ins().stack_addr(self.ptr_ty, slot, 0);
+        let call = b.ins().call(get, &[self.ctx_ptr, index, out]);
+        b.inst_results(call)[0]
+    }
+
+    fn primitive(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        rt: &FilterImports,
+        kind: Primitive,
+        col: usize,
+        test: Predicate,
+        (yes, no): (Block, Block),
+    ) {
+        let get = match kind {
+            Primitive::I64 => rt.get_i64,
+            Primitive::F64 => rt.get_f64,
+            Primitive::Bool => rt.get_bool,
+        };
+        let present = self.read(b, get, col, self.lhs);
+        match test {
+            Predicate::Columns(CmpOp::Ne, rhs) => {
+                // IS DISTINCT FROM: a single null matches, two nulls do not.
+                let other = self.read(b, get, rhs, self.rhs);
+                let some = b.create_block();
+                let null = b.create_block();
+                b.ins().brif(present, some, &[], null, &[]);
+                b.switch_to_block(null);
+                b.seal_block(null);
+                b.ins().brif(other, yes, &[], no, &[]);
+                b.switch_to_block(some);
+                b.seal_block(some);
+                require(b, other, yes);
+            }
+            Predicate::Columns(_, rhs) => {
+                // Skip the right operand entirely when the left is null.
+                require(b, present, no);
+                let other = self.read(b, get, rhs, self.rhs);
+                require(b, other, no);
+            }
+            Predicate::Compare(op) => require(b, present, if op.keeps_null() { yes } else { no }),
+            Predicate::Between => require(b, present, no),
+            Predicate::In(_, negate) => require(b, present, if negate { yes } else { no }),
+        }
+        let value = b.ins().stack_load(self.ptr_ty, kind.ty(), self.lhs, 0);
+        let matched = match test {
+            Predicate::Columns(op, _) => {
+                let rhs = b.ins().stack_load(self.ptr_ty, kind.ty(), self.rhs, 0);
+                kind.compare(b, op, value, rhs)
+            }
+            Predicate::Compare(op) => {
+                let rhs = match kind {
+                    Primitive::Bool => {
+                        let word = self.literal(b, types::I64);
+                        b.ins().ireduce(types::I8, word)
+                    }
+                    _ => self.literal(b, kind.ty()),
+                };
+                kind.compare(b, op, value, rhs)
+            }
+            Predicate::Between => {
+                let lo = self.literal(b, kind.ty());
+                let ge = kind.compare(b, CmpOp::Gte, value, lo);
+                require(b, ge, no);
+                let hi = self.literal(b, kind.ty());
+                kind.compare(b, CmpOp::Lte, value, hi)
+            }
+            Predicate::In(count, negate) => {
+                let (hit, miss) = if negate { (no, yes) } else { (yes, no) };
+                for _ in 0..count {
+                    let target = self.literal(b, kind.ty());
+                    let different = kind.compare(b, CmpOp::Ne, value, target);
+                    require(b, different, hit);
+                }
+                b.ins().jump(miss, &[]);
+                return;
+            }
+        };
+        b.ins().brif(matched, yes, &[], no, &[]);
+    }
+
+    fn uuid(
+        &self,
+        b: &mut FunctionBuilder<'_>,
+        rt: &FilterImports,
+        col: usize,
+        null: Block,
+    ) -> (Value, Value) {
+        let index = b.ins().iconst(types::I32, col as i64);
+        let hi = b.ins().stack_addr(self.ptr_ty, self.lhs, 0);
+        let lo = b.ins().stack_addr(self.ptr_ty, self.rhs, 0);
+        let call = b.ins().call(rt.get_u128, &[self.ctx_ptr, index, hi, lo]);
+        let present = b.inst_results(call)[0];
+        require(b, present, null);
+        (
+            b.ins().stack_load(self.ptr_ty, types::I64, self.lhs, 0),
+            b.ins().stack_load(self.ptr_ty, types::I64, self.rhs, 0),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Predicate {
+    Compare(CmpOp),
+    Columns(CmpOp, usize),
+    Between,
+    In(usize, bool),
+}
+
+// Continue emitting on success only, branching directly to `otherwise` on failure.
+fn require(b: &mut FunctionBuilder<'_>, condition: Value, otherwise: Block) {
+    let next = b.create_block();
+    b.ins().brif(condition, next, &[], otherwise, &[]);
+    b.switch_to_block(next);
+    b.seal_block(next);
 }
 
 #[allow(clippy::cognitive_complexity)]
@@ -1248,9 +1045,12 @@ fn emit_filter_branch(
     rt: &FilterImports,
     slots: &mut FilterSlots,
     node: &BoundFilterNode,
-    true_blk: cranelift_codegen::ir::Block,
-    false_blk: cranelift_codegen::ir::Block,
+    true_blk: Block,
+    false_blk: Block,
 ) {
+    let mut primitive =
+        |kind, col, op| slots.primitive(b, rt, kind, col, op, (true_blk, false_blk));
+    let equality = |negate| if negate { CmpOp::Ne } else { CmpOp::Eq };
     match node {
         BoundFilterNode::ConstBool(true) => {
             b.ins().jump(true_blk, &[]);
@@ -1295,156 +1095,25 @@ fn emit_filter_branch(
             b.ins().brif(matched, true_blk, &[], false_blk, &[]);
         }
         BoundFilterNode::CmpI64 { col, op, .. } => {
-            let col_v = b.ins().iconst(types::I32, *col as i64);
-            let out_addr = b.ins().stack_addr(slots.ptr_ty, slots.i64_slot, 0);
-            let call = b.ins().call(rt.get_i64, &[slots.ctx_ptr, col_v, out_addr]);
-            let present = b.inst_results(call)[0];
-            let cmp_blk = b.create_block();
-            let null_target = if op.keeps_null() { true_blk } else { false_blk };
-            b.ins().brif(present, cmp_blk, &[], null_target, &[]);
-            b.switch_to_block(cmp_blk);
-            b.seal_block(cmp_blk);
-            let val = b
-                .ins()
-                .stack_load(slots.ptr_ty, types::I64, slots.i64_slot, 0);
-            let cc = match op {
-                CmpOp::Eq => IntCC::Equal,
-                CmpOp::Ne => IntCC::NotEqual,
-                CmpOp::Gt => IntCC::SignedGreaterThan,
-                CmpOp::Gte => IntCC::SignedGreaterThanOrEqual,
-                CmpOp::Lt => IntCC::SignedLessThan,
-                CmpOp::Lte => IntCC::SignedLessThanOrEqual,
-            };
-            let rhs = slots.literal(b, types::I64);
-            let matched = b.ins().icmp(cc, val, rhs);
-            b.ins().brif(matched, true_blk, &[], false_blk, &[]);
+            primitive(Primitive::I64, *col, Predicate::Compare(*op))
+        }
+        BoundFilterNode::CmpF64 { col, op, .. } => {
+            primitive(Primitive::F64, *col, Predicate::Compare(*op))
+        }
+        BoundFilterNode::EqBool { col, negate, .. } => {
+            primitive(Primitive::Bool, *col, Predicate::Compare(equality(*negate)))
         }
         BoundFilterNode::BetweenI64 { col, .. } => {
-            let col_v = b.ins().iconst(types::I32, *col as i64);
-            let out_addr = b.ins().stack_addr(slots.ptr_ty, slots.i64_slot, 0);
-            let call = b.ins().call(rt.get_i64, &[slots.ctx_ptr, col_v, out_addr]);
-            let present = b.inst_results(call)[0];
-            let cmp_blk = b.create_block();
-            b.ins().brif(present, cmp_blk, &[], false_blk, &[]);
-            b.switch_to_block(cmp_blk);
-            b.seal_block(cmp_blk);
-            let val = b
-                .ins()
-                .stack_load(slots.ptr_ty, types::I64, slots.i64_slot, 0);
-            let lo = slots.literal(b, types::I64);
-            let ge_lo = b.ins().icmp(IntCC::SignedGreaterThanOrEqual, val, lo);
-            let hi_blk = b.create_block();
-            b.ins().brif(ge_lo, hi_blk, &[], false_blk, &[]);
-            b.switch_to_block(hi_blk);
-            b.seal_block(hi_blk);
-            let hi = slots.literal(b, types::I64);
-            let le_hi = b.ins().icmp(IntCC::SignedLessThanOrEqual, val, hi);
-            b.ins().brif(le_hi, true_blk, &[], false_blk, &[]);
+            primitive(Primitive::I64, *col, Predicate::Between)
+        }
+        BoundFilterNode::BetweenF64 { col, .. } => {
+            primitive(Primitive::F64, *col, Predicate::Between)
         }
         BoundFilterNode::InI64 {
             col,
             values,
             negate,
-        } => {
-            let col_v = b.ins().iconst(types::I32, *col as i64);
-            let out_addr = b.ins().stack_addr(slots.ptr_ty, slots.i64_slot, 0);
-            let call = b.ins().call(rt.get_i64, &[slots.ctx_ptr, col_v, out_addr]);
-            let present = b.inst_results(call)[0];
-            let cmp_blk = b.create_block();
-            let (hit_target, miss_target, null_target) = if *negate {
-                (false_blk, true_blk, true_blk)
-            } else {
-                (true_blk, false_blk, false_blk)
-            };
-            b.ins().brif(present, cmp_blk, &[], null_target, &[]);
-            b.switch_to_block(cmp_blk);
-            b.seal_block(cmp_blk);
-            let val = b
-                .ins()
-                .stack_load(slots.ptr_ty, types::I64, slots.i64_slot, 0);
-            for idx in 0..values.len() {
-                let target = slots.literal(b, types::I64);
-                let eq = b.ins().icmp(IntCC::Equal, val, target);
-                if idx + 1 == values.len() {
-                    b.ins().brif(eq, hit_target, &[], miss_target, &[]);
-                } else {
-                    let next_blk = b.create_block();
-                    b.ins().brif(eq, hit_target, &[], next_blk, &[]);
-                    b.switch_to_block(next_blk);
-                    b.seal_block(next_blk);
-                }
-            }
-        }
-        BoundFilterNode::CmpF64 { col, op, .. } => {
-            let col_v = b.ins().iconst(types::I32, *col as i64);
-            let out_addr = b.ins().stack_addr(slots.ptr_ty, slots.f64_slot, 0);
-            let call = b.ins().call(rt.get_f64, &[slots.ctx_ptr, col_v, out_addr]);
-            let present = b.inst_results(call)[0];
-            let cmp_blk = b.create_block();
-            let null_target = if op.keeps_null() { true_blk } else { false_blk };
-            b.ins().brif(present, cmp_blk, &[], null_target, &[]);
-            b.switch_to_block(cmp_blk);
-            b.seal_block(cmp_blk);
-            let val = b
-                .ins()
-                .stack_load(slots.ptr_ty, types::F64, slots.f64_slot, 0);
-            let rhs = slots.literal(b, types::F64);
-            let cc = match op {
-                CmpOp::Eq => FloatCC::Equal,
-                CmpOp::Ne => FloatCC::NotEqual,
-                CmpOp::Gt => FloatCC::GreaterThan,
-                CmpOp::Gte => FloatCC::GreaterThanOrEqual,
-                CmpOp::Lt => FloatCC::LessThan,
-                CmpOp::Lte => FloatCC::LessThanOrEqual,
-            };
-            let matched = b.ins().fcmp(cc, val, rhs);
-            b.ins().brif(matched, true_blk, &[], false_blk, &[]);
-        }
-        BoundFilterNode::BetweenF64 { col, .. } => {
-            let col_v = b.ins().iconst(types::I32, *col as i64);
-            let out_addr = b.ins().stack_addr(slots.ptr_ty, slots.f64_slot, 0);
-            let call = b.ins().call(rt.get_f64, &[slots.ctx_ptr, col_v, out_addr]);
-            let present = b.inst_results(call)[0];
-            let cmp_blk = b.create_block();
-            b.ins().brif(present, cmp_blk, &[], false_blk, &[]);
-            b.switch_to_block(cmp_blk);
-            b.seal_block(cmp_blk);
-            let val = b
-                .ins()
-                .stack_load(slots.ptr_ty, types::F64, slots.f64_slot, 0);
-            let lo_v = slots.literal(b, types::F64);
-            let ge_lo = b.ins().fcmp(FloatCC::GreaterThanOrEqual, val, lo_v);
-            let hi_blk = b.create_block();
-            b.ins().brif(ge_lo, hi_blk, &[], false_blk, &[]);
-            b.switch_to_block(hi_blk);
-            b.seal_block(hi_blk);
-            let hi_v = slots.literal(b, types::F64);
-            let le_hi = b.ins().fcmp(FloatCC::LessThanOrEqual, val, hi_v);
-            b.ins().brif(le_hi, true_blk, &[], false_blk, &[]);
-        }
-        BoundFilterNode::EqBool { col, negate, .. } => {
-            let col_v = b.ins().iconst(types::I32, *col as i64);
-            let out_addr = b.ins().stack_addr(slots.ptr_ty, slots.bool_slot, 0);
-            let call = b.ins().call(rt.get_bool, &[slots.ctx_ptr, col_v, out_addr]);
-            let present = b.inst_results(call)[0];
-            let cmp_blk = b.create_block();
-            let null_target = if *negate { true_blk } else { false_blk };
-            b.ins().brif(present, cmp_blk, &[], null_target, &[]);
-            b.switch_to_block(cmp_blk);
-            b.seal_block(cmp_blk);
-            let val = b
-                .ins()
-                .stack_load(slots.ptr_ty, types::I8, slots.bool_slot, 0);
-            let cc = if *negate {
-                IntCC::NotEqual
-            } else {
-                IntCC::Equal
-            };
-            let word = slots.literal(b, types::I64);
-            let rhs = b.ins().ireduce(types::I8, word);
-            let matched = b.ins().icmp(cc, val, rhs);
-            b.ins().brif(matched, true_blk, &[], false_blk, &[]);
-        }
+        } => primitive(Primitive::I64, *col, Predicate::In(values.len(), *negate)),
         BoundFilterNode::CmpStr {
             col,
             op,
@@ -1498,14 +1167,16 @@ fn emit_filter_branch(
             );
         }
         BoundFilterNode::CmpColI64 { lhs, op, rhs } => {
-            emit_cmp_col_i64(b, rt, slots, *lhs, *op, *rhs, true_blk, false_blk);
+            primitive(Primitive::I64, *lhs, Predicate::Columns(*op, *rhs))
         }
         BoundFilterNode::CmpColF64 { lhs, op, rhs } => {
-            emit_cmp_col_f64(b, rt, slots, *lhs, *op, *rhs, true_blk, false_blk);
+            primitive(Primitive::F64, *lhs, Predicate::Columns(*op, *rhs))
         }
-        BoundFilterNode::CmpColBool { lhs, rhs, negate } => {
-            emit_cmp_col_bool(b, rt, slots, *lhs, *rhs, *negate, true_blk, false_blk);
-        }
+        BoundFilterNode::CmpColBool { lhs, rhs, negate } => primitive(
+            Primitive::Bool,
+            *lhs,
+            Predicate::Columns(equality(*negate), *rhs),
+        ),
         BoundFilterNode::CmpColStr { lhs, op, rhs } => {
             let lhs_v = b.ins().iconst(types::I32, *lhs as i64);
             let op_v = b.ins().iconst(types::I32, i64::from(op.tag()));
@@ -1526,28 +1197,11 @@ fn emit_cmp_uuid(
     slots: &mut FilterSlots,
     col: usize,
     op: CmpOp,
-    true_blk: cranelift_codegen::ir::Block,
-    false_blk: cranelift_codegen::ir::Block,
+    true_blk: Block,
+    false_blk: Block,
 ) {
-    let col_v = b.ins().iconst(types::I32, col as i64);
-    let hi_addr = b.ins().stack_addr(slots.ptr_ty, slots.u128_hi_slot, 0);
-    let lo_addr = b.ins().stack_addr(slots.ptr_ty, slots.u128_lo_slot, 0);
-    let call = b
-        .ins()
-        .call(rt.get_u128, &[slots.ctx_ptr, col_v, hi_addr, lo_addr]);
-    let present = b.inst_results(call)[0];
-    let cmp_blk = b.create_block();
-    let null_target = if op.keeps_null() { true_blk } else { false_blk };
-    b.ins().brif(present, cmp_blk, &[], null_target, &[]);
-    b.switch_to_block(cmp_blk);
-    b.seal_block(cmp_blk);
-
-    let hi = b
-        .ins()
-        .stack_load(slots.ptr_ty, types::I64, slots.u128_hi_slot, 0);
-    let lo = b
-        .ins()
-        .stack_load(slots.ptr_ty, types::I64, slots.u128_lo_slot, 0);
+    let null = if op.keeps_null() { true_blk } else { false_blk };
+    let (hi, lo) = slots.uuid(b, rt, col, null);
     let rhs_hi = slots.literal(b, types::I64);
     let rhs_lo = slots.literal(b, types::I64);
 
@@ -1601,32 +1255,15 @@ fn emit_in_uuid(
     col: usize,
     count: usize,
     negate: bool,
-    true_blk: cranelift_codegen::ir::Block,
-    false_blk: cranelift_codegen::ir::Block,
+    true_blk: Block,
+    false_blk: Block,
 ) {
-    let col_v = b.ins().iconst(types::I32, col as i64);
-    let hi_addr = b.ins().stack_addr(slots.ptr_ty, slots.u128_hi_slot, 0);
-    let lo_addr = b.ins().stack_addr(slots.ptr_ty, slots.u128_lo_slot, 0);
-    let call = b
-        .ins()
-        .call(rt.get_u128, &[slots.ctx_ptr, col_v, hi_addr, lo_addr]);
-    let present = b.inst_results(call)[0];
-    let cmp_blk = b.create_block();
-    let (hit_target, miss_target, null_target) = if negate {
-        (false_blk, true_blk, true_blk)
+    let (hit_target, miss_target) = if negate {
+        (false_blk, true_blk)
     } else {
-        (true_blk, false_blk, false_blk)
+        (true_blk, false_blk)
     };
-    b.ins().brif(present, cmp_blk, &[], null_target, &[]);
-    b.switch_to_block(cmp_blk);
-    b.seal_block(cmp_blk);
-
-    let hi = b
-        .ins()
-        .stack_load(slots.ptr_ty, types::I64, slots.u128_hi_slot, 0);
-    let lo = b
-        .ins()
-        .stack_load(slots.ptr_ty, types::I64, slots.u128_lo_slot, 0);
+    let (hi, lo) = slots.uuid(b, rt, col, miss_target);
     for idx in 0..count {
         let t_hi = slots.literal(b, types::I64);
         let t_lo = slots.literal(b, types::I64);
@@ -1643,194 +1280,6 @@ fn emit_in_uuid(
             b.seal_block(next_blk);
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_cmp_col_i64(
-    b: &mut FunctionBuilder<'_>,
-    rt: &FilterImports,
-    slots: &FilterSlots,
-    lhs: usize,
-    op: CmpOp,
-    rhs: usize,
-    true_blk: cranelift_codegen::ir::Block,
-    false_blk: cranelift_codegen::ir::Block,
-) {
-    let lhs_v = b.ins().iconst(types::I32, lhs as i64);
-    let lhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.i64_slot, 0);
-    let lhs_call = b.ins().call(rt.get_i64, &[slots.ctx_ptr, lhs_v, lhs_addr]);
-    let lhs_present = b.inst_results(lhs_call)[0];
-
-    let rhs_v = b.ins().iconst(types::I32, rhs as i64);
-    let rhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.i64_slot_rhs, 0);
-
-    let cmp_blk = b.create_block();
-    if op == CmpOp::Ne {
-        let rhs_call = b.ins().call(rt.get_i64, &[slots.ctx_ptr, rhs_v, rhs_addr]);
-        let rhs_present = b.inst_results(rhs_call)[0];
-        let lhs_null_blk = b.create_block();
-        let lhs_some_blk = b.create_block();
-        b.ins()
-            .brif(lhs_present, lhs_some_blk, &[], lhs_null_blk, &[]);
-        b.switch_to_block(lhs_null_blk);
-        b.seal_block(lhs_null_blk);
-        // lhs is null: distinct iff rhs is present.
-        b.ins().brif(rhs_present, true_blk, &[], false_blk, &[]);
-        b.switch_to_block(lhs_some_blk);
-        b.seal_block(lhs_some_blk);
-        // lhs is present: if rhs is null -> distinct (true), else compare values.
-        b.ins().brif(rhs_present, cmp_blk, &[], true_blk, &[]);
-    } else {
-        let load_rhs_blk = b.create_block();
-        b.ins().brif(lhs_present, load_rhs_blk, &[], false_blk, &[]);
-        b.switch_to_block(load_rhs_blk);
-        b.seal_block(load_rhs_blk);
-        let rhs_call = b.ins().call(rt.get_i64, &[slots.ctx_ptr, rhs_v, rhs_addr]);
-        let rhs_present = b.inst_results(rhs_call)[0];
-        b.ins().brif(rhs_present, cmp_blk, &[], false_blk, &[]);
-    }
-
-    b.switch_to_block(cmp_blk);
-    b.seal_block(cmp_blk);
-    let a = b
-        .ins()
-        .stack_load(slots.ptr_ty, types::I64, slots.i64_slot, 0);
-    let c = b
-        .ins()
-        .stack_load(slots.ptr_ty, types::I64, slots.i64_slot_rhs, 0);
-    let cc = match op {
-        CmpOp::Eq => IntCC::Equal,
-        CmpOp::Ne => IntCC::NotEqual,
-        CmpOp::Gt => IntCC::SignedGreaterThan,
-        CmpOp::Gte => IntCC::SignedGreaterThanOrEqual,
-        CmpOp::Lt => IntCC::SignedLessThan,
-        CmpOp::Lte => IntCC::SignedLessThanOrEqual,
-    };
-    let matched = b.ins().icmp(cc, a, c);
-    b.ins().brif(matched, true_blk, &[], false_blk, &[]);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_cmp_col_f64(
-    b: &mut FunctionBuilder<'_>,
-    rt: &FilterImports,
-    slots: &FilterSlots,
-    lhs: usize,
-    op: CmpOp,
-    rhs: usize,
-    true_blk: cranelift_codegen::ir::Block,
-    false_blk: cranelift_codegen::ir::Block,
-) {
-    let lhs_v = b.ins().iconst(types::I32, lhs as i64);
-    let lhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.f64_slot, 0);
-    let lhs_call = b.ins().call(rt.get_f64, &[slots.ctx_ptr, lhs_v, lhs_addr]);
-    let lhs_present = b.inst_results(lhs_call)[0];
-
-    let rhs_v = b.ins().iconst(types::I32, rhs as i64);
-    let rhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.f64_slot_rhs, 0);
-
-    let cmp_blk = b.create_block();
-    if op == CmpOp::Ne {
-        let rhs_call = b.ins().call(rt.get_f64, &[slots.ctx_ptr, rhs_v, rhs_addr]);
-        let rhs_present = b.inst_results(rhs_call)[0];
-        let lhs_null_blk = b.create_block();
-        let lhs_some_blk = b.create_block();
-        b.ins()
-            .brif(lhs_present, lhs_some_blk, &[], lhs_null_blk, &[]);
-        b.switch_to_block(lhs_null_blk);
-        b.seal_block(lhs_null_blk);
-        b.ins().brif(rhs_present, true_blk, &[], false_blk, &[]);
-        b.switch_to_block(lhs_some_blk);
-        b.seal_block(lhs_some_blk);
-        b.ins().brif(rhs_present, cmp_blk, &[], true_blk, &[]);
-    } else {
-        let load_rhs_blk = b.create_block();
-        b.ins().brif(lhs_present, load_rhs_blk, &[], false_blk, &[]);
-        b.switch_to_block(load_rhs_blk);
-        b.seal_block(load_rhs_blk);
-        let rhs_call = b.ins().call(rt.get_f64, &[slots.ctx_ptr, rhs_v, rhs_addr]);
-        let rhs_present = b.inst_results(rhs_call)[0];
-        b.ins().brif(rhs_present, cmp_blk, &[], false_blk, &[]);
-    }
-
-    b.switch_to_block(cmp_blk);
-    b.seal_block(cmp_blk);
-    let a = b
-        .ins()
-        .stack_load(slots.ptr_ty, types::F64, slots.f64_slot, 0);
-    let c = b
-        .ins()
-        .stack_load(slots.ptr_ty, types::F64, slots.f64_slot_rhs, 0);
-    let cc = match op {
-        CmpOp::Eq => FloatCC::Equal,
-        CmpOp::Ne => FloatCC::NotEqual,
-        CmpOp::Gt => FloatCC::GreaterThan,
-        CmpOp::Gte => FloatCC::GreaterThanOrEqual,
-        CmpOp::Lt => FloatCC::LessThan,
-        CmpOp::Lte => FloatCC::LessThanOrEqual,
-    };
-    let matched = b.ins().fcmp(cc, a, c);
-    b.ins().brif(matched, true_blk, &[], false_blk, &[]);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_cmp_col_bool(
-    b: &mut FunctionBuilder<'_>,
-    rt: &FilterImports,
-    slots: &FilterSlots,
-    lhs: usize,
-    rhs: usize,
-    negate: bool,
-    true_blk: cranelift_codegen::ir::Block,
-    false_blk: cranelift_codegen::ir::Block,
-) {
-    let lhs_v = b.ins().iconst(types::I32, lhs as i64);
-    let lhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.bool_slot, 0);
-    let lhs_call = b.ins().call(rt.get_bool, &[slots.ctx_ptr, lhs_v, lhs_addr]);
-    let lhs_present = b.inst_results(lhs_call)[0];
-
-    let rhs_v = b.ins().iconst(types::I32, rhs as i64);
-    let rhs_addr = b.ins().stack_addr(slots.ptr_ty, slots.bool_slot_rhs, 0);
-
-    let cmp_blk = b.create_block();
-    if negate {
-        let rhs_call = b.ins().call(rt.get_bool, &[slots.ctx_ptr, rhs_v, rhs_addr]);
-        let rhs_present = b.inst_results(rhs_call)[0];
-        let lhs_null_blk = b.create_block();
-        let lhs_some_blk = b.create_block();
-        b.ins()
-            .brif(lhs_present, lhs_some_blk, &[], lhs_null_blk, &[]);
-        b.switch_to_block(lhs_null_blk);
-        b.seal_block(lhs_null_blk);
-        b.ins().brif(rhs_present, true_blk, &[], false_blk, &[]);
-        b.switch_to_block(lhs_some_blk);
-        b.seal_block(lhs_some_blk);
-        b.ins().brif(rhs_present, cmp_blk, &[], true_blk, &[]);
-    } else {
-        let load_rhs_blk = b.create_block();
-        b.ins().brif(lhs_present, load_rhs_blk, &[], false_blk, &[]);
-        b.switch_to_block(load_rhs_blk);
-        b.seal_block(load_rhs_blk);
-        let rhs_call = b.ins().call(rt.get_bool, &[slots.ctx_ptr, rhs_v, rhs_addr]);
-        let rhs_present = b.inst_results(rhs_call)[0];
-        b.ins().brif(rhs_present, cmp_blk, &[], false_blk, &[]);
-    }
-
-    b.switch_to_block(cmp_blk);
-    b.seal_block(cmp_blk);
-    let a = b
-        .ins()
-        .stack_load(slots.ptr_ty, types::I8, slots.bool_slot, 0);
-    let c = b
-        .ins()
-        .stack_load(slots.ptr_ty, types::I8, slots.bool_slot_rhs, 0);
-    let cc = if negate {
-        IntCC::NotEqual
-    } else {
-        IntCC::Equal
-    };
-    let matched = b.ins().icmp(cc, a, c);
-    b.ins().brif(matched, true_blk, &[], false_blk, &[]);
 }
 
 fn finalize_function<M: Module>(

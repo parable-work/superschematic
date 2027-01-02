@@ -79,15 +79,7 @@ func (c *Checkouts) StartCheckout(ctx context.Context, id types.IdentityUUID, in
 	if len(checkout.Lines) == 0 {
 		return nil, api.ConflictError("the cart is empty", nil).WithCode("empty_cart")
 	}
-	shipping := input.ShippingAddress
-	address := db.CheckoutAddress{
-		Recipient: shipping.Recipient,
-		Line1:     shipping.Line1,
-		Line2:     shipping.Line2,
-		City:      shipping.City,
-		Postcode:  shipping.Postcode,
-		Country:   shipping.Country,
-	}
+	address := db.CheckoutAddress(input.ShippingAddress)
 	err = c.DB.Transaction(ctx, func(tx orm.TxInterface) error {
 		checkouts := tx.GetCheckoutRepository()
 		if _, err := checkouts.UpdateOne(ctx, id, &orm.CheckoutUpdate{Address: &address}); err != nil {
@@ -319,8 +311,7 @@ func placeOrder(ctx context.Context, database orm.DatabaseInterface, stock *stoc
 	}
 	var address db.ShippingAddress
 	if checkout.Address != nil {
-		a := checkout.Address
-		address = db.ShippingAddress{Recipient: a.Recipient, Line1: a.Line1, Line2: a.Line2, City: a.City, Postcode: a.Postcode, Country: a.Country}
+		address = db.ShippingAddress(*checkout.Address)
 	}
 	held, err := heldLines(ctx, database, checkoutID)
 	if err != nil {

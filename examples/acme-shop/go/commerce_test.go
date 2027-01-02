@@ -368,7 +368,10 @@ func aCheckoutHoldsPaysPlacesAndRefunds(t *testing.T, open commerceDatabase) {
 	orders := sdkFor(t, s.orders.URL, s.token)
 	checkout := s.cart(t, product, 2, &counter, slot)
 	id := checkout.String()
-	started, err := orders.CheckoutsNamespace.StartCheckout(ctx, id, types.StartCheckoutInput{ShippingAddress: address})
+	shipping := address
+	phone := db.ContactPhoneNumber("+442079460123")
+	shipping.Phone = &phone
+	started, err := orders.CheckoutsNamespace.StartCheckout(ctx, id, types.StartCheckoutInput{ShippingAddress: shipping})
 	if err != nil {
 		t.Fatalf("StartCheckout: %v", err)
 	}
@@ -445,6 +448,9 @@ func aCheckoutHoldsPaysPlacesAndRefunds(t *testing.T, open commerceDatabase) {
 	order, err := s.database.GetOrderRepository().GetOne(ctx, *placed.OrderId, nil)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if order.ShippingAddress.Phone == nil || *order.ShippingAddress.Phone != phone {
+		t.Fatal("the checkout did not carry the shipping phone through to the order")
 	}
 	lines, _, err := s.database.GetOrderLineRepository().FindMany(ctx, &orm.OrderLineFilter{OrderID: &orm.UUIDFilter{Eq: order.Id}}, &orm.OrderLineFindOptions{Fields: orm.OrderLineFields{}.All()})
 	if err != nil {

@@ -134,6 +134,7 @@ fn translate_plan_preserves_multi_platform_profiles_sections_and_inherited_servi
         "version": 2,
         "keyVersion": "4:sha256",
         "commit": sha,
+        "base": "6".repeat(64),
         "order": [
             "build-darwin-arm64",
             "build-linux-amd64",
@@ -143,6 +144,7 @@ fn translate_plan_preserves_multi_platform_profiles_sections_and_inherited_servi
         "tasks": {
             "build-darwin-arm64": {
                 "workHash": "1".repeat(64),
+                "baseWorkHash": "5".repeat(64),
                 "key": "a".repeat(64),
                 "inputs": [],
                 "sourceTask": "build",
@@ -224,6 +226,8 @@ fn translate_plan_preserves_multi_platform_profiles_sections_and_inherited_servi
     let submitted = translate_plan(&plan, &file, &test_runner_config(), &claim)
         .expect("translate multi-platform plan");
     assert_eq!(submitted.tasks.len(), 4);
+    assert_eq!(submitted.tasks[0].base_work_hash, Some("5".repeat(64)));
+    assert!(submitted.tasks[1].base_work_hash.is_none());
 
     assert_darwin_task(&submitted.tasks[0], darwin_tc);
     assert_linux_amd64_task(&submitted.tasks[1], linux_amd64_img);

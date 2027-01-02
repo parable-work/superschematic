@@ -3,6 +3,7 @@
 // a thumbnail of a greyscale PGM image, the simplest image format there is,
 // by averaging blocks of pixels. A processor for PDFs, photos and video
 // implements the same two operations over a library or a service.
+import { DEFAULT_MAX_IMAGE_PIXELS } from '@superschematic/http-runtime';
 import {
   defineProvider,
   readsMediaType,
@@ -21,8 +22,9 @@ export interface Greymap {
   readonly pixels: Uint8Array;
 }
 
-/** Reads a PGM image, P2 (ASCII) or P5 (binary), of up to 255 levels. */
+/** Reads a PGM image, P2 (ASCII) or P5 (binary), of up to 255 levels and the runtime image size limit. */
 export function readPgm(bytes: Uint8Array): Greymap {
+  const decoder = new TextDecoder();
   let at = 0;
   const token = (): string => {
     for (;;) {
@@ -32,22 +34,40 @@ export function readPgm(bytes: Uint8Array): Greymap {
     }
     const start = at;
     while (at < bytes.length && !/\s/u.test(String.fromCharCode(bytes[at]!))) at++;
-    return new TextDecoder().decode(bytes.subarray(start, at));
+    return decoder.decode(bytes.subarray(start, at));
   };
   const magic = token();
   if (magic !== 'P2' && magic !== 'P5') throw new Error(`text-preview: ${magic || 'no header'} is no PGM image`);
-  const width = Number(token());
-  const height = Number(token());
-  const max = Number(token());
+  const integer = (): number => {
+    const raw = token();
+    return /^\+?\d+$/u.test(raw) ? Number(raw) : NaN;
+  };
+  const width = integer();
+  const height = integer();
+  const max = integer();
   if (!(width > 0 && height > 0 && max > 0 && max < 256)) throw new Error('text-preview: the PGM header is not a size and levels under 256');
-  const pixels = new Uint8Array(width * height);
+  if (width > DEFAULT_MAX_IMAGE_PIXELS / height) throw new Error('text-preview: the PGM exceeds the pixel limit');
+  const count = width * height;
+  // P5 needs one separator then a byte per pixel. P2 needs at least one
+  // separator and one digit per pixel, even without comments.
+  const remaining = bytes.length - at;
+  if (magic === 'P5' ? remaining <= count : remaining / 2 < count) throw new Error('text-preview: truncated PGM');
+  const pixels = new Uint8Array(count);
   if (magic === 'P5') {
-    at++;
-    pixels.set(bytes.subarray(at, at + pixels.length));
+    pixels.set(bytes.subarray(at + 1, at + 1 + count));
   } else {
-    for (let i = 0; i < pixels.length; i++) pixels[i] = Number(token());
+    for (let i = 0; i < count; i++) {
+      const value = integer();
+      if (!(value >= 0 && value <= max)) throw new Error('text-preview: invalid PGM sample');
+      pixels[i] = value;
+    }
   }
-  if (max !== 255) for (let i = 0; i < pixels.length; i++) pixels[i] = Math.round((pixels[i]! * 255) / max);
+  if (max !== 255) {
+    for (let i = 0; i < count; i++) {
+      if (pixels[i]! > max) throw new Error('text-preview: invalid PGM sample');
+      pixels[i] = Math.round((pixels[i]! * 255) / max);
+    }
+  }
   return { width, height, pixels };
 }
 

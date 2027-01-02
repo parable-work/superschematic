@@ -21,6 +21,7 @@ mod pattern;
 
 pub use canonical::{canonical_json, canonical_json_value, encode_indented};
 pub use digest::{complete_key, digest_image, digest_paths, digest_value, AwaitedValue};
+pub use digest::{digest_paths_with_matches, matched_paths};
 pub use error::Error;
 pub use model::{
     decode_file, decode_plan, platform_slug, split_platform, Await, Family, FamilyAfter,

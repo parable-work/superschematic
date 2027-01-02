@@ -1,8 +1,9 @@
+mod support;
+use support::{run_git, start_server, FakeForge, HttpResponse, TempDir};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,8 +14,6 @@ use superschematic_tasks_runner::{
     ExecutorMode, ForgeClient, GitMode, HealthServer, LocalFileStore, ParsedArgs, Runner,
     RunnerConfig, TasksRunnerEnvConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES, HOST_SANDBOX_LABEL,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
 
 const MAC_TOOLCHAIN: &str =
     "sha256:1111111111111111111111111111111111111111111111111111111111111111";
@@ -23,147 +22,6 @@ const OTHER_TOOLCHAIN: &str =
 const LINUX_IMAGE: &str = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OUT_IMAGE_DIGEST: &str =
     "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "superschematic-tasks-runner-host-{prefix}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-#[derive(Debug, Clone)]
-struct HttpRequest {
-    method: String,
-    path: String,
-    body: Vec<u8>,
-}
-
-struct HttpResponse {
-    status: u16,
-    body: Vec<u8>,
-}
-
-impl HttpResponse {
-    fn json(status: u16, mut value: Value) -> Self {
-        if let Some(obj) = value.as_object_mut() {
-            if obj.contains_key("data") && !obj.contains_key("meta") {
-                obj.insert("meta".into(), json!({ "requestId": "req-host-test" }));
-            }
-        }
-        Self {
-            status,
-            body: serde_json::to_vec(&value).expect("serialize json"),
-        }
-    }
-}
-
-async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpRequest> {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let mut lines = head.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let path = parts.next()?.to_string();
-    let mut content_len: usize = 0;
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0);
-            }
-        }
-    }
-    let mut body = buf[header_end + 4..].to_vec();
-    while body.len() < content_len {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_len);
-    Some(HttpRequest { method, path, body })
-}
-
-async fn start_server<F>(handler: F) -> String
-where
-    F: Fn(HttpRequest) -> HttpResponse + Send + Sync + 'static,
-{
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("local_addr");
-    let handler = Arc::new(handler);
-    tokio::spawn(async move {
-        while let Ok((mut stream, _)) = listener.accept().await {
-            let h = Arc::clone(&handler);
-            tokio::spawn(async move {
-                let Some(req) = read_http_request(&mut stream).await else {
-                    return;
-                };
-                let resp = h(req);
-                let reason = match resp.status {
-                    200 => "OK",
-                    201 => "Created",
-                    400 => "Bad Request",
-                    404 => "Not Found",
-                    _ => "Error",
-                };
-                let head = format!(
-                    "HTTP/1.1 {} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    resp.status,
-                    resp.body.len()
-                );
-                let _ = stream.write_all(head.as_bytes()).await;
-                let _ = stream.write_all(&resp.body).await;
-            });
-        }
-    });
-    format!("http://{addr}")
-}
-
-fn run_git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?} in {} failed: {}",
-        dir.display(),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 /// Initializes a local bare repository with a `main` base commit and a `feature`
 /// head commit containing `ci/tasks.json`. Returns `(bare_dir, base_sha, head_sha)`.
@@ -569,15 +427,12 @@ async fn host_executor_end_to_end_plan_build_and_consumer_with_uses_and_outputs(
     let forge_url = start_server(move |req| {
         let mut st = st_srv.lock().unwrap();
         let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-        match (req.method.as_str(), req.path.as_str()) {
+        match (req.method.as_str(), req.target.as_str()) {
             ("POST", "/api/runners/register") => {
                 st.registered.push(body_json);
                 HttpResponse::json(201, json!({ "data": { "id": "runner-mac-1" } }))
             }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/plan") => {
                 st.plan_reports.push((p.to_string(), body_json));
                 HttpResponse::json(
@@ -738,17 +593,13 @@ async fn host_executor_fails_closed_on_ineligible_claims_and_reports_errored() {
     let forge_url = start_server(move |req| {
         let mut st = st_srv.lock().unwrap();
         let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "runner-fc" } }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/runners/register") => FakeForge::registered("runner-fc"),
             ("POST", p) if p.ends_with("/report") => {
                 st.check_reports.push((p.to_string(), body_json));
                 HttpResponse::json(200, json!({ "data": { "id": "ok" } }))
             }
-            ("POST", p) if p.ends_with("/heartbeat") => {
-                HttpResponse::json(200, json!({ "data": { "ok": true } }))
-            }
+            ("POST", p) if p.ends_with("/heartbeat") => FakeForge::heartbeat(),
             _ => HttpResponse::json(404, json!({ "error": "not found" })),
         }
     })
@@ -912,14 +763,9 @@ async fn host_executor_timeout_kills_process_group_and_cleans_workspace() {
     let forge_url = start_server(move |req| {
         let mut st = st_srv.lock().unwrap();
         let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "runner-timeout" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/runners/register") => FakeForge::registered("runner-timeout"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/report") => {
                 st.check_reports.push((p.to_string(), body_json));
                 HttpResponse::json(200, json!({ "data": { "id": "ok" } }))
@@ -1027,14 +873,9 @@ async fn host_executor_renews_lease_and_reports_nonzero_exit_as_failed() {
     let forge_url = start_server(move |req| {
         let mut st = st_srv.lock().unwrap();
         let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "runner-fail" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/runners/register") => FakeForge::registered("runner-fail"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/report") => {
                 st.check_reports.push((p.to_string(), body_json));
                 HttpResponse::json(200, json!({ "data": { "id": "ok" } }))
@@ -1123,14 +964,9 @@ async fn host_executor_runs_concurrent_checks_on_same_repo_in_isolated_workspace
     let forge_url = start_server(move |req| {
         let mut st = st_srv.lock().unwrap();
         let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "runner-par" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/runners/register") => FakeForge::registered("runner-par"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/report") => {
                 st.check_reports.push((p.to_string(), body_json));
                 HttpResponse::json(200, json!({ "data": { "id": "ok" } }))
@@ -1241,14 +1077,9 @@ async fn host_executor_interleaves_stdout_and_stderr_chronologically_in_summary(
     let forge_url = start_server(move |req| {
         let mut st = st_srv.lock().unwrap();
         let body_json: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "runner-interleave" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.claims.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/runners/register") => FakeForge::registered("runner-interleave"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.claims),
             ("POST", p) if p.ends_with("/report") => {
                 st.check_reports.push((p.to_string(), body_json));
                 HttpResponse::json(200, json!({ "data": { "id": "ok" } }))
@@ -1301,4 +1132,79 @@ async fn host_executor_interleaves_stdout_and_stderr_chronologically_in_summary(
             && pos_stdout_assert < pos_stderr_final,
         "expected chronological stdout/stderr ordering in summary: {summary}"
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn plan_store_failure_reports_error_without_submitting_unrecoverable_plan() {
+    use std::os::unix::fs::PermissionsExt;
+    use superschematic_tasks_runner::forge::CheckClaim;
+
+    let root = TempDir::new("plan-store-failure");
+    let tasks = json!({
+        "version": 2, "platform": "darwin/arm64", "toolchain": MAC_TOOLCHAIN,
+        "tasks": {
+            "build": {
+                "run": ["echo", "build"],
+                "hermetic": false,
+                "inputs": [{"kind": "path", "spec": {"paths": ["src.txt"]}}]
+            }
+        }
+    });
+    let (origin, base, head) = init_test_repo(root.path(), &tasks.to_string());
+    let plan = json!({
+        "version": 2, "commit": head, "keyVersion": "4:sha1", "order": ["build"],
+        "tasks": {
+            "build": {
+                "workHash": "a".repeat(64),
+                "key": null,
+                "platform": "darwin/arm64",
+                "toolchain": MAC_TOOLCHAIN,
+                "inputs": []
+            }
+        }
+    });
+    let command = root.path().join("plan");
+    fs::write(&command, format!("#!/bin/sh\nprintf '%s\\n' '{plan}'\n")).unwrap();
+    fs::set_permissions(&command, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let reports = Arc::new(Mutex::new(Vec::new()));
+    let received = Arc::clone(&reports);
+    let url = start_server(move |req| {
+        let body: Value = serde_json::from_slice(&req.body).unwrap();
+        received.lock().unwrap().push((req.path.clone(), body));
+        HttpResponse::json(200, json!({"data":{"id":"reported"}}))
+    })
+    .await;
+    let store = root.path().join("store");
+    fs::create_dir_all(&store).unwrap();
+    // A regular file in place of the plans directory fails even as root.
+    fs::write(store.join("plans"), b"unavailable").unwrap();
+    let work = root.path().join("work");
+    let runner = Runner::new(host_runner_config(
+        url,
+        &store,
+        &work,
+        command.to_string_lossy().into_owned(),
+        Some(MAC_TOOLCHAIN.into()),
+    ))
+    .unwrap();
+    let claim: CheckClaim = serde_json::from_value(json!({
+        "check":{"id":"plan-check","name":"plan","pipelineRunId":"pipeline","sha":head},
+        "repository":"demo","gitCloneUrl":format!("file://{}",origin.display()),
+        "sha":head,"baseRef":"main","baseSha":base,"toolchain":MAC_TOOLCHAIN,
+        "platform":"darwin/arm64","leaseToken":"lease","timeoutSeconds":10
+    }))
+    .unwrap();
+    let err = runner.execute_claimed_check(&claim).await.unwrap_err();
+    assert!(
+        matches!(&err, superschematic_tasks_runner::Error::Io(e) if e.kind() == std::io::ErrorKind::AlreadyExists),
+        "{err}"
+    );
+    let reports = reports.lock().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].0.ends_with("/report"));
+    assert_eq!(reports[0].1["result"], "errored");
+    assert_eq!(reports[0].1["evidence"]["sandbox"], HOST_SANDBOX_LABEL);
+    assert_eq!(fs::read_dir(work).unwrap().count(), 0);
 }

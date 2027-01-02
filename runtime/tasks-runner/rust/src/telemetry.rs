@@ -609,6 +609,24 @@ impl Telemetry {
         });
     }
 
+    /// Start a named check phase. Its span and metric use the same clock
+    /// and result on the host and in a sandbox.
+    pub(crate) fn phase<'a>(
+        &'a self,
+        name: &'static str,
+        parent: Option<&TraceContext>,
+        pool: &'a str,
+    ) -> Phase<'a> {
+        Phase {
+            telemetry: self,
+            span: self.start_span(format!("ci.{name}"), parent),
+            name,
+            pool,
+            hit: false,
+            bytes: 0,
+        }
+    }
+
     /// Records `ci.phase.duration` (histogram, unit `s`).
     pub fn record_phase_duration(
         &self,
@@ -709,6 +727,58 @@ impl Telemetry {
         {
             let _ = tokio::time::timeout(FLUSH_AWAIT_TIMEOUT, done_rx).await;
         }
+    }
+}
+
+pub(crate) struct Phase<'a> {
+    telemetry: &'a Telemetry,
+    pub(crate) span: SpanRecorder,
+    name: &'static str,
+    pool: &'a str,
+    hit: bool,
+    bytes: u64,
+}
+
+impl Phase<'_> {
+    pub(crate) fn cache_hit(&mut self, hit: bool) {
+        self.hit = hit;
+        self.span.set_bool("ci.cache.hit", hit);
+    }
+
+    pub(crate) fn transfer(&mut self, bytes: u64) {
+        self.bytes = bytes;
+        self.span.set_int(
+            "ci.transfer.bytes",
+            i64::try_from(bytes).unwrap_or(i64::MAX),
+        );
+    }
+
+    pub(crate) fn artifacts(&mut self, count: usize, bytes: u64) {
+        self.span.set_int(
+            "ci.artifact.count",
+            i64::try_from(count).unwrap_or(i64::MAX),
+        );
+        self.transfer(bytes);
+    }
+
+    pub(crate) fn finish<T>(
+        mut self,
+        result: Result<T, crate::error::Error>,
+    ) -> Result<T, crate::error::Error> {
+        if let Err(err) = &result {
+            self.span.set_error(err.to_string());
+        } else if self.bytes > 0 {
+            self.telemetry
+                .record_transfer_bytes(self.bytes, self.name, self.hit);
+        }
+        self.telemetry.record_phase_duration(
+            self.span.elapsed_secs(),
+            self.name,
+            self.pool,
+            self.hit,
+        );
+        self.span.end();
+        result
     }
 }
 

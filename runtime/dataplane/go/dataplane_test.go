@@ -3,6 +3,9 @@
 package dataplane_test
 
 import (
+	"bytes"
+	"runtime"
+	"slices"
 	"testing"
 
 	dataplane "github.com/parable-work/superschematic/runtime/dataplane/go"
@@ -265,5 +268,54 @@ func TestCraneliftDataplaneCGOBridge(t *testing.T) {
 	defer childBatch.Close()
 	if childBatch.NumRows() != 3 || childBatch.NumColumns() != 4 {
 		t.Fatalf("child Arrow dims = (%d, %d), want (3, 4)", childBatch.NumRows(), childBatch.NumColumns())
+	}
+}
+
+// Exercise native calls as the last Go use of each handle. A deferred Close
+// here would itself keep the owner live and hide early finalization.
+func TestNativeHandlesSurviveGC(t *testing.T) {
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				runtime.GC()
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+
+	const rows = 4096
+	data := bytes.Repeat([]byte("{\"slot_key\":\"0\",\"amount_cents\":5}\n"), rows)
+	for range 3 {
+		engine, err := dataplane.NewEngine()
+		if err != nil {
+			t.Fatal(err)
+		}
+		typ, err := engine.CompileArrowJSON([]byte(sampleArrow), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		filter, err := engine.CompileFilterJSON(typ, []byte(`{"cmpI64":{"field":"amount_cents","op":"gt","value":2}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		batch, matched, total, err := typ.DecodeAndFilterJSONLToArrow(filter, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if matched != rows || total != rows || batch.NumRows() != rows {
+			t.Fatalf("got %d matches in %d rows, batch has %d", matched, total, batch.NumRows())
+		}
+		if names := batch.ColumnNames(); !slices.Equal(names, []string{"slot_key", "amount_cents"}) {
+			t.Fatalf("column names: %v", names)
+		}
 	}
 }

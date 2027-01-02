@@ -395,7 +395,7 @@ pub fn translate_plan(
             timeout_seconds: meta.timeout_seconds,
             tier: meta.tier,
             work_hash,
-            base_work_hash: None,
+            base_work_hash: plan_task.base_work_hash.clone(),
             hermetic,
             input_key,
             pre_key,

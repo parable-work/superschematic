@@ -1,195 +1,24 @@
+mod support;
+use support::{hex_sha256, run_git, start_server, FakeForge, FakePods, HttpResponse, TempDir};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::net::TcpListener;
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use superschematic_tasks::{File, Plan};
 use superschematic_tasks_runner::{
     forge, translate_plan, ExecutorMode, ForgeClient, GitMode, LocalFileStore, OutputStore,
     PodsClient, Runner, RunnerConfig, ServiceContainerSpec, ServiceSpec,
     DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "superschematic-tasks-runner-w5a-{prefix}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-#[derive(Debug, Clone)]
-struct HttpRequest {
-    method: String,
-    path: String,
-    headers: BTreeMap<String, String>,
-    body: Vec<u8>,
-}
-
-struct HttpResponse {
-    status: u16,
-    content_type: String,
-    body: Vec<u8>,
-}
-
-impl HttpResponse {
-    fn json(status: u16, mut value: Value) -> Self {
-        if let Some(obj) = value.as_object_mut() {
-            if obj.contains_key("data") && !obj.contains_key("meta") {
-                obj.insert("meta".into(), json!({ "requestId": "req-test" }));
-            }
-        }
-        Self {
-            status,
-            content_type: "application/json".to_string(),
-            body: serde_json::to_vec(&value).expect("serialize json"),
-        }
-    }
-
-    fn bytes(status: u16, content_type: &str, body: Vec<u8>) -> Self {
-        Self {
-            status,
-            content_type: content_type.to_string(),
-            body,
-        }
-    }
-}
-
-async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpRequest> {
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 4096];
-    let header_end = loop {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&tmp[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
-    let mut lines = head.lines();
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let path = parts.next()?.to_string();
-    let mut headers = BTreeMap::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-        }
-    }
-    let content_len: usize = headers
-        .get("content-length")
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    let mut body = buf[header_end + 4..].to_vec();
-    while body.len() < content_len {
-        let n = stream.read(&mut tmp).await.ok()?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&tmp[..n]);
-    }
-    body.truncate(content_len);
-    Some(HttpRequest {
-        method,
-        path,
-        headers,
-        body,
-    })
-}
-
-async fn start_server<F>(handler: F) -> String
-where
-    F: Fn(HttpRequest) -> HttpResponse + Send + Sync + 'static,
-{
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("local_addr");
-    let handler = Arc::new(handler);
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let h = Arc::clone(&handler);
-            tokio::spawn(async move {
-                let Some(req) = read_http_request(&mut stream).await else {
-                    return;
-                };
-                let resp = h(req);
-                let status_text = match resp.status {
-                    200 => "OK",
-                    201 => "Created",
-                    400 => "Bad Request",
-                    404 => "Not Found",
-                    _ => "Status",
-                };
-                let head = format!(
-                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    resp.status,
-                    status_text,
-                    resp.content_type,
-                    resp.body.len()
-                );
-                let _ = stream.write_all(head.as_bytes()).await;
-                let _ = stream.write_all(&resp.body).await;
-            });
-        }
-    });
-    format!("http://{addr}")
-}
-
-fn hex_sha256(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
-    out
-}
-
-fn run_git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .current_dir(dir)
-        .args(args)
-        .output()
-        .expect("run git");
-    assert!(
-        out.status.success(),
-        "git {args:?} failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
-}
 
 fn base_config(
     forge_url: String,
@@ -258,11 +87,8 @@ async fn start_w5a_pods_server(
 ) -> String {
     start_server(move |req| {
         let mut st = state.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/v1/capabilities") => HttpResponse::json(
-                200,
-                json!({ "data": { "profiles": [{ "profileId": "w5a-v1" }] } }),
-            ),
+        match (req.method.as_str(), req.target.as_str()) {
+            ("GET", "/api/v1/capabilities") => FakePods::capabilities("w5a-v1"),
             ("POST", "/api/v1/pods") => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap();
                 let idem = req
@@ -355,7 +181,7 @@ async fn start_w5a_pods_server(
                     }
                 }),
             ),
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await
@@ -364,18 +190,13 @@ async fn start_w5a_pods_server(
 async fn start_w5a_forge_server(state: Arc<Mutex<Wave5MockState>>) -> String {
     start_server(move |req| {
         let mut st = state.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-w5a" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.queue.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/runners/register") => FakeForge::registered("r-w5a"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.queue),
             ("POST", p) if p.starts_with("/api/checks/") && p.ends_with("/report") => {
                 HttpResponse::json(200, json!({ "data": { "ok": true } }))
             }
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await

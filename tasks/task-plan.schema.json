@@ -222,6 +222,7 @@
           "description": "The expanded command for a family member or multi-platform task, an argument list.",
           "type": "array",
           "minItems": 1,
+          "prefixItems": [{ "type": "string", "minLength": 1 }],
           "items": { "type": "string" }
         },
         "env": {

@@ -31,7 +31,7 @@ type Greymap struct {
 }
 
 // ReadPGM reads a PGM image, P2 (ASCII) or P5 (binary), of up to 255
-// levels.
+// levels and 25 million pixels, matching the runtime image limit.
 func ReadPGM(data []byte) (Greymap, error) {
 	at := 0
 	space := func(b byte) bool { return unicode.IsSpace(rune(b)) }
@@ -60,24 +60,40 @@ func ReadPGM(data []byte) (Greymap, error) {
 		}
 		return Greymap{}, fmt.Errorf("text-preview: %s is no PGM image", magic)
 	}
-	width, _ := strconv.Atoi(token())
-	height, _ := strconv.Atoi(token())
-	levels, _ := strconv.Atoi(token())
-	if width <= 0 || height <= 0 || levels <= 0 || levels >= 256 {
+	width, werr := strconv.Atoi(token())
+	height, herr := strconv.Atoi(token())
+	levels, lerr := strconv.Atoi(token())
+	if werr != nil || herr != nil || lerr != nil || width <= 0 || height <= 0 || levels <= 0 || levels >= 256 {
 		return Greymap{}, errors.New("text-preview: the PGM header is not a size and levels under 256")
 	}
-	pixels := make([]byte, width*height)
+	const maxPixels = 25_000_000
+	if width > maxPixels/height {
+		return Greymap{}, errors.New("text-preview: the PGM exceeds the pixel limit")
+	}
+	count := width * height
+	// P5 needs one separator and a byte per pixel. P2 needs at least a
+	// separator and a digit per pixel, before any optional comments.
+	remaining := len(data) - at
+	if (magic == "P5" && remaining <= count) || (magic == "P2" && remaining/2 < count) {
+		return Greymap{}, errors.New("text-preview: truncated PGM")
+	}
+	pixels := make([]byte, count)
 	if magic == "P5" {
-		at++
-		copy(pixels, data[min(at, len(data)):])
+		copy(pixels, data[at+1:])
 	} else {
 		for i := range pixels {
-			n, _ := strconv.Atoi(token())
+			n, err := strconv.ParseUint(token(), 10, 8)
+			if err != nil {
+				return Greymap{}, errors.New("text-preview: invalid PGM sample")
+			}
 			pixels[i] = byte(n)
 		}
 	}
 	if levels != 255 {
 		for i, p := range pixels {
+			if int(p) > levels {
+				return Greymap{}, errors.New("text-preview: invalid PGM sample")
+			}
 			pixels[i] = byte((int(p)*255*2 + levels) / (2 * levels))
 		}
 	}
@@ -93,16 +109,16 @@ func WritePGM(image Greymap) []byte {
 // shrink is the image made no larger than maxWidth by maxHeight, each pixel
 // the mean of the block it covers.
 func shrink(image Greymap, maxWidth, maxHeight int) Greymap {
-	ceil := func(a, b int) int { return (a + b - 1) / b }
+	ceil := func(a, b int) int { return 1 + (a-1)/b }
 	factor := max(1, ceil(image.Width, maxWidth), ceil(image.Height, maxHeight))
 	width, height := ceil(image.Width, factor), ceil(image.Height, factor)
 	pixels := make([]byte, width*height)
 	for y := range height {
 		for x := range width {
-			sum, count := 0, 0
+			var sum, count uint64
 			for dy := 0; dy < factor && y*factor+dy < image.Height; dy++ {
 				for dx := 0; dx < factor && x*factor+dx < image.Width; dx++ {
-					sum += int(image.Pixels[(y*factor+dy)*image.Width+x*factor+dx])
+					sum += uint64(image.Pixels[(y*factor+dy)*image.Width+x*factor+dx])
 					count++
 				}
 			}
@@ -181,10 +197,10 @@ func (p processor) ExtractText(_ context.Context, file providers.FileInput) (*pr
 
 func (processor) Preview(_ context.Context, file providers.FileInput, options providers.PreviewOptions) (*providers.Preview, error) {
 	maxWidth, maxHeight := options.MaxWidth, options.MaxHeight
-	if maxWidth == 0 {
+	if maxWidth <= 0 {
 		maxWidth = 320
 	}
-	if maxHeight == 0 {
+	if maxHeight <= 0 {
 		maxHeight = 160
 	}
 	if providers.ReadsMediaType(textTypes, file.MediaType) {

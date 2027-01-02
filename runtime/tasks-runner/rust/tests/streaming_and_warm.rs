@@ -1,228 +1,22 @@
+mod support;
+use support::{hex_sha256, start_server, FakeForge, FakePods, HttpResponse, TempDir};
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use superschematic_tasks_runner::{
     build_pack_paths_script, build_task_run_script, canonical_paths_digest_from_archive,
     open_output_store, parse_args, parse_cache_mount_entry, sha256_file, CacheMountSpec,
     ExecutorMode, ForgeClient, GitMode, HttpObjectStore, LocalFileStore, OutputStore, ParsedArgs,
     PodsClient, Runner, RunnerConfig, DEFAULT_INLINE_FILE_LIMIT_BYTES,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpListener;
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(prefix: &str) -> Self {
-        static COUNTER: AtomicUsize = AtomicUsize::new(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "superschematic-tasks-runner-w2b-{prefix}-{}-{n}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create temp dir");
-        Self(dir)
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-#[derive(Debug, Clone)]
-struct HttpRequest {
-    method: String,
-    path: String,
-    headers: BTreeMap<String, String>,
-    body: Vec<u8>,
-}
-
-struct HttpResponse {
-    status: u16,
-    content_type: String,
-    body: Vec<u8>,
-}
-
-impl HttpResponse {
-    fn json(status: u16, mut value: Value) -> Self {
-        if (200..300).contains(&status) {
-            if let Some(obj) = value.as_object_mut() {
-                if obj.contains_key("data") && !obj.contains_key("meta") {
-                    obj.insert("meta".into(), json!({ "requestId": "req-test" }));
-                }
-            }
-        }
-        Self {
-            status,
-            content_type: "application/json".into(),
-            body: serde_json::to_vec(&value).expect("serialize json"),
-        }
-    }
-
-    fn bytes(status: u16, content_type: &str, body: Vec<u8>) -> Self {
-        Self {
-            status,
-            content_type: content_type.into(),
-            body,
-        }
-    }
-}
-
-async fn start_server<F>(handler: F) -> String
-where
-    F: Fn(HttpRequest) -> HttpResponse + Send + Sync + 'static,
-{
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("local_addr");
-    let handler = Arc::new(handler);
-    tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                break;
-            };
-            let h = Arc::clone(&handler);
-            tokio::spawn(async move {
-                let Some(req) = read_http_request(&mut stream).await else {
-                    return;
-                };
-                let resp = h(req);
-                let reason = match resp.status {
-                    200 => "OK",
-                    201 => "Created",
-                    204 => "No Content",
-                    400 => "Bad Request",
-                    404 => "Not Found",
-                    409 => "Conflict",
-                    _ => "Error",
-                };
-                let head = format!(
-                    "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    resp.status,
-                    resp.content_type,
-                    resp.body.len()
-                );
-                let _ = stream.write_all(head.as_bytes()).await;
-                let _ = stream.write_all(&resp.body).await;
-                let _ = stream.shutdown().await;
-            });
-        }
-    });
-    format!("http://{addr}")
-}
-
-async fn read_http_request(stream: &mut tokio::net::TcpStream) -> Option<HttpRequest> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 8192];
-    let header_end = loop {
-        let n = stream.read(&mut chunk).await.ok()?;
-        if n == 0 {
-            return None;
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-    };
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let mut lines = head.split("\r\n");
-    let req_line = lines.next()?;
-    let mut parts = req_line.split_whitespace();
-    let method = parts.next()?.to_string();
-    let path = parts.next()?.to_string();
-    let mut content_length: usize = 0;
-    let mut chunked = false;
-    let mut headers = BTreeMap::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim();
-            if key == "content-length" {
-                content_length = val.parse().unwrap_or(0);
-            } else if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
-                chunked = true;
-            }
-            headers.insert(key, val.to_string());
-        }
-    }
-    let body_start = header_end + 4;
-    let mut raw_body = buf[body_start..].to_vec();
-    if chunked {
-        loop {
-            if let Some(decoded) = try_decode_chunked(&raw_body) {
-                raw_body = decoded;
-                break;
-            }
-            let n = stream.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                break;
-            }
-            raw_body.extend_from_slice(&chunk[..n]);
-        }
-    } else {
-        while raw_body.len() < content_length {
-            let n = stream.read(&mut chunk).await.ok()?;
-            if n == 0 {
-                break;
-            }
-            raw_body.extend_from_slice(&chunk[..n]);
-        }
-        raw_body.truncate(content_length);
-    }
-    Some(HttpRequest {
-        method,
-        path,
-        headers,
-        body: raw_body,
-    })
-}
-
-fn try_decode_chunked(raw: &[u8]) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let mut idx = 0;
-    loop {
-        let crlf = raw[idx..].windows(2).position(|w| w == b"\r\n")?;
-        let size_str = std::str::from_utf8(&raw[idx..idx + crlf]).ok()?;
-        let size_hex = size_str.split(';').next()?.trim();
-        let size = usize::from_str_radix(size_hex, 16).ok()?;
-        idx += crlf + 2;
-        if size == 0 {
-            if raw.len() >= idx + 2 {
-                return Some(out);
-            }
-            return None;
-        }
-        if raw.len() < idx + size + 2 {
-            return None;
-        }
-        out.extend_from_slice(&raw[idx..idx + size]);
-        idx += size + 2;
-    }
-}
-
-fn hex_sha256(bytes: &[u8]) -> String {
-    let d = Sha256::digest(bytes);
-    let mut s = String::with_capacity(64);
-    for b in d {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
-}
 
 fn init_sample_git_repo(dir: &Path) -> String {
     let run_git = |args: &[&str]| {
@@ -379,11 +173,8 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
 
     let pods_url = start_server(move |req| {
         let mut st = ps.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/v1/capabilities") => HttpResponse::json(
-                200,
-                json!({ "data": { "profiles": [{ "profileId": "stream-sandbox-v1" }] } }),
-            ),
+        match (req.method.as_str(), req.target.as_str()) {
+            ("GET", "/api/v1/capabilities") => FakePods::capabilities("stream-sandbox-v1"),
             ("POST", "/api/v1/pods") => {
                 st.pod_seq += 1;
                 let id = format!("pod-s-{}", st.pod_seq);
@@ -507,7 +298,7 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
                     }
                 }),
             ),
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await;
@@ -538,14 +329,9 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
     let repo_url_clone = repo_url.clone();
     let forge_url = start_server(move |req| {
         let mut st = fs_state.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-stream" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.queue.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/runners/register") => FakeForge::registered("r-stream"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.queue),
             ("POST", p) if p.starts_with("/api/checks/") && p.ends_with("/report") => {
                 let id = p
                     .trim_start_matches("/api/checks/")
@@ -580,7 +366,7 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
                 st.reports.push((id, body));
                 HttpResponse::json(200, json!({ "data": { "ok": true } }))
             }
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await;
@@ -690,28 +476,30 @@ async fn streaming_transfers_used_above_inline_limit_and_fallback_on_404() {
     // Verify 404 fallback on a server without /transfers falls back cleanly to /files.
     let fallback_files = Arc::new(Mutex::new(BTreeMap::<String, Vec<u8>>::new()));
     let ff = Arc::clone(&fallback_files);
-    let fallback_url = start_server(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", p) if p.ends_with("/transfers") => {
-            HttpResponse::json(404, json!({ "error": "transfers not implemented" }))
-        }
-        ("PUT", p) if p.ends_with("/files") => {
-            let body: Value = serde_json::from_slice(&req.body).unwrap();
-            let path = body["path"].as_str().unwrap().to_string();
-            let bytes = BASE64
-                .decode(body["contentBase64"].as_str().unwrap())
-                .unwrap();
-            ff.lock().unwrap().insert(path, bytes);
-            HttpResponse::json(200, json!({ "data": { "ok": true } }))
-        }
-        ("GET", p) if p.contains("/files?") => {
-            let stored = ff.lock().unwrap().get("large.bin").cloned().unwrap();
-            HttpResponse::json(
-                200,
-                json!({ "data": { "contentBase64": BASE64.encode(stored) } }),
-            )
-        }
-        _ => HttpResponse::json(404, json!({ "error": "not found" })),
-    })
+    let fallback_url = start_server(
+        move |req| match (req.method.as_str(), req.target.as_str()) {
+            ("POST", p) if p.ends_with("/transfers") => {
+                HttpResponse::json(404, json!({ "error": "transfers not implemented" }))
+            }
+            ("PUT", p) if p.ends_with("/files") => {
+                let body: Value = serde_json::from_slice(&req.body).unwrap();
+                let path = body["path"].as_str().unwrap().to_string();
+                let bytes = BASE64
+                    .decode(body["contentBase64"].as_str().unwrap())
+                    .unwrap();
+                ff.lock().unwrap().insert(path, bytes);
+                HttpResponse::json(200, json!({ "data": { "ok": true } }))
+            }
+            ("GET", p) if p.contains("/files?") => {
+                let stored = ff.lock().unwrap().get("large.bin").cloned().unwrap();
+                HttpResponse::json(
+                    200,
+                    json!({ "data": { "contentBase64": BASE64.encode(stored) } }),
+                )
+            }
+            _ => HttpResponse::json(404, json!({ "error": "not found" })),
+        },
+    )
     .await;
 
     let fb_client = PodsClient::new(&fallback_url, None).unwrap();
@@ -807,11 +595,8 @@ async fn warm_base_passes_base_id_cache_mounts_services_and_preserves_repo() {
 
     let pods_url = start_server(move |req| {
         let mut st = ps.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/v1/capabilities") => HttpResponse::json(
-                200,
-                json!({ "data": { "profiles": [{ "profileId": "warm-v1" }] } }),
-            ),
+        match (req.method.as_str(), req.target.as_str()) {
+            ("GET", "/api/v1/capabilities") => FakePods::capabilities("warm-v1"),
             ("POST", "/api/v1/pods") => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap();
                 st.pod_creates.push(body);
@@ -875,7 +660,7 @@ async fn warm_base_passes_base_id_cache_mounts_services_and_preserves_repo() {
                 200,
                 json!({ "data": { "id": "exec-w", "state": "exited", "exitCode": 0 } }),
             ),
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await;
@@ -899,14 +684,9 @@ async fn warm_base_passes_base_id_cache_mounts_services_and_preserves_repo() {
     let sha_clone = sha.clone();
     let repo_url_clone = repo_url.clone();
 
-    let forge_url = start_server(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/api/runners/register") => {
-            HttpResponse::json(201, json!({ "data": { "id": "r-warm" } }))
-        }
-        ("POST", "/api/runners/claim") => {
-            let next = q_clone.lock().unwrap().pop_front().unwrap_or(Value::Null);
-            HttpResponse::json(200, json!({ "data": next }))
-        }
+    let forge_url = start_server(move |req| match (req.method.as_str(), req.target.as_str()) {
+        ("POST", "/api/runners/register") => FakeForge::registered("r-warm"),
+        ("POST", "/api/runners/claim") => FakeForge::claim(&mut q_clone.lock().unwrap()),
         ("POST", "/api/checks/chk-plan/plan") => {
             let body: Value = serde_json::from_slice(&req.body).unwrap();
             let services = body["plan"]["tasks"][0]["services"].clone();
@@ -931,7 +711,7 @@ async fn warm_base_passes_base_id_cache_mounts_services_and_preserves_repo() {
         ("POST", "/api/checks/chk-int/report") => {
             HttpResponse::json(200, json!({ "data": { "ok": true } }))
         }
-        _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+        _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
     })
     .await;
 
@@ -1102,12 +882,12 @@ async fn output_store_local_and_http_streaming_and_digest_verification() {
     let cn = Arc::clone(&corrupt_next);
     let http_url = start_server(move |req| match req.method.as_str() {
         "PUT" => {
-            objs.lock().unwrap().insert(req.path, req.body);
+            objs.lock().unwrap().insert(req.target, req.body);
             HttpResponse::bytes(200, "text/plain", b"ok".to_vec())
         }
         "GET" => {
             let guard = objs.lock().unwrap();
-            let Some(mut data) = guard.get(&req.path).cloned() else {
+            let Some(mut data) = guard.get(&req.target).cloned() else {
                 return HttpResponse::bytes(404, "text/plain", b"not found".to_vec());
             };
             if *cn.lock().unwrap() {
@@ -1220,14 +1000,9 @@ async fn plan_json_streams_via_content_path_and_upload_idempotency_includes_path
 
     let pods_url = start_server(move |req| {
         let mut st = st_ref.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/v1/capabilities") => HttpResponse::json(
-                200,
-                json!({ "data": { "profiles": [{ "profileId": "cp-v1" }] } }),
-            ),
-            ("POST", "/api/v1/pods") => {
-                HttpResponse::json(201, json!({ "data": { "podId": "pod-plan-stream" } }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("GET", "/api/v1/capabilities") => FakePods::capabilities("cp-v1"),
+            ("POST", "/api/v1/pods") => FakePods::accepted(201, "pod-plan-stream"),
             ("GET", "/api/v1/pods/pod-plan-stream") => HttpResponse::json(
                 200,
                 json!({
@@ -1308,7 +1083,7 @@ async fn plan_json_streams_via_content_path_and_upload_idempotency_includes_path
                 200,
                 json!({ "data": { "id": "exec-cp", "state": "exited", "exitCode": 0 } }),
             ),
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await;
@@ -1327,19 +1102,16 @@ async fn plan_json_streams_via_content_path_and_upload_idempotency_includes_path
         "leaseToken": "lease-cp"
     })])));
     let q_clone = Arc::clone(&queue);
-    let forge_url = start_server(move |req| match (req.method.as_str(), req.path.as_str()) {
-        ("POST", "/api/runners/register") => {
-            HttpResponse::json(201, json!({ "data": { "id": "r-cp" } }))
-        }
-        ("POST", "/api/runners/claim") => {
-            let next = q_clone.lock().unwrap().pop_front().unwrap_or(Value::Null);
-            HttpResponse::json(200, json!({ "data": next }))
-        }
-        ("POST", "/api/checks/chk-plan-cp/plan") => {
-            HttpResponse::json(200, json!({ "data": { "queuedCount": 1 } }))
-        }
-        _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
-    })
+    let forge_url = start_server(
+        move |req| match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/runners/register") => FakeForge::registered("r-cp"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut q_clone.lock().unwrap()),
+            ("POST", "/api/checks/chk-plan-cp/plan") => {
+                HttpResponse::json(200, json!({ "data": { "queuedCount": 1 } }))
+            }
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
+        },
+    )
     .await;
 
     let store_dir = TempDir::new("cp-store");
@@ -1571,11 +1343,8 @@ async fn start_slow_ready_pods_server(
 ) -> String {
     start_server(move |req| {
         let mut st = state.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/v1/capabilities") => HttpResponse::json(
-                200,
-                json!({ "data": { "profiles": [{ "profileId": "remote-sandbox-v1" }] } }),
-            ),
+        match (req.method.as_str(), req.target.as_str()) {
+            ("GET", "/api/v1/capabilities") => FakePods::capabilities("remote-sandbox-v1"),
             ("POST", "/api/v1/pods") => {
                 st.pod_created_at = Some(Instant::now());
                 st.events.push("pod:create".into());
@@ -1642,7 +1411,7 @@ async fn start_slow_ready_pods_server(
                     }
                 }),
             ),
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await
@@ -1651,14 +1420,9 @@ async fn start_slow_ready_pods_server(
 async fn start_lease_forge_server(state: Arc<Mutex<LeaseEventsState>>) -> String {
     start_server(move |req| {
         let mut st = state.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-lease" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.queue.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/runners/register") => FakeForge::registered("r-lease"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.queue),
             ("POST", p) if p.starts_with("/api/checks/") && p.ends_with("/heartbeat") => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap();
                 assert_eq!(body["leaseToken"], "lease-slow");
@@ -1669,7 +1433,7 @@ async fn start_lease_forge_server(state: Arc<Mutex<LeaseEventsState>>) -> String
                 st.events.push(format!("forge:report:{p}"));
                 HttpResponse::json(200, json!({ "data": { "ok": true } }))
             }
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await
@@ -1814,11 +1578,8 @@ async fn start_resources_pods_server(
 ) -> String {
     start_server(move |req| {
         let mut st = state.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("GET", "/api/v1/capabilities") => HttpResponse::json(
-                200,
-                json!({ "data": { "profiles": [{ "profileId": "remote-sandbox-v1" }] } }),
-            ),
+        match (req.method.as_str(), req.target.as_str()) {
+            ("GET", "/api/v1/capabilities") => FakePods::capabilities("remote-sandbox-v1"),
             ("POST", "/api/v1/pods") => {
                 let body: Value = serde_json::from_slice(&req.body).unwrap();
                 let idem = req
@@ -1890,7 +1651,7 @@ async fn start_resources_pods_server(
                     }
                 }),
             ),
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await
@@ -1899,18 +1660,13 @@ async fn start_resources_pods_server(
 async fn start_resources_forge_server(state: Arc<Mutex<PodResourcesTestState>>) -> String {
     start_server(move |req| {
         let mut st = state.lock().unwrap();
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/runners/register") => {
-                HttpResponse::json(201, json!({ "data": { "id": "r-res" } }))
-            }
-            ("POST", "/api/runners/claim") => {
-                let next = st.queue.pop_front().unwrap_or(Value::Null);
-                HttpResponse::json(200, json!({ "data": next }))
-            }
+        match (req.method.as_str(), req.target.as_str()) {
+            ("POST", "/api/runners/register") => FakeForge::registered("r-res"),
+            ("POST", "/api/runners/claim") => FakeForge::claim(&mut st.queue),
             ("POST", p) if p.starts_with("/api/checks/") && p.ends_with("/report") => {
                 HttpResponse::json(200, json!({ "data": { "ok": true } }))
             }
-            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.path) })),
+            _ => HttpResponse::json(404, json!({ "error": format!("unhandled {}", req.target) })),
         }
     })
     .await
