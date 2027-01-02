@@ -229,7 +229,7 @@ func typeScriptRules(schema *ir.Schema, reg *registry.Registry, tables []sqlutil
 			if !ok {
 				return nil, fmt.Errorf("tsgen: table %s: %s: behavior %s is not registered", name, where, use.Behavior)
 			}
-			narrowed, err := behaviortypes.Narrow(declaration, ref.Config, behaviortypes.Target{
+			narrowed, err := behaviortypes.NarrowFor(declaration, ref, behaviortypes.Target{
 				Schema:     schema.Name,
 				Base:       td.Name + codegen.ToPascalCase(member),
 				Document:   schema,

@@ -1,12 +1,12 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
@@ -46,7 +46,7 @@ func subjectTypesNamed() string {
 // left alone here.
 func (checks *behaviorChecks) checkWorkflowConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 	schema := checks.schema
-	if reason := workflowRulesProblem(ref.Config); reason != "" {
+	if reason := workflowRulesProblem(ref); reason != "" {
 		// The core's words, then where a table says what the refused
 		// outcome meant: finished is a table's alone, so the rule the
 		// engine shares cannot name it.
@@ -56,18 +56,12 @@ func (checks *behaviorChecks) checkWorkflowConfig(td *ir.TypeDef, ref ir.Behavio
 		r.errorf(td.Owner, "type %s: field %s: behavior Workflow config: %s", td.Name, ref.Field, reason)
 		return
 	}
-	if reason := workflowNamedProblem(schema, td, ref.Config); reason != "" {
+	if reason := workflowNamedProblem(schema, td, ref); reason != "" {
 		r.errorf(td.Owner, "type %s: field %s: behavior Workflow config: %s", td.Name, ref.Field, reason)
 		return
 	}
-	var config struct {
-		Transitions []struct {
-			From string   `json:"from"`
-			To   string   `json:"to"`
-			By   []string `json:"by"`
-		} `json:"transitions"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, ok := behaviorconfig.Read[behaviorconfig.Workflow](ref)
+	if len(ref.Config) == 0 || !ok {
 		return
 	}
 	var fields []behaviorlayout.Column
@@ -108,18 +102,9 @@ func (checks *behaviorChecks) checkWorkflowConfig(td *ir.TypeDef, ref ir.Behavio
 // (D113). Without it a config that breaks one built, and the core refused
 // it at the table's first command, as every create's 422 (D107 met the
 // same of Timers). A config the configSchema refuses is left to it.
-func workflowRulesProblem(raw json.RawMessage) string {
-	var config struct {
-		States      []string `json:"states"`
-		Initial     *string  `json:"initial"`
-		Transitions []struct {
-			From string `json:"from"`
-			To   string `json:"to"`
-		} `json:"transitions"`
-		Outcomes map[string]json.RawMessage `json:"outcomes"`
-		Finished map[string]json.RawMessage `json:"finished"`
-	}
-	if len(raw) == 0 || json.Unmarshal(raw, &config) != nil {
+func workflowRulesProblem(ref ir.BehaviorRef) string {
+	config, read := behaviorconfig.Read[behaviorconfig.Workflow](ref)
+	if len(ref.Config) == 0 || !read {
 		return ""
 	}
 	all := strings.Join(config.States, ", ")
@@ -163,10 +148,7 @@ func workflowRulesProblem(raw json.RawMessage) string {
 		if !has(state) {
 			return "finished names " + quote(state) + ", which is not one of its states (" + all + ")"
 		}
-		if !slices.ContainsFunc(config.Transitions, func(transition struct {
-			From string `json:"from"`
-			To   string `json:"to"`
-		}) bool {
+		if !slices.ContainsFunc(config.Transitions, func(transition behaviorconfig.WorkflowTransitionsItem) bool {
 			return transition.From == state
 		}) {
 			return "finished names " + quote(state) + ", which is a terminal state: no transition leaves it, and outcomes names a terminal state's outcome"
@@ -440,10 +422,8 @@ func writableByUses(td *ir.TypeDef) []byUse {
 		if ref.Name != constantsBehavior || len(ref.Config) == 0 {
 			continue
 		}
-		var config struct {
-			Fields []string `json:"fields"`
-		}
-		if json.Unmarshal(ref.Config, &config) == nil {
+		config, read := behaviorconfig.Read[behaviorconfig.Constants](ref)
+		if read {
 			for _, field := range config.Fields {
 				constant[field] = true
 			}
@@ -473,14 +453,8 @@ func writableByUses(td *ir.TypeDef) []byUse {
 		use := byUse{id: ref.UseID(), behavior: ref.Name, moves: map[string][]string{}}
 		switch {
 		case ref.Name == workflowBehavior && ref.FieldAnchored():
-			var config struct {
-				Transitions []struct {
-					From string   `json:"from"`
-					To   string   `json:"to"`
-					By   []string `json:"by"`
-				} `json:"transitions"`
-			}
-			if json.Unmarshal(ref.Config, &config) != nil {
+			config, read := behaviorconfig.Read[behaviorconfig.Workflow](ref)
+			if !read {
 				continue
 			}
 			for _, transition := range config.Transitions {
@@ -491,12 +465,8 @@ func writableByUses(td *ir.TypeDef) []byUse {
 				}
 			}
 		case ref.Name == stateRulesBehavior && !ref.FieldAnchored():
-			var config struct {
-				States map[string]struct {
-					By []string `json:"by"`
-				} `json:"states"`
-			}
-			if json.Unmarshal(ref.Config, &config) != nil {
+			config, read := behaviorconfig.Read[behaviorconfig.StateRules](ref)
+			if !read {
 				continue
 			}
 			for _, state := range slices.Sorted(maps.Keys(config.States)) {
@@ -555,13 +525,11 @@ func warnOverrideCovered(set *ir.OperationSet, td *ir.TypeDef, r *Result) {
 		if ref.Name != workflowBehavior || len(ref.Config) == 0 {
 			continue
 		}
-		var config struct {
-			OverridePermission string `json:"overridePermission"`
-		}
-		if json.Unmarshal(ref.Config, &config) != nil || config.OverridePermission == "" {
+		config, read := behaviorconfig.Read[behaviorconfig.Workflow](ref)
+		if !read || behaviorconfig.OrZero(config.OverridePermission) == "" {
 			continue
 		}
-		override := config.OverridePermission
+		override := *config.OverridePermission
 		every := true
 		for _, required := range set.Permissions {
 			every = every && covers(required, override)

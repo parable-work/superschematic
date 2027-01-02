@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -516,10 +517,8 @@ func declaredDriver(schema *ir.Schema, td *ir.TypeDef, workflow ir.BehaviorRef) 
 	if td.Agents != nil {
 		return true
 	}
-	var config struct {
-		States []string `json:"states"`
-	}
-	if err := json.Unmarshal(workflow.Config, &config); err != nil || len(config.States) == 0 {
+	config, ok := behaviorconfig.Read[behaviorconfig.Workflow](workflow)
+	if !ok || len(config.States) == 0 {
 		return true
 	}
 	for _, other := range schema.Types {

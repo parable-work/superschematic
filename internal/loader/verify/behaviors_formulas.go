@@ -1,13 +1,13 @@
 package verify
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -38,7 +38,7 @@ const formulasBehavior = "Formulas"
 // the configSchema refuses is reported by checkTypeBehaviors and left
 // alone here.
 func (checks *behaviorChecks) checkFormulasConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	config, ok := readFormulas(ref.Config)
+	config, ok := readFormulas(ref)
 	if !ok {
 		return
 	}
@@ -91,25 +91,12 @@ func (c formulasConfig) row(input string) (lookup *formulaLookup, field string, 
 
 // formulaGiven is what a formula field gives of its function: its name, or
 // its source (#1314), and whether a caller may write over it (#1319).
-type formulaGiven struct {
-	Function    *string `json:"function"`
-	Source      *string `json:"source"`
-	Overridable bool    `json:"overridable"`
-}
+type formulaGiven = behaviorconfig.FormulasFieldsItem
 
 // formulaSet is one set of a Formulas config (#1315): the table whose rows
 // point here and its link, what its rows hold, and its fold of a field or
 // the fields it hands of each row.
-type formulaSet struct {
-	Schema string                     `json:"schema"`
-	Link   string                     `json:"link"`
-	Where  map[string]json.RawMessage `json:"where"`
-	// Or holds the conditions a row meets one of, beside Where.
-	Or     []map[string]json.RawMessage `json:"or"`
-	Fold   *string                      `json:"fold"`
-	Field  *string                      `json:"field"`
-	Fields []string                     `json:"fields"`
-}
+type formulaSet behaviorconfig.FormulasSetsItem
 
 // conditions are the set's where and its or, in that order.
 func (s formulaSet) conditions() []map[string]json.RawMessage {
@@ -164,73 +151,31 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // readFormulas reads a Formulas config; false for one that does not read,
 // which the configSchema's check reports.
-func readFormulas(raw json.RawMessage) (formulasConfig, bool) {
-	var config formulasConfig
-	var members struct {
-		Fields  json.RawMessage `json:"fields"`
-		Sets    json.RawMessage `json:"sets"`
-		Lookups json.RawMessage `json:"lookups"`
-		Before  json.RawMessage `json:"before"`
+func readFormulas(ref ir.BehaviorRef) (formulasConfig, bool) {
+	members, ok := behaviorconfig.Read[behaviorconfig.Formulas](ref)
+	if !ok || members.Fields == nil {
+		return formulasConfig{}, false
 	}
-	if len(raw) == 0 || json.Unmarshal(raw, &members) != nil {
-		return config, false
+	// Canonical JSON writes object members in key order.
+	config := formulasConfig{given: members.Fields, names: sortedKeys(members.Fields), setNames: sortedKeys(members.Sets)}
+	for _, name := range config.names {
+		config.from = append(config.from, members.Fields[name].From)
 	}
-	names, fields, err := orderedDerived(members.Fields)
-	if err != nil || json.Unmarshal(members.Fields, &config.given) != nil {
-		return config, false
+	for _, name := range config.setNames {
+		config.sets = append(config.sets, formulaSet(members.Sets[name]))
 	}
-	config.names = names
-	config.from = make([][]string, len(fields))
-	for i, field := range fields {
-		config.from[i] = field.From
-	}
-	sets := eachMember(members.Sets, func(name string, set formulaSet) bool {
-		config.setNames = append(config.setNames, name)
-		config.sets = append(config.sets, set)
-		return true
-	})
-	lookups := eachMember(members.Lookups, func(name string, given struct {
-		Schema string          `json:"schema"`
-		Key    json.RawMessage `json:"key"`
-	}) bool {
+	for _, name := range sortedKeys(members.Lookups) {
+		given := members.Lookups[name]
 		lookup := formulaLookup{name: name, schema: given.Schema}
-		read := eachMember(given.Key, func(theirs, ours string) bool {
-			lookup.key = append(lookup.key, formulaKey{theirs, ours})
-			return true
-		})
+		for _, theirs := range sortedKeys(given.Key) {
+			lookup.key = append(lookup.key, formulaKey{theirs, given.Key[theirs]})
+		}
 		config.lookups = append(config.lookups, lookup)
-		return read
-	})
-	before := eachMember(members.Before, func(name, field string) bool {
-		config.before = append(config.before, formulaBefore{name, field})
-		return true
-	})
-	return config, sets && lookups && before
-}
-
-// eachMember reads the members of a JSON object, in the order it writes
-// them, and gives each to take; false for an object that does not read or a
-// member take refuses. An absent object has no members.
-func eachMember[V any](object json.RawMessage, take func(name string, value V) bool) bool {
-	if len(object) == 0 {
-		return true
 	}
-	dec := json.NewDecoder(bytes.NewReader(object))
-	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
-		return false
+	for _, name := range sortedKeys(members.Before) {
+		config.before = append(config.before, formulaBefore{name, members.Before[name]})
 	}
-	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
-			return false
-		}
-		name, _ := key.(string)
-		var value V
-		if dec.Decode(&value) != nil || !take(name, value) {
-			return false
-		}
-	}
-	return true
+	return config, true
 }
 
 // formulasOf is the Formulas config of a table, when it implements one
@@ -241,7 +186,7 @@ func formulasOf(td *ir.TypeDef) (formulasConfig, bool) {
 	}
 	for _, ref := range td.TableBehaviors() {
 		if ref.Name == formulasBehavior && !ref.FieldAnchored() {
-			return readFormulas(ref.Config)
+			return readFormulas(ref)
 		}
 	}
 	return formulasConfig{}, false

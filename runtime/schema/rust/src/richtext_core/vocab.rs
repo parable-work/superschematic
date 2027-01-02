@@ -4,19 +4,6 @@
 
 use serde_json::{Map, Value};
 
-/// The version a document of this vocabulary carries.
-pub const VERSION: i64 = 1;
-/// How many blocks deep a document may nest.
-pub const MAX_DEPTH: usize = 32;
-/// How many nodes a document may hold, its text nodes among them.
-pub const MAX_NODES: usize = 20_000;
-/// The longest a block's id, or a comment's thread, may be.
-pub const MAX_ID: usize = 64;
-/// How many columns a table may have. A reader shows a cell for each row and
-/// column of a table, there or not, so this bounds what a small draft reads
-/// as.
-pub const MAX_COLUMNS: usize = 64;
-
 /// The character an inline atom takes in a block's text.
 pub const ATOM: char = '\u{FFFC}';
 
@@ -128,175 +115,7 @@ pub struct Standard {
     pub attrs: &'static [Attr],
 }
 
-/// The standard blocks.
-pub const BLOCKS: [Standard; 20] = [
-    Standard {
-        name: "paragraph",
-        holds: Holds::Inline,
-        attrs: &[],
-    },
-    Standard {
-        name: "heading",
-        holds: Holds::Inline,
-        attrs: &[attr("level", Rule::Between(1, 6))],
-    },
-    Standard {
-        name: "codeBlock",
-        holds: Holds::Code,
-        attrs: &[attr("language", Rule::Text(64))],
-    },
-    Standard {
-        name: "blockquote",
-        holds: Holds::Blocks,
-        attrs: &[],
-    },
-    Standard {
-        name: "callout",
-        holds: Holds::Blocks,
-        attrs: &[attr("icon", Rule::Text(64))],
-    },
-    Standard {
-        name: "toggle",
-        holds: Holds::Blocks,
-        attrs: &[attr("open", Rule::Flag)],
-    },
-    Standard {
-        name: "bulletList",
-        holds: Holds::Items("listItem"),
-        attrs: &[],
-    },
-    Standard {
-        name: "orderedList",
-        holds: Holds::Items("listItem"),
-        attrs: &[attr("start", Rule::Whole)],
-    },
-    Standard {
-        name: "taskList",
-        holds: Holds::Items("taskItem"),
-        attrs: &[],
-    },
-    Standard {
-        name: "listItem",
-        holds: Holds::Blocks,
-        attrs: &[],
-    },
-    Standard {
-        name: "taskItem",
-        holds: Holds::Blocks,
-        attrs: &[attr("checked", Rule::Flag)],
-    },
-    Standard {
-        name: "horizontalRule",
-        holds: Holds::Nothing,
-        attrs: &[],
-    },
-    Standard {
-        name: "image",
-        holds: Holds::Nothing,
-        attrs: &[
-            attr("src", Rule::Src),
-            attr("attachment", Rule::Name(255)),
-            attr("alt", Rule::Text(1000)),
-            attr("title", Rule::Text(1000)),
-        ],
-    },
-    Standard {
-        name: "file",
-        holds: Holds::Nothing,
-        attrs: &[
-            needed("attachment", Rule::Name(255)),
-            attr("name", Rule::Text(255)),
-        ],
-    },
-    // Blocks side by side. A column's width is its share beside the others'.
-    Standard {
-        name: "columns",
-        holds: Holds::Items("column"),
-        attrs: &[],
-    },
-    Standard {
-        name: "column",
-        holds: Holds::Blocks,
-        attrs: &[attr("width", Rule::Between(1, 100))],
-    },
-    // A cell is of the column at its place in its row.
-    Standard {
-        name: "table",
-        holds: Holds::Table,
-        attrs: &[
-            attr("headerRow", Rule::Flag),
-            attr("headerColumn", Rule::Flag),
-        ],
-    },
-    Standard {
-        name: "tableColumn",
-        holds: Holds::Nothing,
-        attrs: &[
-            attr("align", Rule::OneOf(&["left", "center", "right"])),
-            attr("width", Rule::Between(1, 10_000)),
-        ],
-    },
-    Standard {
-        name: "tableRow",
-        holds: Holds::Cells,
-        attrs: &[],
-    },
-    Standard {
-        name: "tableCell",
-        holds: Holds::Inline,
-        attrs: &[],
-    },
-];
-
-const REFERENCE: [Attr; 2] = [
-    needed("table", Rule::Name(255)),
-    needed("key", Rule::Name(255)),
-];
-
-const LINK: [Attr; 2] = [needed("href", Rule::Href), attr("title", Rule::Text(1000))];
-const COMMENT: [Attr; 1] = [needed("thread", Rule::Name(MAX_ID))];
-
-/// The attributes of an inline atom; `None` for a type that is none.
-pub fn atom_attrs(name: &str) -> Option<&'static [Attr]> {
-    match name {
-        "hardBreak" => Some(&[]),
-        "mention" => Some(&REFERENCE),
-        _ => None,
-    }
-}
-
-/// The attributes of a mark; `None` for a type that is none.
-pub fn mark_attrs(name: &str) -> Option<&'static [Attr]> {
-    match name {
-        "bold" | "italic" | "underline" | "strike" | "code" => Some(&[]),
-        "link" => Some(&LINK),
-        "rowLink" => Some(&REFERENCE),
-        "comment" => Some(&COMMENT),
-        _ => None,
-    }
-}
-
-/// Whether a block is an item of a list, or a column among columns, which
-/// stands nowhere else.
-pub fn is_item(name: &str) -> bool {
-    matches!(name, "listItem" | "taskItem" | "column")
-}
-
-/// Whether a block is a part of a table, which stands nowhere else.
-pub fn is_part(name: &str) -> bool {
-    matches!(name, "tableColumn" | "tableRow" | "tableCell")
-}
-
-/// The value an absent standard attribute counts as.
-pub fn default_of(block: &str, name: &str) -> Option<Value> {
-    match (block, name) {
-        ("heading", "level") | ("orderedList", "start") => Some(Value::from(1)),
-        ("taskItem", "checked") | ("table", "headerRow" | "headerColumn") => {
-            Some(Value::Bool(false))
-        }
-        _ => None,
-    }
-}
+include!("vocab_generated.rs");
 
 impl Rule {
     /// Whether a value keeps the rule.
@@ -350,11 +169,8 @@ pub fn allowed_url(text: &str, link: bool) -> bool {
     if rest.is_empty() {
         return false;
     }
-    match scheme.to_ascii_lowercase().as_str() {
-        "http" | "https" => true,
-        "mailto" => link,
-        _ => false,
-    }
+    let scheme = scheme.to_ascii_lowercase();
+    URL_SCHEMES.contains(&scheme.as_str()) || (link && LINK_ONLY_SCHEMES.contains(&scheme.as_str()))
 }
 
 /// Checks a value against a JSON Schema: whether it holds. The rules core
@@ -502,8 +318,12 @@ impl Spec {
     pub fn accepts(&self, rule: &AttrRule<'_>, value: &Value) -> bool {
         match rule {
             AttrRule::Standard(attr) => attr.rule.accepts(value),
-            AttrRule::Custom { schema, .. } => storable_value(value) && (self.check)(schema, value),
+            AttrRule::Custom { schema, .. } => self.accepts_custom(schema, value),
         }
+    }
+
+    pub(super) fn accepts_custom(&self, schema: &Value, value: &Value) -> bool {
+        storable_value(value) && (self.check)(schema, value)
     }
 
     /// The value an absent attribute counts as: a standard one's default, or

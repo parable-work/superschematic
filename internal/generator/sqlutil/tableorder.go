@@ -1,8 +1,7 @@
 package sqlutil
 
 import (
-	"encoding/json"
-
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -67,10 +66,8 @@ func tableOrderOf(td *ir.TypeDef, table *TableModel) []OrderTerm {
 			return nil
 		}
 		var order []OrderTerm
-		var config struct {
-			Within *string `json:"within"`
-		}
-		if len(ref.Config) > 0 && json.Unmarshal(ref.Config, &config) == nil && config.Within != nil {
+		config, read := behaviorconfig.Read[behaviorconfig.Ordered](ref)
+		if len(ref.Config) > 0 && read && config.Within != nil {
 			if within := table.columnOfField(*config.Within); within != nil && ordersGroups(within) {
 				order = append(order, OrderTerm{Column: within.Name, Bytewise: within.Relation == "" && (within.Class.Enum || IsTextType(within.SQLType()))})
 			}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -27,26 +28,18 @@ import (
 // A config the configSchema refuses is reported by checkTypeBehaviors and
 // left alone here.
 func (checks *behaviorChecks) checkPresenceConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
-	var config struct {
-		PrincipalField string           `json:"principalField"`
-		OnMissed       *statusMove      `json:"onMissed"`
-		OnBeat         *statusMove      `json:"onBeat"`
-		ReleaseLeases  []string         `json:"releaseLeases"`
-		SweepMs        json.RawMessage  `json:"sweepMs"`
-		TTLByState     map[string]int64 `json:"ttlByState"`
-		Status         *string          `json:"status"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Presence](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
-	if why := checks.presenceProblem(td, uses, config.PrincipalField, config.OnMissed, config.OnBeat, config.ReleaseLeases, len(config.SweepMs) > 0, config.TTLByState, config.Status); why != "" {
+	if why := checks.presenceProblem(td, uses, config.PrincipalField, config.OnMissed, config.OnBeat, config.ReleaseLeases, config.SweepMs != nil, config.TTLByState, config.Status); why != "" {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 
 // presenceProblem is the first problem of a table's Presence config, or "".
 func (checks *behaviorChecks) presenceProblem(td *ir.TypeDef, uses map[string]registry.Behavior, principalField string,
-	onMissed, onBeat *statusMove, releaseLeases []string, sweepMs bool, ttlByState map[string]int64, status *string) string {
+	onMissed, onBeat *statusMove, releaseLeases []string, sweepMs bool, ttlByState map[string]json.Number, status *string) string {
 	schema := checks.schema
 	if sweepMs {
 		return "sweepMs is how often a sweep missed the instances past their deadline: on a table the API's @behaviorWorker runs each row's miss as its deadline falls due, so a table's Presence takes no sweepMs (D104)"
@@ -116,12 +109,10 @@ func releaseLeasesProblem(schema *ir.Schema, releaseLeases []string) string {
 
 // leaseOverridePermission is the overridePermission a Lease config names,
 // or "".
-func leaseOverridePermission(config json.RawMessage) string {
-	var lease struct {
-		OverridePermission string `json:"overridePermission"`
-	}
-	if len(config) == 0 || json.Unmarshal(config, &lease) != nil {
+func leaseOverridePermission(config ir.BehaviorRef) string {
+	lease, read := behaviorconfig.Read[behaviorconfig.Lease](config)
+	if len(config.Config) == 0 || !read {
 		return ""
 	}
-	return lease.OverridePermission
+	return behaviorconfig.OrZero(lease.OverridePermission)
 }

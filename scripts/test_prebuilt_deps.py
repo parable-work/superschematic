@@ -59,6 +59,7 @@ SOURCES = {
     "runtime/versiongraph/rust/Cargo.lock": "version = 4\n",
     "runtime/versiongraph/rust/src/lib.rs": "pub fn compose() {}\n",
     "runtime/engine/rust/Cargo.toml": "[workspace]\nmembers = [\"ifc\", \"rules\", \"rules-behaviors\", \"rules-wasm\"]\n",
+    "runtime/schema/rust/src/richtext_core/vocab.rs": "pub const VERSION: i64 = 1;\n",
     "runtime/engine/rust/Cargo.lock": "version = 4\n",
     "runtime/engine/rust/ifc/Cargo.toml": "[package]\nname = \"superschematic-ifc\"\n",
     "runtime/engine/rust/ifc/src/lib.rs": "pub fn check() {}\n",
@@ -193,6 +194,12 @@ class PrebuiltDepsTest(unittest.TestCase):
                 path.write_bytes(original + b"\n")
                 self.assertNotEqual(before, self.run_script("key", "rules").stdout)
                 path.write_bytes(original)
+
+    def test_rules_key_tracks_schema_runtime(self):
+        before = self.run_script("key", "rules").stdout
+        vocab = self.repo / "runtime/schema/rust/src/richtext_core/vocab.rs"
+        vocab.write_text(vocab.read_text() + "\n")
+        self.assertNotEqual(before, self.run_script("key", "rules").stdout)
 
     def test_rules_key_requires_a_valid_source_list(self):
         path = self.repo / RULES_SOURCES.name

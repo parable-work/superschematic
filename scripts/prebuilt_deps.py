@@ -240,6 +240,14 @@ def rules_sources() -> List[str]:
     return members
 
 
+def rules_digest() -> str:
+    members = rules_sources()
+    # The original list was relative to the engine workspace. New lists
+    # cover the schema runtime as well. Match servergen's rulesPrebuiltKey.
+    base = ROOT if members[0].startswith("runtime/") else ROOT / "runtime/engine/rust"
+    return tree_digest(base, members)
+
+
 VERSIONGRAPH_SOURCES = ["Cargo.toml", "Cargo.lock", "src"]
 WASM = "superschematic_versiongraph.wasm"
 RULES_WASM = "superschematic_rules_wasm.wasm"
@@ -302,7 +310,7 @@ FAMILIES = {
     "rules": Family(
         "rules",
         lambda: {
-            "sources": tree_digest(ROOT / "runtime/engine/rust", rules_sources()),
+            "sources": rules_digest(),
             "rust": tools_env("RUST_VERSION"),
         },
         [

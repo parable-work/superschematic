@@ -1,13 +1,13 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -58,6 +58,22 @@ func (checks *behaviorChecks) specFields(td *ir.TypeDef) []behaviorlayout.Column
 // table form instead (D103). A declaration's own field and operation names
 // are checked when it registers.
 func checkBehaviors(schema *ir.Schema, reg *registry.Registry, r *Result) {
+	// Prepare every use before a check can read another table's config.
+	// The same views survive field expansion and the final verification.
+	for _, types := range []map[string]*ir.TypeDef{schema.Types, schema.Inputs} {
+		for _, td := range types {
+			if td == nil {
+				continue
+			}
+			for i := range td.Behaviors {
+				ref := &td.Behaviors[i]
+				if behavior, ok := reg.Behavior(ref.Name); ok {
+					// Report errors below in declaration order, at the original site.
+					_ = behavior.ValidateUse(ref)
+				}
+			}
+		}
+	}
 	checks := newBehaviorChecks(schema)
 	bases := codegen.BaseTypeNames(schema)
 	kind, ok := reg.Kind(string(schema.Kind))
@@ -140,14 +156,14 @@ func (checks *behaviorChecks) checkTypeBehaviors(td *ir.TypeDef, bases map[strin
 		if ref.Implements && !implementable(behavior, reg, td, r) {
 			continue
 		}
-		if err := behavior.ValidateConfig(ref.Config); err != nil {
+		if err := behavior.ValidateUse(&ref); err != nil {
 			if ref.FieldAnchored() {
 				r.errorf(td.Owner, "type %s: field %s: %s", td.Name, ref.Field, err)
 			} else {
 				r.errorf(td.Owner, "type %s: %s", td.Name, err)
 			}
 		} else if ref.Name == "Derived" && !ref.FieldAnchored() && !ref.Implements {
-			checkDerivedInputs(schema, td, ref.Config, r)
+			checkDerivedInputs(schema, td, ref, r)
 		}
 		if ref.FieldAnchored() || ref.Implements {
 			uses[id] = behavior
@@ -159,16 +175,13 @@ func (checks *behaviorChecks) checkTypeBehaviors(td *ir.TypeDef, bases map[strin
 	}
 	if len(uses) > 0 {
 		checks.checkTableUses(td, bases, uses, reg, r)
-		// A table's Holds is held to the tables its holds name, whose
-		// behaviors' declarations say which implements Supply (D103's
-		// step 4), so it reads the registry.
+		// These cross-table checks historically follow all local checks,
+		// including those of later uses on this table.
 		for _, ref := range td.ImplementsBehaviors() {
-			if behavior, ok := uses[ref.UseID()]; ok && ref.Name == holdsBehavior && behavior.ValidateConfig(ref.Config) == nil {
-				checkHoldsConfig(schema, td, ref, reg, r)
-			}
-			// A refund's Payments is held to the table it refunds (D70).
-			if behavior, ok := uses[ref.UseID()]; ok && ref.Name == paymentsBehavior && behavior.ValidateConfig(ref.Config) == nil {
-				checkPaymentsConfig(schema, td, ref, r)
+			if check := afterTableChecks[ref.Name]; check != nil {
+				if _, ok := uses[ref.UseID()]; ok && behaviorconfig.Valid(ref) {
+					check(tableUse{checks, td, ref, uses, reg, r})
+				}
 			}
 		}
 	}
@@ -349,115 +362,24 @@ func (checks *behaviorChecks) checkTableUses(td *ir.TypeDef, bases map[string]bo
 				r.errorf(td.Owner, "%s names no value field in its declaration, so it is not anchored on a field; compose it on the type (D103)", where)
 				continue
 			}
-			if ref.Name == workflowBehavior && behavior.ValidateConfig(ref.Config) == nil {
-				checks.checkWorkflowConfig(td, ref, r)
-			}
-			if ref.Name == reconcileBehavior && behavior.ValidateConfig(ref.Config) == nil {
-				checkReconcileConfig(td, ref, r)
-			}
-			if ref.Name == numberingBehavior && behavior.ValidateConfig(ref.Config) == nil {
-				checkNumberingConfig(schema, td, ref, r)
-			}
-			if ref.Name == orderedBehavior && behavior.ValidateConfig(ref.Config) == nil {
-				checks.checkOrderedConfig(td, ref, r)
+			if check := fieldChecks[ref.Name]; check != nil && behaviorconfig.Valid(ref) {
+				check(tableUse{checks, td, ref, uses, reg, r})
 			}
 		} else {
 			where = fmt.Sprintf("type %s: implements %s", td.Name, ref.Name)
 			adder = "implements " + ref.Name + "'s"
-			// What the declaration states of the config, its references
-			// (D103's step 5), holds first; a behavior's own check of what
-			// no declaration states runs once they do.
-			name := ref.Name
-			if !checks.configReferencesHold(td, ref, behavior, r) {
-				name = ""
-			}
-			switch name {
-			case aliasedBehavior:
-				// A create gives a field's value, which a type anchor has
-				// none of (D147).
-				r.errorf(td.Owner, "type %s implements %s, which a field carries, its name the field's value a create gives: write name: %s<string> (D147)", td.Name, ref.Name, ref.Name)
-				continue
-			case "Waitlist":
-				if behavior.ValidateConfig(ref.Config) == nil {
-					if why := checks.waitlistProblem(td, ref, uses); why != "" {
-						r.errorf(td.Owner, "type %s: behavior Waitlist config: %s", td.Name, why)
-					}
+			valid := behaviorconfig.Valid(ref)
+			// The declaration's references come before the semantic checks.
+			if !valid || checks.configReferencesHold(td, ref, behavior, r) {
+				if ref.Name == aliasedBehavior {
+					// A create gives a field's value, which a type anchor has none of (D147).
+					r.errorf(td.Owner, "type %s implements %s, which a field carries, its name the field's value a create gives: write name: %s<string> (D147)", td.Name, ref.Name, ref.Name)
+					continue
 				}
-			case timersBehavior:
-				checkTimersConfig(td, ref, r)
-			case reactionsBehavior:
-				if behavior.ValidateConfig(ref.Config) == nil {
-					checks.checkReactionsConfig(td, ref, reg, r)
-				}
-			case rollupsBehavior:
-				if behavior.ValidateConfig(ref.Config) == nil {
-					checks.checkRollupsConfig(td, ref, r)
-				}
-			case dependenciesBehavior:
-				if behavior.ValidateConfig(ref.Config) == nil {
-					checkDependenciesConfig(schema, td, ref, r)
-				}
-			case blueprintBehavior:
-				if behavior.ValidateConfig(ref.Config) == nil {
-					checks.checkBlueprintConfig(td, ref, r)
-				}
-			case treeBehavior:
-				if behavior.ValidateConfig(ref.Config) == nil {
-					checkTreeConfig(schema, td, ref, r)
-				}
-			case commentsBehavior:
-				if behavior.ValidateConfig(ref.Config) == nil {
-					checkCommentsConfig(td, ref, r)
-				}
-			case derivedBehavior:
-				if behavior.ValidateConfig(ref.Config) == nil {
-					checks.checkDerivedConfig(td, ref, r)
-				}
-			case formulasBehavior:
-				if behavior.ValidateConfig(ref.Config) == nil {
-					checks.checkFormulasConfig(td, ref, r)
-				}
-			case collaborativeBehavior:
-				if behavior.ValidateConfig(ref.Config) == nil {
-					checkCollaborativeConfig(schema, td, ref, r)
-				}
-			case provenanceBehavior:
-				if behavior.ValidateConfig(ref.Config) == nil {
-					checks.checkProvenanceConfig(td, ref, r)
-				}
-			case constantsBehavior, stateRulesBehavior, approvalsBehavior, leaseBehavior, retriesBehavior, presenceBehavior, budgetBehavior, seatsBehavior, schedulesBehavior, poolBehavior, recurrenceBehavior, "Checklist", "Evidence", "ServiceClock":
-				if behavior.ValidateConfig(ref.Config) != nil {
-					break
-				}
-				switch ref.Name {
-				case "Checklist":
-					checks.checkChecklistConfig(td, ref, uses, r)
-				case "Evidence":
-					checkEvidenceConfig(schema, td, ref, r)
-				case "ServiceClock":
-					checkServiceClock(td, ref.Config, r)
-				case seatsBehavior:
-					checks.checkSeatsConfig(td, ref, uses, r)
-				case schedulesBehavior:
-					checkSchedulesConfig(schema, td, ref, uses, r)
-				case recurrenceBehavior:
-					checkRecurrenceConfig(schema, td, ref, uses, r)
-				case poolBehavior:
-					checks.checkPoolConfig(td, ref, uses, r)
-				case constantsBehavior:
-					checks.checkConstantsConfig(td, ref, uses, r)
-				case stateRulesBehavior:
-					checks.checkStateRulesConfig(td, ref, uses, r)
-				case approvalsBehavior:
-					checks.checkApprovalsConfig(td, ref, uses, r)
-				case leaseBehavior:
-					checks.checkLeaseConfig(td, ref, uses, r)
-				case retriesBehavior:
-					checks.checkRetriesConfig(td, ref, uses, r)
-				case presenceBehavior:
-					checks.checkPresenceConfig(td, ref, uses, r)
-				default:
-					checks.checkBudgetConfig(td, ref, uses, r)
+				// Timers has always checked readable deadlines even if
+				// the declaration also reports a malformed member.
+				if check := implementedChecks[ref.Name]; check != nil && (valid || ref.Name == timersBehavior) {
+					check(tableUse{checks, td, ref, uses, reg, r})
 				}
 			}
 		}
@@ -514,10 +436,10 @@ func checkTableStorage(schema *ir.Schema, td *ir.TypeDef, uses map[string]regist
 		if len(behavior.Tables) > 0 && !slices.Contains(keeping, ref.Name) {
 			keeping = append(keeping, ref.Name)
 		}
-		if registry.TableArmsDeadlines(ref.Name, behavior.ArmsDeadlines, ref.Config) && !slices.Contains(arming, ref.Name) {
+		if registry.TableArmsDeadlinesFor(ref, behavior.ArmsDeadlines) && !slices.Contains(arming, ref.Name) {
 			arming = append(arming, ref.Name)
 		}
-		if len(registry.UseEvents(behavior, ref.Config)) > 0 && !slices.Contains(emitting, ref.Name) {
+		if len(registry.UseEventsFor(behavior, ref)) > 0 && !slices.Contains(emitting, ref.Name) {
 			emitting = append(emitting, ref.Name)
 		}
 		if behavior.HearsChanges && !slices.Contains(hearing, ref.Name) {
@@ -610,13 +532,9 @@ func checkTableStorage(schema *ir.Schema, td *ir.TypeDef, uses map[string]regist
 // a deriver sends its inputs to a model outside the engine, and a secret
 // never leaves it (D74). The engine refuses the same at define; this
 // refuses it at build, before anything deploys.
-func checkDerivedInputs(schema *ir.Schema, td *ir.TypeDef, config json.RawMessage, r *Result) {
-	var parsed struct {
-		Fields map[string]struct {
-			From []string `json:"from"`
-		} `json:"fields"`
-	}
-	if json.Unmarshal(config, &parsed) != nil {
+func checkDerivedInputs(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
+	parsed, ok := behaviorconfig.Read[behaviorconfig.Derived](ref)
+	if !ok {
 		return
 	}
 	isSecretField := func(t *ir.TypeDef, name string) bool {

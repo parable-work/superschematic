@@ -280,7 +280,7 @@ func warnListensUnrun(schema *ir.Schema, set *ir.OperationSet, td *ir.TypeDef, d
 	behaviors := map[string][]string{}
 	links := map[string][]string{}
 	for _, ref := range td.TableBehaviors() {
-		for _, listen := range reg.BehaviorListens(ref.Name, ref.Config) {
+		for _, listen := range reg.BehaviorListensFor(ref) {
 			if listen.Type == td.Name || db.BehaviorQueueOf(listen.Type, ir.BehaviorQueueChanges) == nil {
 				continue
 			}
@@ -320,7 +320,7 @@ func behaviorWorkerOf(schema *ir.Schema, typeName string) bool {
 func armingBehaviors(td *ir.TypeDef, reg *registry.Registry) []string {
 	var out []string
 	for _, ref := range td.TableBehaviors() {
-		if b, ok := reg.Behavior(ref.Name); ok && registry.TableArmsDeadlines(ref.Name, b.ArmsDeadlines, ref.Config) && !slices.Contains(out, ref.Name) {
+		if b, ok := reg.Behavior(ref.Name); ok && registry.TableArmsDeadlinesFor(ref, b.ArmsDeadlines) && !slices.Contains(out, ref.Name) {
 			out = append(out, ref.Name)
 		}
 	}

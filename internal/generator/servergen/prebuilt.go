@@ -40,9 +40,8 @@ const RulesPrebuiltArchive = "rules-wasm.tar.gz"
 
 const rulesSourcesFile = "prebuilt-rules.sources"
 
-// rulesPrebuiltSources reads the checkout's engine workspace paths, shared
-// with rules_sources in scripts/prebuilt_deps.py. Each is a literal path
-// relative to the workspace, in both git and directory-walk mode.
+// rulesPrebuiltSources reads the literal source paths shared with
+// rules_sources in scripts/prebuilt_deps.py.
 func rulesPrebuiltSources(checkout string) ([]string, bool) {
 	data, err := os.ReadFile(filepath.Join(checkout, rulesSourcesFile))
 	if err != nil {
@@ -107,7 +106,7 @@ func pinnedRulesPrebuilt(checkout string) *tsRulesPrebuilt {
 
 // rulesPrebuiltKey is the rules family's key of the checkout at checkout,
 // as `scripts/prebuilt_deps.py key rules` prints it: the digest of the
-// engine workspace's sources that build superschematic-rules-wasm, with
+// sources that build superschematic-rules-wasm, with
 // tools.env's RUST_VERSION. It is false when the checkout has no
 // RUST_VERSION or its source list or a source cannot be read.
 func rulesPrebuiltKey(checkout string) (string, bool) {
@@ -120,7 +119,13 @@ func rulesPrebuiltKey(checkout string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	sources, err := prebuiltTreeDigest(filepath.Join(checkout, "runtime", "engine", "rust"), members)
+	// Older checkouts list paths relative to the engine workspace.
+	// Keep their keys when a new CLI generates an image for them.
+	base := checkout
+	if !strings.HasPrefix(members[0], "runtime/") {
+		base = filepath.Join(checkout, "runtime", "engine", "rust")
+	}
+	sources, err := prebuiltTreeDigest(base, members)
 	if err != nil {
 		return "", false
 	}

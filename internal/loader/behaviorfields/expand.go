@@ -45,7 +45,6 @@
 package behaviorfields
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -53,6 +52,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/loader/fielddef"
@@ -320,10 +320,8 @@ func expandOwnedIndexes(td *ir.TypeDef, reg *registry.Registry) {
 // unless it is partial: a restore and a purge walk the deleted rows, which
 // one over the live rows leaves out.
 func indexTreeParent(td *ir.TypeDef, use ir.BehaviorRef) {
-	var config struct {
-		Parent string `json:"parent"`
-	}
-	if len(use.Config) == 0 || json.Unmarshal(use.Config, &config) != nil || fieldNamed(td, config.Parent) == nil {
+	config, ok := behaviorconfig.Read[behaviorconfig.Tree](use)
+	if !ok || config.Parent == "" || fieldNamed(td, config.Parent) == nil {
 		return
 	}
 	for _, index := range td.Indexes {
@@ -366,10 +364,10 @@ func readIndexes(models *behaviorlayout.Models, td *ir.TypeDef) []ir.IndexDef {
 		indexes = append(indexes, ir.IndexDef{Keys: ir.IndexKeys(keys...), Origin: ir.OriginBehavior})
 	}
 	for _, use := range td.TableBehaviors() {
-		for _, field := range registry.RowOrders(use.Name, use.Config) {
+		for _, field := range registry.RowOrdersFor(use) {
 			add(orderKeys(models, td, field))
 		}
-		for _, keys := range registry.LookupKeys(use.Name, use.Config) {
+		for _, keys := range registry.LookupKeysFor(use) {
 			unindexed := slices.ContainsFunc(keys, func(key string) bool { return !indexable(models, td, key) })
 			if fd := fieldNamed(td, keys[0]); unindexed || len(keys) == 1 && fd != nil && (fd.Key || fd.Unique) {
 				continue
@@ -386,17 +384,19 @@ func readIndexes(models *behaviorlayout.Models, td *ir.TypeDef) []ir.IndexDef {
 // the position's own index has.
 func orderKeys(models *behaviorlayout.Models, td *ir.TypeDef, field string) []string {
 	for _, use := range td.FieldBehaviors() {
-		var config struct {
-			Within string `json:"within"`
+		if use.Name != "Ordered" || use.Field != field {
+			continue
 		}
-		if use.Name != "Ordered" || use.Field != field || len(use.Config) == 0 || json.Unmarshal(use.Config, &config) != nil || config.Within == "" {
+		config, ok := behaviorconfig.Read[behaviorconfig.Ordered](use)
+		within := behaviorconfig.OrZero(config.Within)
+		if !ok || within == "" {
 			continue
 		}
 		position := behaviorlayout.OwnedFieldName(behaviorlayout.UseMember(use), "position", true)
-		if !indexable(models, td, config.Within) || fieldNamed(td, position) == nil {
+		if !indexable(models, td, within) || fieldNamed(td, position) == nil {
 			return nil
 		}
-		return []string{config.Within, position}
+		return []string{within, position}
 	}
 	return nil
 }
@@ -427,7 +427,7 @@ func expandStorage(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry) ([
 		if !ok {
 			return nil, fmt.Errorf("type %s: behavior %s is not registered", td.Name, use.Name)
 		}
-		if registry.TableArmsDeadlines(use.Name, behavior.ArmsDeadlines, use.Config) && !slices.Contains(arming, use.Name) {
+		if registry.TableArmsDeadlinesFor(use, behavior.ArmsDeadlines) && !slices.Contains(arming, use.Name) {
 			arming = append(arming, use.Name)
 		}
 		for _, table := range behavior.Tables {
@@ -511,10 +511,10 @@ func HeardBy(schema *ir.Schema, reg *registry.Registry) map[string][]string {
 // concern.
 func heardTables(reg *registry.Registry, table string, use ir.BehaviorRef) []string {
 	var out []string
-	for _, listen := range reg.BehaviorListens(use.Name, use.Config) {
+	for _, listen := range reg.BehaviorListensFor(use) {
 		out = append(out, listen.Type)
 	}
-	return append(out, reg.BehaviorHears(table, use.Name, use.Config)...)
+	return append(out, reg.BehaviorHearsFor(table, use)...)
 }
 
 // Listeners are the uses of schema's tables that hear the writes of the
@@ -561,7 +561,7 @@ func Hearing(td *ir.TypeDef, reg *registry.Registry) []string {
 func Emitting(td *ir.TypeDef, reg *registry.Registry) []string {
 	var out []string
 	for _, use := range td.TableBehaviors() {
-		if behavior, ok := reg.Behavior(use.Name); ok && len(registry.UseEvents(behavior, use.Config)) > 0 && !slices.Contains(out, use.Name) {
+		if behavior, ok := reg.Behavior(use.Name); ok && len(registry.UseEventsFor(behavior, use)) > 0 && !slices.Contains(out, use.Name) {
 			out = append(out, use.Name)
 		}
 	}

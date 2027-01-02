@@ -50,6 +50,8 @@ func BuildHTTPRuntime(t testing.TB, bun string, paths naming.LocalPaths) {
 // the declarations the behaviors' crate reads in place, and the
 // workspace's lock file (D103).
 var rulesSources = []string{
+	"../../schema/rust/Cargo.toml",
+	"../../schema/rust/src",
 	"../../engine/rust/Cargo.lock",
 	"../../engine/rust/Cargo.toml",
 	"../../engine/rust/rules/Cargo.toml",

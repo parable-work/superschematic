@@ -1,12 +1,11 @@
 package verify
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -24,12 +23,7 @@ const rollupsWorkflowStatus = "Workflow.status"
 var rollupNumbers = oneWayNumbers
 
 // rollupSpec is one rollup of a Rollups config as the build reads it.
-type rollupSpec struct {
-	Schema   string `json:"schema"`
-	Link     string `json:"link"`
-	Function string `json:"function"`
-	Field    string `json:"field"`
-}
+type rollupSpec = behaviorconfig.RollupsRollupsItem
 
 // checkRollupsConfig holds the config of a Rollups use the table td
 // implements to the tables of its database (D104's step 4), in the
@@ -47,51 +41,22 @@ type rollupSpec struct {
 // define check's. A config the configSchema refuses is reported by
 // checkTypeBehaviors and left alone here.
 func (checks *behaviorChecks) checkRollupsConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var config struct {
-		Rollups json.RawMessage `json:"rollups"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Rollups](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
-	names, specs, err := orderedRollups(config.Rollups)
-	if err != nil {
-		return
-	}
-	for i, name := range names {
-		if why := checks.rollupProblem(td, specs[i]); why != "" {
+	for _, name := range sortedKeys(config.Rollups) {
+		if why := checks.rollupProblem(td, config.Rollups[name]); why != "" {
 			r.errorf(td.Owner, "type %s: behavior %s config: rollup %s: %s", td.Name, ref.Name, name, why)
 			return
 		}
 	}
 }
 
-// orderedRollups reads a config's rollups in the order it writes them.
-func orderedRollups(raw json.RawMessage) ([]string, []rollupSpec, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if _, err := dec.Token(); err != nil {
-		return nil, nil, err
-	}
-	var names []string
-	var specs []rollupSpec
-	for dec.More() {
-		key, err := dec.Token()
-		if err != nil {
-			return nil, nil, err
-		}
-		name, _ := key.(string)
-		var spec rollupSpec
-		if err := dec.Decode(&spec); err != nil {
-			return nil, nil, err
-		}
-		names = append(names, name)
-		specs = append(specs, spec)
-	}
-	return names, specs, nil
-}
-
 // rollupProblem is why one rollup cannot read its table on td, or "".
 func (checks *behaviorChecks) rollupProblem(td *ir.TypeDef, spec rollupSpec) string {
 	schema := checks.schema
+	field := behaviorconfig.OrZero(spec.Field)
 	if spec.Function == "latest" {
 		return "latest reads the linked row created last, and a table's row carries no time of its creation the core reads: latest waits for a later step (D104's step 4)"
 	}
@@ -116,7 +81,7 @@ func (checks *behaviorChecks) rollupProblem(td *ir.TypeDef, spec rollupSpec) str
 	if len(linking.TableBehaviors()) == 0 {
 		return fmt.Sprintf("%s composes no behavior, so the behaviors' core holds none of its rows: a rollup reads a table that composes one, Workflow among them (D103)", spec.Schema)
 	}
-	for _, read := range []string{spec.Link, spec.Field} {
+	for _, read := range []string{spec.Link, field} {
 		if why := unreadable(linking, read); why != "" {
 			return fmt.Sprintf("%s reads %s's %s, which is %s", spec.Function, spec.Schema, read, why)
 		}
@@ -133,29 +98,29 @@ func (checks *behaviorChecks) rollupProblem(td *ir.TypeDef, spec rollupSpec) str
 			return fmt.Sprintf("%s reads the terminal states of %s's Workflow, and it has several (%s): a rollup reads a linking table's one Workflow", spec.Function, spec.Schema, strings.Join(workflows, ", "))
 		}
 	case "countBy":
-		if spec.Field == rollupsWorkflowStatus {
+		if field == rollupsWorkflowStatus {
 			if len(workflows) == 1 {
 				return ""
 			}
-			return fmt.Sprintf("%s has no field %s; countBy takes a string, enum or boolean field of its type, or %s when it composes one Workflow", spec.Schema, spec.Field, rollupsWorkflowStatus)
+			return fmt.Sprintf("%s has no field %s; countBy takes a string, enum or boolean field of its type, or %s when it composes one Workflow", spec.Schema, field, rollupsWorkflowStatus)
 		}
-		if slices.Contains(workflows, spec.Field) {
+		if slices.Contains(workflows, field) {
 			return ""
 		}
-		column := checks.rollupColumn(linking, spec.Field)
+		column := checks.rollupColumn(linking, field)
 		switch {
 		case column == nil:
-			return fmt.Sprintf("%s has no field %s; countBy takes a string, enum or boolean field of its type, or %s when it composes Workflow", spec.Schema, spec.Field, rollupsWorkflowStatus)
+			return fmt.Sprintf("%s has no field %s; countBy takes a string, enum or boolean field of its type, or %s when it composes Workflow", spec.Schema, field, rollupsWorkflowStatus)
 		case column.Type != "string" && column.Type != "boolean" && schema.Enums[column.Type] == nil:
-			return fmt.Sprintf("countBy takes a string, enum or boolean field, and %s's %s holds %s", spec.Schema, spec.Field, rollupKind(column))
+			return fmt.Sprintf("countBy takes a string, enum or boolean field, and %s's %s holds %s", spec.Schema, field, rollupKind(column))
 		}
 	case "sum", "min", "max":
-		column := checks.rollupColumn(linking, spec.Field)
+		column := checks.rollupColumn(linking, field)
 		switch {
 		case column == nil:
-			return fmt.Sprintf("%s has no field %s; %s takes a number or integer field of its type", spec.Schema, spec.Field, spec.Function)
+			return fmt.Sprintf("%s has no field %s; %s takes a number or integer field of its type", spec.Schema, field, spec.Function)
 		case !slices.Contains(rollupNumbers, column.Type):
-			return fmt.Sprintf("%s takes a number or integer field, and %s's %s holds %s", spec.Function, spec.Schema, spec.Field, rollupKind(column))
+			return fmt.Sprintf("%s takes a number or integer field, and %s's %s holds %s", spec.Function, spec.Schema, field, rollupKind(column))
 		}
 	}
 	return ""

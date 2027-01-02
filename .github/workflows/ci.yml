@@ -605,6 +605,7 @@ jobs:
         run: |
           export CGO_LDFLAGS="$(scripts/superscalar-dep.sh --print)"
           go run ./internal/tools/scalarcatalog -check
+          go run ./internal/tools/richtextvocab -check
 
       - name: Schema-file types drift (ir/typescript JSON Schema + TypeScript types match the IR)
         env:

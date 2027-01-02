@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -256,5 +257,30 @@ func TestExpandDerivedOwnedIndexes(t *testing.T) {
 	}
 	if len(ticket.Indexes) != 2 {
 		t.Fatalf("second Expand left %d indexes, want 2: %+v", len(ticket.Indexes), ticket.Indexes)
+	}
+}
+
+func TestRelationKeyRewritePreservesPreparedConfigAndNumbers(t *testing.T) {
+	schema := orders(ir.BehaviorRef{
+		Name: "Lease", Implements: true,
+		Config: json.RawMessage(`{"maxHoldField":"owner","ttlMs":9007199254740993}`),
+	})
+	schema.Types["Account"] = &ir.TypeDef{Name: "Account", Role: ir.RoleDBTable}
+	order := schema.Types["Order"]
+	order.Fields = append(order.Fields, &ir.FieldDef{Name: "owner", TypeRef: ir.TypeRef{Name: "Account"}})
+	declaration, _ := registry.New(naming.Default()).Behavior("Lease")
+	if err := declaration.ValidateUse(&order.Behaviors[0]); err != nil {
+		t.Fatal(err)
+	}
+	original := order.Behaviors[0]
+	NameRelationKeys(schema)
+	if got := string(order.Behaviors[0].Config); got != `{"maxHoldField":"ownerId","ttlMs":9007199254740993}` {
+		t.Fatalf("rewritten config = %s", got)
+	}
+	if got := behaviorconfig.Object(original)["maxHoldField"]; got != "owner" {
+		t.Fatalf("the original view changed to %v", got)
+	}
+	if got := behaviorconfig.Object(order.Behaviors[0])["maxHoldField"]; got != "ownerId" {
+		t.Fatalf("the rewritten config reads %v", got)
 	}
 }

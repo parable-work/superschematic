@@ -1,0 +1,135 @@
+{
+  "bodyLimit": {
+    "optional": false,
+    "args": {
+      "type": "object",
+      "properties": {
+        "megabytes": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "megabytes"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "hmacVerified": {
+    "optional": false,
+    "args": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "provider"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "httpBinaryStream": {
+    "optional": false,
+    "args": {
+      "type": "object",
+      "properties": {
+        "contentType": {
+          "type": "string"
+        },
+        "responseHeaders": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "contentType"
+      ],
+      "additionalProperties": false,
+      "description": "What `@httpBinaryStream` takes (D167). `contentType` is the success body's media type, lowercase and without parameters, such as \"application/vnd.apache.arrow.stream\"; JSON is refused. `responseHeaders` names the headers the stream answers with, which the OpenAPI document lists."
+    }
+  },
+  "idempotent": {
+    "optional": true,
+    "args": {
+      "type": "object",
+      "properties": {
+        "ttl": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "description": "What `@idempotent` takes (D140). `ttl` is how long a key's answer is kept, a duration such as \"24h\", \"90m\" or \"30s\", \"24h\" when absent. `required: true` answers a call without an Idempotency-Key header 400; without it such a call runs as any other."
+    }
+  },
+  "paginated": {
+    "optional": true,
+    "args": {
+      "$ref": "#/$defs/OperationPage",
+      "$defs": {
+        "OperationPage": {
+          "type": "object",
+          "properties": {
+            "defaultLimit": {
+              "type": "integer",
+              "description": "How many items a page holds when the caller sends no limit: 20, or maxLimit when that is less.",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "maxLimit": {
+              "type": "integer",
+              "description": "The most items a caller may ask a page to hold: 1 to 1000, 100 when left out.",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "defaultSort": {
+              "type": "string",
+              "description": "The order of a request that sends no sort: one or more comma-separated sort terms from the SortBy argument's fields, each a field or - and a field, with no duplicate fields. Required with a SortBy argument, and refused without one.",
+              "pattern": "^-?[A-Za-z_][A-Za-z0-9_]*(,-?[A-Za-z_][A-Za-z0-9_]*)*$"
+            }
+          },
+          "additionalProperties": false,
+          "description": "The operation's list result pages by an opaque cursor (@paginated): it takes the query parameters cursor and limit and answers {items, next}. A member left out takes its default."
+        }
+      }
+    }
+  },
+  "rateLimit": {
+    "optional": false,
+    "args": {
+      "type": "object",
+      "properties": {
+        "requestsPerMinute": {
+          "type": "number"
+        },
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requestsPerMinute"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "timeout": {
+    "optional": false,
+    "args": {
+      "type": "object",
+      "properties": {
+        "seconds": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "seconds"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

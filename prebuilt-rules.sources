@@ -1,16 +1,18 @@
-# Files and directories under runtime/engine/rust that build the rules
-# archive and WebAssembly module. Keep prebuilt-deps.yml's push paths in sync.
-Cargo.toml
-Cargo.lock
-ifc/Cargo.toml
-ifc/src
-patches/loro-internal
-rules/Cargo.toml
-rules/src
-rules-behaviors/Cargo.toml
-rules-behaviors/declarations
-rules-behaviors/src
-rules-document/Cargo.toml
-rules-document/src
-rules-wasm/Cargo.toml
-rules-wasm/src
+# Paths from the checkout root that build the rules archive and WebAssembly
+# module. Keep prebuilt-deps.yml's push paths in sync.
+runtime/engine/rust/Cargo.toml
+runtime/engine/rust/Cargo.lock
+runtime/engine/rust/ifc/Cargo.toml
+runtime/engine/rust/ifc/src
+runtime/engine/rust/patches/loro-internal
+runtime/engine/rust/rules/Cargo.toml
+runtime/engine/rust/rules/src
+runtime/engine/rust/rules-behaviors/Cargo.toml
+runtime/engine/rust/rules-behaviors/declarations
+runtime/engine/rust/rules-behaviors/src
+runtime/engine/rust/rules-document/Cargo.toml
+runtime/engine/rust/rules-document/src
+runtime/engine/rust/rules-wasm/Cargo.toml
+runtime/engine/rust/rules-wasm/src
+runtime/schema/rust/Cargo.toml
+runtime/schema/rust/src

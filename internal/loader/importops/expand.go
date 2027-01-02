@@ -28,12 +28,12 @@
 package importops
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/loader/opsexpand"
@@ -515,12 +515,11 @@ func namedState(table *ir.TypeDef, column *sqlutil.ColumnModel) bool {
 		return false
 	}
 	for _, ref := range table.FieldBehaviors() {
-		var config struct {
-			Named *struct {
-				Field string `json:"field"`
-			} `json:"named"`
+		if ref.Name != ir.WorkflowBehavior {
+			continue
 		}
-		if ref.Name == ir.WorkflowBehavior && json.Unmarshal(ref.Config, &config) == nil && config.Named != nil && config.Named.Field == column.Field {
+		config, ok := behaviorconfig.Read[behaviorconfig.Workflow](ref)
+		if ok && config.Named != nil && config.Named.Field == column.Field {
 			return true
 		}
 	}

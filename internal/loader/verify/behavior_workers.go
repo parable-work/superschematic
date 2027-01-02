@@ -1,8 +1,7 @@
 package verify
 
 import (
-	"encoding/json"
-
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/loader/behaviorops"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -133,10 +132,8 @@ func warnReleaseLeasesUnheld(schema *ir.Schema, worker *ir.Worker, td *ir.TypeDe
 	if !ok {
 		return
 	}
-	var presence struct {
-		ReleaseLeases []string `json:"releaseLeases"`
-	}
-	if len(config) == 0 || json.Unmarshal(config, &presence) != nil {
+	presence, read := behaviorconfig.Read[behaviorconfig.Presence](config)
+	if len(config.Config) == 0 || !read {
 		return
 	}
 	for _, name := range presence.ReleaseLeases {

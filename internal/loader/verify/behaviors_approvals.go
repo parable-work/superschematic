@@ -1,12 +1,12 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -42,11 +42,8 @@ const approvalsBehavior = "Approvals"
 // refuses is reported by checkTypeBehaviors and left alone here.
 func (checks *behaviorChecks) checkApprovalsConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
 	schema := checks.schema
-	var config struct {
-		Status *string                               `json:"status"`
-		Gates  map[string]map[string]json.RawMessage `json:"gates"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Approvals](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	fail := func(format string, args ...any) {
@@ -82,44 +79,14 @@ func (checks *behaviorChecks) checkApprovalsConfig(td *ir.TypeDef, ref ir.Behavi
 		}
 		return false
 	}
+	gates, _ := behaviorconfig.Object(ref)["gates"].(map[string]any)
 	creator, creatorRead := false, false
 	for _, state := range slices.Sorted(maps.Keys(config.Gates)) {
 		gate := config.Gates[state]
-		var from, resetOn, pinOn, excluded []string
-		var excludeCreator, excludeCreatorPerson *bool
-		var when []struct {
-			Field string `json:"field"`
-		}
-		var rows *struct {
-			Schema string `json:"schema"`
-			Link   string `json:"link"`
-			In     string `json:"in"`
-		}
-		var floor *struct {
-			Schema string `json:"schema"`
-			Link   string `json:"link"`
-			In     string `json:"in"`
-		}
-		var receipts *ir.DecisionReceiptsConfig
-		for _, m := range []struct {
-			name string
-			into any
-		}{
-			{"from", &from},
-			{"resetOn", &resetOn},
-			{"pinOn", &pinOn},
-			{"excludeSubjectsIn", &excluded},
-			{"excludeCreator", &excludeCreator},
-			{"excludeCreatorPerson", &excludeCreatorPerson},
-			{"when", &when},
-			{"requirementsFrom", &rows},
-			{"floorFrom", &floor},
-			{"receipts", &receipts},
-		} {
-			if raw, ok := gate[m.name]; ok && json.Unmarshal(raw, m.into) != nil {
-				return
-			}
-		}
+		from, resetOn, pinOn, excluded := gate.From, gate.ResetOn, gate.PinOn, gate.ExcludeSubjectsIn
+		excludeCreator, excludeCreatorPerson := gate.ExcludeCreator, gate.ExcludeCreatorPerson
+		when, rows, floor, receipts := gate.When, gate.RequirementsFrom, gate.FloorFrom, gate.Receipts
+		members, _ := gates[state].(map[string]any)
 		if !workflow.has(state) {
 			fail("gate %q is not a state of the type's Workflow (%s)", state, all)
 			return
@@ -150,46 +117,46 @@ func (checks *behaviorChecks) checkApprovalsConfig(td *ir.TypeDef, ref ir.Behavi
 				fail("gate %q: receipts.table names %s, which is not a DB table of %s", state, receipts.Table, schema.Name)
 				return
 			}
-			if receipts.SigningKeyEnv != "" {
-				checkSigningKeyEnvInSchema(schema, td.Owner, td.Name+"."+state, receipts.SigningKeyEnv, r)
+			if behaviorconfig.OrZero(receipts.SigningKeyEnv) != "" {
+				checkSigningKeyEnvInSchema(schema, td.Owner, td.Name+"."+state, behaviorconfig.OrZero(receipts.SigningKeyEnv), r)
 			}
 		}
 		if floor != nil {
-			if floor.In != "" {
-				if !ownField(state, "floorFrom's in", floor.In) {
+			if behaviorconfig.OrZero(floor.In) != "" {
+				if !ownField(state, "floorFrom's in", behaviorconfig.OrZero(floor.In)) {
 					return
 				}
-				if fd := sqlutil.FieldNamed(td, floor.In); fd == nil || !fd.TypeRef.IsArray {
-					fail("gate %q: floorFrom's in names %q, which is no list: in names a list field of %s that holds the keys %s.%s points at", state, floor.In, td.Name, floor.Schema, floor.Link)
+				if fd := sqlutil.FieldNamed(td, behaviorconfig.OrZero(floor.In)); fd == nil || !fd.TypeRef.IsArray {
+					fail("gate %q: floorFrom's in names %q, which is no list: in names a list field of %s that holds the keys %s.%s points at", state, behaviorconfig.OrZero(floor.In), td.Name, floor.Schema, floor.Link)
 					return
 				}
 			}
-			if why := approvalsRowsProblemNamed(schema, td, "floorFrom", floor.Schema, floor.Link, floor.In); why != "" {
+			if why := approvalsRowsProblemNamed(schema, td, "floorFrom", floor.Schema, floor.Link, behaviorconfig.OrZero(floor.In)); why != "" {
 				fail("gate %q: %s", state, why)
 				return
 			}
 		}
 		if rows != nil {
 			for _, member := range approvalsRowMembers {
-				if _, ok := gate[member]; ok {
+				if _, ok := members[member]; ok {
 					fail("gate %q reads its requirements from %s's rows, so it names no %s: each row holds its own", state, rows.Schema, member)
 					return
 				}
 			}
-			if _, ok := gate["resetOn"]; !ok {
+			if resetOn == nil {
 				fail("gate %q reads its requirements from %s's rows and names no resetOn, so any update would consume every sign-off, the writes of the facts its rows read among them: name the fields whose change spends every sign-off, [] for none, and give each row its own resetOn", state, rows.Schema)
 				return
 			}
-			if rows.In != "" {
-				if !ownField(state, "requirementsFrom's in", rows.In) {
+			if behaviorconfig.OrZero(rows.In) != "" {
+				if !ownField(state, "requirementsFrom's in", behaviorconfig.OrZero(rows.In)) {
 					return
 				}
-				if fd := sqlutil.FieldNamed(td, rows.In); fd == nil || !fd.TypeRef.IsArray {
-					fail("gate %q: requirementsFrom's in names %q, which is no list: in names a list field of %s that holds the keys %s.%s points at", state, rows.In, td.Name, rows.Schema, rows.Link)
+				if fd := sqlutil.FieldNamed(td, behaviorconfig.OrZero(rows.In)); fd == nil || !fd.TypeRef.IsArray {
+					fail("gate %q: requirementsFrom's in names %q, which is no list: in names a list field of %s that holds the keys %s.%s points at", state, behaviorconfig.OrZero(rows.In), td.Name, rows.Schema, rows.Link)
 					return
 				}
 			}
-			if why := approvalsRowsProblemNamed(schema, td, "requirementsFrom", rows.Schema, rows.Link, rows.In); why != "" {
+			if why := approvalsRowsProblemNamed(schema, td, "requirementsFrom", rows.Schema, rows.Link, behaviorconfig.OrZero(rows.In)); why != "" {
 				fail("gate %q: %s", state, why)
 				return
 			}
@@ -200,7 +167,7 @@ func (checks *behaviorChecks) checkApprovalsConfig(td *ir.TypeDef, ref ir.Behavi
 		if floor != nil {
 			hasStatic := false
 			for _, member := range approvalsRowMembers {
-				if _, ok := gate[member]; ok {
+				if _, ok := members[member]; ok {
 					hasStatic = true
 					break
 				}

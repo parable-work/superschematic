@@ -282,10 +282,10 @@ func buildType(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry, models
 		if !ok {
 			return t, fmt.Errorf("type %s composes behavior %s, which the registry does not declare", td.Name, ref.Name)
 		}
-		if err := declaration.ValidateConfig(ref.Config); err != nil {
+		if err := declaration.ValidateUse(&ref); err != nil {
 			return t, fmt.Errorf("type %s: %w", td.Name, err)
 		}
-		narrowed, err := Narrow(declaration, ref.Config, target)
+		narrowed, err := NarrowFor(declaration, ref, target)
 		if err != nil {
 			return t, fmt.Errorf("type %s: behavior %s: %w", td.Name, ref.Name, err)
 		}

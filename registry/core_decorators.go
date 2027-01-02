@@ -493,18 +493,11 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	specs = append(specs, DecoratorSpec{
 		Name: "hmacVerified", Packages: []string{pkgAPI}, Target: TargetOperation,
 		Apply: func(n Node, args []any, _ Site) error {
-			if len(args) != 1 {
-				return fmt.Errorf("@hmacVerified takes exactly one config object")
-			}
-			cfg, ok := args[0].(map[string]any)
-			if !ok {
-				return fmt.Errorf("@hmacVerified config must be an object literal")
-			}
-			provider, ok := cfg["provider"].(string)
-			if !ok || provider == "" {
+			var cfg hmacVerifiedOptions
+			if err := DecodeArgs(args, &cfg); err != nil || cfg.Provider == "" {
 				return fmt.Errorf("@hmacVerified requires a literal provider")
 			}
-			n.Field.HMACVerifiedProvider = provider
+			n.Field.HMACVerifiedProvider = cfg.Provider
 			return nil
 		},
 	})
@@ -518,6 +511,7 @@ func coreDecorators(r *Registry) []DecoratorSpec {
 	specs = append(specs, docsDecorators(r.ToolInvocationPolicy)...)
 	specs = append(specs, behaviorDecorator(r.Behavior, r.BehaviorNames))
 	specs = append(specs, displayDecorator(), fieldDisplayDecorator())
+	attachAPIArgs(specs)
 	return specs
 }
 
@@ -789,6 +783,27 @@ func rawSQLDef(args []any) (ir.RawSQLDef, error) {
 	return raw, nil
 }
 
+type hmacVerifiedOptions struct {
+	Provider string `json:"provider"`
+}
+
+type rateLimitOptions struct {
+	RequestsPerMinute float64 `json:"requestsPerMinute"`
+	Key               *string `json:"key,omitempty"`
+}
+
+type bodyLimitOptions struct {
+	Megabytes float64 `json:"megabytes"`
+}
+
+type timeoutOptions struct {
+	Seconds float64 `json:"seconds"`
+}
+
+func invalidRateLimitKey(key any) error {
+	return fmt.Errorf("@rateLimit key must be %q, %q or a key an extension registers, not %v", ir.RateLimitKeyIP, ir.RateLimitKeyPrincipal, key)
+}
+
 // applyMiddleware folds one of @rateLimit/@bodyLimit/@timeout into a
 // MiddlewareConfig, allocating it on first use. Its value is a whole number
 // of at least 1: a server cannot apply a limit of 0 (the Go runtime would
@@ -797,45 +812,45 @@ func rawSQLDef(args []any) (ir.RawSQLDef, error) {
 // written down as given, and an absent one leaves the key empty, which
 // counts per client IP.
 func applyMiddleware(name string, args []any, target **ir.MiddlewareConfig, isRateLimitKey func(string) bool) error {
-	if len(args) != 1 {
-		return fmt.Errorf("@%s takes exactly one config object", name)
-	}
-	cfg, ok := args[0].(map[string]any)
-	if !ok {
-		return fmt.Errorf("@%s config must be an object literal", name)
-	}
 	if *target == nil {
 		*target = &ir.MiddlewareConfig{}
 	}
 	var key string
 	var slot **int
+	var value float64
+	var rateKey *string
+	var err error
 	switch name {
 	case "rateLimit":
-		key, slot = "requestsPerMinute", &(*target).RateLimit
+		var cfg rateLimitOptions
+		err = DecodeArgs(args, &cfg)
+		key, slot, value, rateKey = "requestsPerMinute", &(*target).RateLimit, cfg.RequestsPerMinute, cfg.Key
 	case "bodyLimit":
-		key, slot = "megabytes", &(*target).BodyLimit
+		var cfg bodyLimitOptions
+		err = DecodeArgs(args, &cfg)
+		key, slot, value = "megabytes", &(*target).BodyLimit, cfg.Megabytes
 	case "timeout":
-		key, slot = "seconds", &(*target).Timeout
+		var cfg timeoutOptions
+		err = DecodeArgs(args, &cfg)
+		key, slot, value = "seconds", &(*target).Timeout, cfg.Seconds
 	default:
 		return nil
 	}
-	f, ok := cfg[key].(float64)
-	if !ok {
+	if err != nil {
 		return fmt.Errorf("@%s requires a literal %s", name, key)
 	}
-	if f < 1 || f != math.Trunc(f) || f > math.MaxInt32 {
-		return fmt.Errorf("@%s %s must be a whole number of at least 1, not %v", name, key, f)
+	if value < 1 || value != math.Trunc(value) || value > math.MaxInt32 {
+		return fmt.Errorf("@%s %s must be a whole number of at least 1, not %v", name, key, value)
 	}
-	n := int(f)
+	n := int(value)
 	*slot = &n
 	if name == "rateLimit" {
 		(*target).RateLimitKey = ""
-		if raw, set := cfg["key"]; set {
-			key, ok := raw.(string)
-			if !ok || !isRateLimitKey(key) {
-				return fmt.Errorf("@rateLimit key must be %q, %q or a key an extension registers, not %v", ir.RateLimitKeyIP, ir.RateLimitKeyPrincipal, raw)
+		if rateKey != nil {
+			if !isRateLimitKey(*rateKey) {
+				return invalidRateLimitKey(*rateKey)
 			}
-			(*target).RateLimitKey = key
+			(*target).RateLimitKey = *rateKey
 		}
 	}
 	return nil
@@ -932,49 +947,42 @@ func applyRest(args []any, op *ir.FieldDef) error {
 	return nil
 }
 
+type idempotentOptions struct {
+	TTL      *string `json:"ttl,omitempty"`
+	Required bool    `json:"required,omitempty"`
+}
+
 // idempotentConfig reads @idempotent({ ttl?, required? }) (D140): no
 // argument, or one config object. ttl is a duration of whole seconds as Go
 // writes one, `24h`, `90m` or `30s`, at most ir.MaxIdempotencyTTLSeconds;
 // absent leaves the default. required is a boolean.
 func idempotentConfig(args []any) (*ir.IdempotentConfig, error) {
-	config := &ir.IdempotentConfig{}
-	if len(args) == 0 {
-		return config, nil
-	}
-	if len(args) != 1 {
-		return nil, fmt.Errorf("@idempotent takes at most one config object")
-	}
-	cfg, ok := args[0].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("@idempotent config must be an object literal")
-	}
-	for _, key := range slices.Sorted(maps.Keys(cfg)) {
-		value := cfg[key]
-		switch key {
-		case "ttl":
-			text, ok := value.(string)
-			if !ok {
-				return nil, fmt.Errorf("@idempotent ttl must be a duration in a string, such as \"24h\"")
-			}
-			seconds, err := TimeoutSeconds(text)
-			if err != nil {
-				return nil, fmt.Errorf("@idempotent ttl %s", err)
-			}
-			if seconds > ir.MaxIdempotencyTTLSeconds {
-				return nil, fmt.Errorf("@idempotent ttl %q is longer than %d days", text, ir.MaxIdempotencyTTLSeconds/86400)
-			}
-			config.TTLSeconds = seconds
-		case "required":
-			required, ok := value.(bool)
-			if !ok {
-				return nil, fmt.Errorf("@idempotent required must be true or false")
-			}
-			config.Required = required
-		default:
-			return nil, fmt.Errorf("@idempotent has no option %q; it takes ttl and required", key)
+	var cfg idempotentOptions
+	if len(args) != 0 {
+		if err := DecodeArgs(args, &cfg); err != nil {
+			return nil, err
 		}
 	}
+	config := &ir.IdempotentConfig{Required: cfg.Required}
+	if cfg.TTL != nil {
+		seconds, err := TimeoutSeconds(*cfg.TTL)
+		if err != nil {
+			return nil, fmt.Errorf("@idempotent ttl %s", err)
+		}
+		if seconds > ir.MaxIdempotencyTTLSeconds {
+			return nil, fmt.Errorf("@idempotent ttl %q is longer than %d days", *cfg.TTL, ir.MaxIdempotencyTTLSeconds/86400)
+		}
+		config.TTLSeconds = seconds
+	}
 	return config, nil
+}
+
+func invalidStreamContentType() error {
+	return fmt.Errorf("@httpBinaryStream contentType must be a string literal, such as \"application/vnd.apache.arrow.stream\"")
+}
+
+func invalidStreamHeaders() error {
+	return fmt.Errorf("@httpBinaryStream responseHeaders must be a non-empty list of header names")
 }
 
 // httpBinaryStreamDef reads @httpBinaryStream({ contentType,
@@ -983,40 +991,15 @@ func idempotentConfig(args []any) (*ir.IdempotentConfig, error) {
 // list of the header names the stream answers with.
 // ir.ValidateHTTPBinaryStream holds both to what the SDKs read.
 func httpBinaryStreamDef(args []any) (*ir.HTTPBinaryStreamDef, error) {
-	if len(args) != 1 {
-		return nil, fmt.Errorf("@httpBinaryStream takes exactly one config object")
-	}
-	cfg, ok := args[0].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("@httpBinaryStream config must be an object literal")
-	}
 	stream := &ir.HTTPBinaryStreamDef{}
-	for _, key := range slices.Sorted(maps.Keys(cfg)) {
-		switch value := cfg[key]; key {
-		case "contentType":
-			contentType, ok := value.(string)
-			if !ok || contentType == "" {
-				return nil, fmt.Errorf("@httpBinaryStream contentType must be a string literal, such as \"application/vnd.apache.arrow.stream\"")
-			}
-			stream.ContentType = contentType
-		case "responseHeaders":
-			list, ok := value.([]any)
-			if !ok || len(list) == 0 {
-				return nil, fmt.Errorf("@httpBinaryStream responseHeaders must be a non-empty list of header names")
-			}
-			for _, item := range list {
-				header, ok := item.(string)
-				if !ok || header == "" {
-					return nil, fmt.Errorf("@httpBinaryStream responseHeaders must be a non-empty list of header names")
-				}
-				stream.ResponseHeaders = append(stream.ResponseHeaders, header)
-			}
-		default:
-			return nil, fmt.Errorf("@httpBinaryStream has no option %q; it takes contentType and responseHeaders", key)
-		}
+	if err := DecodeArgs(args, stream); err != nil {
+		return nil, err
 	}
 	if stream.ContentType == "" {
-		return nil, fmt.Errorf("@httpBinaryStream requires a contentType, such as \"application/vnd.apache.arrow.stream\"")
+		return nil, invalidStreamContentType()
+	}
+	if headers := stream.ResponseHeaders; headers != nil && (len(headers) == 0 || slices.Contains(headers, "")) {
+		return nil, invalidStreamHeaders()
 	}
 	if errs := ir.ValidateHTTPBinaryStream("@httpBinaryStream", stream); len(errs) > 0 {
 		return nil, errs[0]

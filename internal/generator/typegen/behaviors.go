@@ -1,12 +1,12 @@
 package typegen
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	ir "github.com/parable-work/superschematic/ir"
@@ -104,13 +104,11 @@ func workflowStateEnum(td *ir.TypeDef, fd *ir.FieldDef) (behaviortypes.Enum, boo
 		return behaviortypes.Enum{}, false
 	}
 	ref, ok := td.FieldBehavior(fd.Behavior.Use)
-	if !ok || len(ref.Config) == 0 {
+	if !ok {
 		return behaviortypes.Enum{}, false
 	}
-	var cfg struct {
-		States []string `json:"states"`
-	}
-	if err := json.Unmarshal(ref.Config, &cfg); err != nil || len(cfg.States) == 0 {
+	cfg, ok := behaviorconfig.Read[behaviorconfig.Workflow](ref)
+	if !ok || len(cfg.States) == 0 {
 		return behaviortypes.Enum{}, false
 	}
 	enumName := td.Name + codegen.ToPascalCase(fd.Name) + "State"

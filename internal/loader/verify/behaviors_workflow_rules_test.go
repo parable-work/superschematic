@@ -3,6 +3,8 @@ package verify
 import (
 	"encoding/json"
 	"testing"
+
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // TestWorkflowRulesProblem: a Workflow's config is held at the build to
@@ -54,7 +56,7 @@ func TestWorkflowRulesProblem(t *testing.T) {
 		{"no config", ``, ""},
 		{"a config that is no object", `["todo"]`, ""},
 	} {
-		if got := workflowRulesProblem(json.RawMessage(tc.config)); got != tc.want {
+		if got := workflowRulesProblem(ir.BehaviorRef{Name: workflowBehavior, Config: json.RawMessage(tc.config)}); got != tc.want {
 			t.Errorf("%s:\n got %s\nwant %s", tc.name, got, tc.want)
 		}
 	}

@@ -280,7 +280,7 @@ func (r *Registry) EventKinds(schema *ir.Schema) []DeclaredEventKind {
 					continue
 				}
 				member := BehaviorUseMember(use)
-				for _, event := range UseEvents(behavior, use.Config) {
+				for _, event := range UseEventsFor(behavior, use) {
 					add(member+"."+event.Kind, td.Name)
 				}
 			}

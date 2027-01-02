@@ -48,7 +48,7 @@ type Ref struct {
 
 // New is the document with these blocks.
 func New(blocks ...Node) (Document, error) {
-	text, err := json.Marshal(Node{Type: "doc", Attrs: map[string]any{"version": 1}, Content: blocks})
+	text, err := json.Marshal(Node{Type: "doc", Attrs: map[string]any{"version": documentVersion}, Content: blocks})
 	return Document(text), err
 }
 

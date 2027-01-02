@@ -263,6 +263,31 @@ func TestNarrowWorkflowTypesFromAsAState(t *testing.T) {
 	}
 }
 
+// A prepared config may be reused on different targets. An edit to a
+// copied use must take effect even when the byte slice has the same length.
+func TestNarrowForUsesCurrentConfig(t *testing.T) {
+	declaration, _ := registry.New(naming.Default()).Behavior("Workflow")
+	use := ir.BehaviorRef{Name: "Workflow", Field: "status", Config: json.RawMessage(`{"states":["draft"],"transitions":[]}`)}
+	if err := declaration.ValidateUse(&use); err != nil {
+		t.Fatal(err)
+	}
+	target := Target{Base: "Order", Instance: &ir.TypeDef{Name: "Order", Behaviors: []ir.BehaviorRef{use}}}
+	for _, want := range []string{"draft", "ready"} {
+		n, err := NarrowFor(declaration, use, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(n.Aliases) == 0 {
+			t.Fatal("no state alias")
+		}
+		states := stringsOf(n.Aliases[0].Schema.(map[string]any)["enum"])
+		if !slices.Equal(states, []string{want}) {
+			t.Fatalf("states = %v, want %s", states, want)
+		}
+		copy(use.Config, `{"states":["ready"],"transitions":[]}`)
+	}
+}
+
 // Narrow leaves the declaration as it was: a second narrowing of Workflow
 // types transition's from again.
 func TestNarrowWorkflowLeavesTheDeclaration(t *testing.T) {

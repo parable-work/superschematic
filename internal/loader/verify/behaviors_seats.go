@@ -1,12 +1,12 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -20,13 +20,7 @@ const seatsBehavior = "Seats"
 const seatPrefix = "seat:"
 
 // seatsSeat is one seat of a Seats config as the build reads it (D104).
-type seatsSeat struct {
-	Max       *int64 `json:"max"`
-	OnFull    string `json:"onFull"`
-	Take      string `json:"take"`
-	Assign    string `json:"assign"`
-	FromField string `json:"fromField"`
-}
+type seatsSeat = behaviorconfig.SeatsSeatsItem
 
 // tableSeats are the seats of td's Seats use, by name, and whether td
 // implements Seats. A config that does not read holds no seats: Seats'
@@ -37,10 +31,8 @@ func tableSeats(td *ir.TypeDef) (map[string]seatsSeat, bool) {
 	if !ok {
 		return nil, false
 	}
-	var config struct {
-		Seats map[string]seatsSeat `json:"seats"`
-	}
-	if len(raw) == 0 || json.Unmarshal(raw, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Seats](raw)
+	if len(raw.Config) == 0 || !read {
 		return map[string]seatsSeat{}, true
 	}
 	return config.Seats, true
@@ -82,7 +74,7 @@ func takelessSeat(td *ir.TypeDef, entry string) (string, bool) {
 	}
 	seats, _ := tableSeats(td)
 	seat, has := seats[name]
-	return name, has && seat.Take == ""
+	return name, has && behaviorconfig.OrZero(seat.Take) == ""
 }
 
 // checkSeatsConfig holds the config of a Seats use a table implements to
@@ -99,26 +91,24 @@ func takelessSeat(td *ir.TypeDef, entry string) (string, bool) {
 // configSchema refuses is reported by checkTypeBehaviors and left alone
 // here.
 func (checks *behaviorChecks) checkSeatsConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
-	var config struct {
-		Seats map[string]seatsSeat `json:"seats"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Seats](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	var fields *tableFields
 	for _, name := range slices.Sorted(maps.Keys(config.Seats)) {
 		seat := config.Seats[name]
-		if seat.OnFull != "" && seat.Max == nil {
+		if behaviorconfig.OrZero(seat.OnFull) != "" && seat.Max == nil {
 			r.errorf(td.Owner, "type %s: behavior %s config: seats.%s.onFull names what a full seat does, and %s has no max to fill", td.Name, ref.Name, name, name)
 			return
 		}
-		if seat.FromField == "" {
+		if behaviorconfig.OrZero(seat.FromField) == "" {
 			continue
 		}
 		if fields == nil {
 			fields = checks.tableFieldsOf(td, uses)
 		}
-		if why := fromFieldProblem(fields, name, seat.FromField); why != "" {
+		if why := fromFieldProblem(fields, name, *seat.FromField); why != "" {
 			r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 			return
 		}
@@ -152,5 +142,5 @@ func seatFromField(td *ir.TypeDef, entry string) (seat, field string) {
 		return "", ""
 	}
 	seats, _ := tableSeats(td)
-	return name, seats[name].FromField
+	return name, behaviorconfig.OrZero(seats[name].FromField)
 }

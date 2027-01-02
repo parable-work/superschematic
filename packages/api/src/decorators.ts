@@ -364,12 +364,26 @@ export function httpBinaryStream(_cfg: HttpBinaryStreamConfig): MethodDecorator 
   return noopMethodDecorator;
 }
 
+/** The operation's list result pages by an opaque cursor (@paginated): it takes the query parameters cursor and limit and answers {items, next}. A member left out takes its default. */
 export type PaginatedConfig = {
-  /** How many items a page holds when the caller sends no limit: 20, or maxLimit when that is less. */
+  /**
+   * How many items a page holds when the caller sends no limit: 20, or maxLimit when that is less.
+   * @multipleOf 1
+   * @minimum 1
+   * @maximum 1000
+   */
   readonly defaultLimit?: number;
-  /** The most items a caller may ask a page to hold: 1 to 1000, 100 when left out. */
+  /**
+   * The most items a caller may ask a page to hold: 1 to 1000, 100 when left out.
+   * @multipleOf 1
+   * @minimum 1
+   * @maximum 1000
+   */
   readonly maxLimit?: number;
-  /** The order of a request that sends no sort: one of the SortBy argument's values (D60, amended). */
+  /**
+   * The order of a request that sends no sort: one or more comma-separated sort terms from the SortBy argument's fields, each a field or - and a field, with no duplicate fields. Required with a SortBy argument, and refused without one.
+   * @pattern ^-?[A-Za-z_][A-Za-z0-9_]*(,-?[A-Za-z_][A-Za-z0-9_]*)*$
+   */
   readonly defaultSort?: string;
 };
 

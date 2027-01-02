@@ -1,11 +1,11 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -16,21 +16,7 @@ import (
 const recurrenceBehavior = "Recurrence"
 
 // recurrenceConfig is a Recurrence config as the build reads it (D152).
-type recurrenceConfig struct {
-	Anchors  []string `json:"anchors"`
-	Holidays *struct {
-		Table         string `json:"table"`
-		CalendarField string `json:"calendarField"`
-		DateField     string `json:"dateField"`
-		Field         string `json:"field"`
-		WeekdayField  string `json:"weekdayField"`
-	} `json:"holidays"`
-	Relative *struct {
-		Via   string `json:"via"`
-		Type  string `json:"type"`
-		Field string `json:"field"`
-	} `json:"relative"`
-}
+type recurrenceConfig = behaviorconfig.Recurrence
 
 // recurrenceDateTypes are the types a holiday's date and a relative
 // anchor's date may be: a date, a date-time, or a string of a wall date.
@@ -46,8 +32,8 @@ var recurrenceDateTypes = []string{"Temporal.Date", "Temporal.DateTime", "string
 // <reason>`, the first alone, as the core reports one. The core holds the
 // zone and the spans when the table's first command defines it.
 func checkRecurrenceConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, _ map[string]registry.Behavior, r *Result) {
-	var config recurrenceConfig
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Recurrence](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	if why := recurrenceProblem(schema, td, config); why != "" {
@@ -79,7 +65,7 @@ func recurrenceProblem(schema *ir.Schema, td *ir.TypeDef, config recurrenceConfi
 		if sqlutil.FieldNamed(td, h.Field) == nil {
 			return fmt.Sprintf("holidays.field %q is not a field of %s", h.Field, td.Name)
 		}
-		if why := weekdayFieldProblem(table, h.WeekdayField, h.DateField); why != "" {
+		if why := weekdayFieldProblem(table, behaviorconfig.OrZero(h.WeekdayField), h.DateField); why != "" {
 			return why
 		}
 	}
