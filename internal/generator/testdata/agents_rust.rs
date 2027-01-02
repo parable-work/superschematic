@@ -1360,7 +1360,8 @@ async fn the_transcript_holds_no_credential_value() {
     assert_eq!(uses.len(), 1);
     assert_eq!((uses[0]["ref"].clone(), uses[0]["provider"].clone()), (json!("vault://ops/site/password"), json!("vault-broker")));
     assert_eq!(uses[0]["target"], json!({ "kind": "header", "site": SITE, "name": "x-api-key" }));
-    assert_eq!(text(&done, "transcriptObject"), format!("agent-runs/{id}.json"));
+    let archive = text(&done, "transcriptObject");
+    assert!(archive.starts_with(&format!("agent-runs/{id}/archive/")) && archive.ends_with(".json"));
     let stored = w.transcripts.0.lock().unwrap()[&text(&done, "transcriptObject")].clone();
     assert!(stored.contains("vault://ops/site/password"));
     let entries = w.agents.transcript(&id).await.unwrap();

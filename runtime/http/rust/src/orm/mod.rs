@@ -50,6 +50,9 @@ pub mod inbound;
 pub mod notify;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub mod parties;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[macro_use]
+mod facade;
 mod plan;
 #[cfg(feature = "postgres")]
 pub mod postgres;
@@ -58,6 +61,10 @@ pub mod routes;
 pub mod rowfeatures;
 pub(crate) mod run;
 pub mod search_tables;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod sql_host;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod sql_request;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 #[cfg(feature = "sqlite")]

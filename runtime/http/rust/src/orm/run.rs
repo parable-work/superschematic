@@ -125,6 +125,12 @@ fn shared_members<'s>(sharing: &'s AudienceSharing, change: &Values) -> Vec<&'s 
         .collect()
 }
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+enum Projection {
+    One { lock: bool },
+    Many,
+}
+
 /// The repository of one table over a client.
 pub(crate) struct Runner<'a, C> {
     pub(crate) plan: Plan<'a>,
@@ -768,6 +774,95 @@ impl<C: Client> Runner<'_, C> {
         options: &FindOptions,
     ) -> Result<Option<Values>, Error> {
         self.read_one(&self.plan.find_one(filter, options)?).await
+    }
+
+    // Keep a large member (notably a run transcript) out of the query,
+    // the wire response and the decoded row. Use only schema identifiers.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn projected(
+        &self,
+        filter: Option<&Values>,
+        options: &FindOptions,
+        excluded: &str,
+        read: Projection,
+    ) -> Result<Found<Values>, Error> {
+        let columns: Vec<_> = self
+            .table
+            .columns
+            .iter()
+            .filter(|col| col.name != excluded)
+            .collect();
+        if columns.is_empty() || excluded == self.table.key {
+            return Err(Error::Definition(format!(
+                "a projection of {} must include its key",
+                self.table.name
+            )));
+        }
+        let projection = columns
+            .iter()
+            .map(|c| {
+                if c.qualified.is_empty() {
+                    format!("{}.{}", self.table.table, c.column)
+                } else {
+                    c.qualified.clone()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (total, read) = if let Projection::One { lock } = read {
+            let mut read = self
+                .plan
+                .find_one_columns(filter, options, Some(&projection))?;
+            if lock && self.plan.definition.dialect == Dialect::Postgres {
+                read.sql.push_str(" FOR UPDATE");
+            }
+            (None, read)
+        } else {
+            let (count, read) = self.plan.find_many_columns(filter, options, &projection)?;
+            let total = match count {
+                Some(count) => Some(self.count(&count).await?),
+                None => None,
+            };
+            (total, read)
+        };
+        self.plan.session.traced(&read.sql);
+        let cells = self.client.cells(self.table, &read, &columns).await?;
+        let rows = cells
+            .into_iter()
+            .map(|row| {
+                let values = columns.iter().map(|c| c.name.clone()).zip(row).collect();
+                self.plan.open(values)
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        self.record_conformance_read(&rows);
+        Ok(Found { rows, total })
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub(crate) async fn find_one_excluding(
+        &self,
+        filter: Option<&Values>,
+        options: &FindOptions,
+        excluded: &str,
+        lock: bool,
+    ) -> Result<Option<Values>, Error> {
+        Ok(self
+            .projected(filter, options, excluded, Projection::One { lock })
+            .await?
+            .rows
+            .into_iter()
+            .next())
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub(crate) async fn find_many_excluding(
+        &self,
+        filter: Option<&Values>,
+        options: &FindOptions,
+        excluded: &str,
+    ) -> Result<Found<Values>, Error> {
+        self.projected(filter, options, excluded, Projection::Many)
+            .await
     }
 
     pub(crate) async fn read_one(&self, statement: &Statement) -> Result<Option<Values>, Error> {
@@ -2977,9 +3072,10 @@ mod tests {
         async fn cells(
             &self,
             _table: &Table,
-            _statement: &Statement,
+            statement: &Statement,
             _columns: &[&Column],
         ) -> Result<Vec<Vec<Value>>, Error> {
+            self.log.lock().unwrap().push(statement.sql.clone());
             Ok(Vec::new())
         }
 
@@ -3063,6 +3159,98 @@ mod tests {
             }"#,
         )
         .expect("def")
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    fn projection_definition() -> super::super::Definition {
+        let mut def = mock_pg_def();
+        let t = &mut def.tables[0];
+        t.tenant_scoped = true;
+        t.columns[1].name = "transcript".into();
+        t.columns[1].column = "transcript".into();
+        t.columns[1].qualified = "item.transcript".into();
+        t.columns[0].qualified.clear(); // Older hand-built definitions.
+        t.statements.columns = "id, transcript".into();
+        t.statements.qualified_columns = "item.id, item.transcript".into();
+        t.statements.find_one = "SELECT %s FROM item%s%s LIMIT 1".into();
+        t.statements.find_many = "SELECT %s FROM item%s%s%s".into();
+        t.statements.count = "SELECT COUNT(*) FROM item%s".into();
+        def
+    }
+
+    #[cfg(feature = "sqlite")]
+    #[test]
+    fn projected_reads_keep_tenants_and_do_not_evaluate_excluded_columns() {
+        use crate::orm::sqlite::{rusqlite::Connection, Repositories};
+        use crate::tenancy::TenantContext;
+        let mut def = projection_definition();
+        def.dialect = Dialect::Sqlite;
+        def.clauses.placeholder = "?%d".into();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE runs(id TEXT, tenant_id TEXT);
+             INSERT INTO runs VALUES ('other', 'b'), ('mine', 'a');
+             CREATE VIEW item AS SELECT id, tenant_id, json('not json') AS transcript FROM runs;",
+        )
+        .unwrap();
+        let repos = Repositories::new(&conn, &def).unwrap();
+        let options = FindOptions::default();
+        assert!(matches!(
+            repos
+                .table("Item")
+                .unwrap()
+                .find_one_excluding(None, &options, "transcript", false),
+            Err(Error::NoTenant(_))
+        ));
+        let scoped = repos.with_tenant(TenantContext::for_test("a", None));
+        let table = scoped.table("Item").unwrap();
+        assert!(table.find_one(None, &options).is_err());
+        let one = table
+            .find_one_excluding(None, &options, "transcript", true)
+            .unwrap()
+            .unwrap();
+        assert_eq!(one["id"], "mine");
+        assert!(!one.contains_key("transcript"));
+        let page = table
+            .find_many_excluding(None, &options, "transcript")
+            .unwrap();
+        assert_eq!(page.total, Some(1));
+        assert_eq!(page.rows, [one]);
+        assert!(table
+            .find_one_excluding(None, &options, "id", false)
+            .is_err());
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test]
+    async fn locked_projection_keeps_the_tenant_predicate_and_lock() {
+        let def = projection_definition();
+        let table = def.table("Item").unwrap();
+        let session = super::super::Session {
+            tenant: Some(crate::tenancy::TenantContext::for_test("a", None)),
+            ..Default::default()
+        };
+        let client = MockPgClient {
+            in_tx: true,
+            fail_on_insert: None,
+            log: Mutex::new(Vec::new()),
+            inserts: Mutex::new(0),
+        };
+        let runner = Runner {
+            plan: Plan::new(&def, table, &session).unwrap(),
+            table,
+            client: &client,
+        };
+        runner
+            .find_one_excluding(None, &FindOptions::default(), "transcript", true)
+            .await
+            .unwrap();
+        let log = client.log.lock().unwrap();
+        assert_eq!(log.len(), 1);
+        let sql = &log[0];
+        assert!(sql.starts_with("SELECT item.id FROM item WHERE "), "{sql}");
+        assert!(sql.contains("tenant_id") && sql.contains("$1"), "{sql}");
+        assert!(sql.ends_with("LIMIT 1 FOR UPDATE"), "{sql}");
     }
 
     fn item_input(id: &str, label: &str) -> Values {

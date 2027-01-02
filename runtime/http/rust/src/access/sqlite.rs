@@ -294,6 +294,16 @@ impl GrantAuthenticator {
         self
     }
 
+    /// Validate a token in the caller's session, including its tenant.
+    pub(crate) fn grant_as(
+        &self,
+        system: &Repositories<'_>,
+        token: &str,
+    ) -> Result<Principal, ApiError> {
+        let now = self.now.as_ref().map_or_else(SystemTime::now, |now| now());
+        authenticate_grant_as(system, token, now, self.runs)
+    }
+
     async fn grant(
         &self,
         token: &str,

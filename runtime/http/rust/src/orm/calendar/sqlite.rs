@@ -17,44 +17,25 @@
 
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 use std::time::SystemTime;
 
-#[cfg(feature = "server")]
-use axum::extract::{Request, State};
-#[cfg(feature = "server")]
-use axum::response::Response;
-#[cfg(feature = "server")]
-use axum::routing::any;
-#[cfg(feature = "server")]
-use axum::Router;
 use rusqlite::Connection;
 use serde_json::{Map, Value};
 
-#[cfg(feature = "server")]
-use super::shared::Settings;
 use super::shared::{self, CalendarHost};
 use super::{
     calendar_tool_read, Calendar, CalendarFeedOf, CalendarOptions, CalendarRead, IssueCalendarFeed,
     IssuedCalendarFeed,
 };
 use crate::access::{IssueGrant, IssuedGrant};
-#[cfg(feature = "server")]
-use crate::auth::Authenticator;
 use crate::auth::Principal;
-use crate::orm::sqlite::{query_rows, Repositories, Tables};
-use crate::orm::{AccessCaller, Bound, Definition, Error, FindOptions, Values};
-#[cfg(feature = "server")]
-use crate::response::error_response;
-#[cfg(feature = "server")]
-use crate::tenancy::tenant_of;
-use crate::tenancy::{current_tenant, TenantContext};
-use crate::ApiError;
+use crate::orm::sqlite::{Repositories, Tables};
+use crate::orm::{Bound, Definition, Error, FindOptions, Session, Values};
 
 /// The SQLite repositories as the calendar's host.
-struct SqliteHost<'a> {
-    repositories: Repositories<'a>,
+pub(super) struct SqliteHost<'a> {
+    pub(super) repositories: Repositories<'a>,
 }
 
 impl<'a> SqliteHost<'a> {
@@ -65,63 +46,28 @@ impl<'a> SqliteHost<'a> {
                 .with_session(repositories.session().clone()),
         })
     }
-
-    /// The system's repositories in the session's tenant (#923). With none
-    /// they refuse a tenant's table, and read every tenant's rows only where
-    /// the session does: for a request in no tenant a feed is not found.
-    fn system(&self) -> Result<Repositories<'a>, Error> {
-        let session = self.repositories.session();
-        let system = Repositories::new(
-            self.repositories.connection(),
-            self.repositories.definition(),
-        )?;
-        Ok(if session.tenant.is_none() && session.system_bypass {
-            system.as_system()
-        } else {
-            system.system_in(session.tenant.as_ref())
-        })
-    }
 }
 
 impl CalendarHost for SqliteHost<'_> {
-    fn sqlite(&self) -> bool {
-        true
-    }
-
     fn definition(&self) -> &Definition {
         self.repositories.definition()
     }
-
-    fn statement_tenant(&self) -> Option<&TenantContext> {
-        self.repositories.session().tenant.as_ref()
+    fn session(&self) -> &Session<'_> {
+        self.repositories.session()
+    }
+    async fn query(&self, sql: &str, args: &[Bound]) -> Result<Vec<Vec<Value>>, Error> {
+        shared::query(self.repositories.sql_host(), self.definition(), sql, args).await
     }
 
-    fn session_tenant(&self) -> Option<&TenantContext> {
-        self.repositories.session().tenant.as_ref()
-    }
-
-    fn now(&self) -> SystemTime {
-        self.repositories
-            .session()
-            .now
-            .unwrap_or_else(SystemTime::now)
-    }
-
-    fn reading_as(&self, principal: Option<&Principal>) -> Result<Self, Error> {
-        let host = Self::of(&self.repositories)?;
+    fn reopen(&self, edit: impl FnOnce(&mut Session<'_>)) -> Result<Self, Error> {
+        let mut session = self.repositories.session().clone();
+        edit(&mut session);
         Ok(Self {
-            repositories: host.repositories.with_access(AccessCaller::of(principal)),
-        })
-    }
-
-    #[cfg(feature = "server")]
-    fn acting_as(&self, principal: &Principal) -> Result<Self, Error> {
-        let host = Self::of(&self.repositories)?;
-        Ok(Self {
-            repositories: host
-                .repositories
-                .acting(crate::orm::routes::acting(Some(principal)))
-                .with_access(AccessCaller::of(Some(principal))),
+            repositories: Repositories::new(
+                self.repositories.connection(),
+                self.repositories.definition(),
+            )?
+            .with_session(session),
         })
     }
 
@@ -138,22 +84,10 @@ impl CalendarHost for SqliteHost<'_> {
             .rows)
     }
 
-    async fn find_system(&self, table: &str, filter: &Values) -> Result<Option<Values>, Error> {
-        let system = self.system()?;
-        let found = system
+    async fn find_one(&self, table: &str, filter: &Values) -> Result<Option<Values>, Error> {
+        self.repositories
             .table(table)?
-            .find_one(Some(filter), &FindOptions::default());
-        match found {
-            Err(Error::NoTenant(_)) => Ok(None),
-            found => found,
-        }
-    }
-
-    async fn query(&self, sql: &str, args: &[Bound]) -> Result<Vec<Vec<Value>>, Error> {
-        if let Some(trace) = self.repositories.session().trace {
-            trace(sql);
-        }
-        query_rows(self.repositories.connection(), sql, args)
+            .find_one(Some(filter), &FindOptions::default())
     }
 
     async fn issue_grant(&self, input: &IssueGrant) -> Result<IssuedGrant, Error> {
@@ -161,7 +95,7 @@ impl CalendarHost for SqliteHost<'_> {
     }
 
     async fn revoke_grant(&self, id: &str, at: SystemTime) -> Result<(), Error> {
-        crate::access::sqlite::revoke_grant_as(&self.system()?, id, at)
+        crate::access::sqlite::revoke_grant_as(&self.system()?.repositories, id, at)
     }
 
     async fn grant_ended(
@@ -169,13 +103,13 @@ impl CalendarHost for SqliteHost<'_> {
         grant: &Values,
         now: SystemTime,
     ) -> Result<Option<&'static str>, Error> {
-        crate::access::sqlite::grant_ended_as(&self.system()?, grant, now)
+        crate::access::sqlite::grant_ended_as(&self.system()?.repositories, grant, now)
     }
 }
 
 /// The answer of work whose statements run on a SQLite connection, which
 /// never waits.
-fn now<T, E: From<Error>>(work: impl Future<Output = Result<T, E>>) -> Result<T, E> {
+pub(super) fn now<T, E: From<Error>>(work: impl Future<Output = Result<T, E>>) -> Result<T, E> {
     match pin!(work)
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()))
@@ -272,153 +206,15 @@ pub fn call_calendar_tool(
     read_calendar(repositories, principal, &read, options)
 }
 
-/// The calendar as a tool of a generated router's MCP endpoint on a SQLite
-/// file (#617, #725), the Postgres `CalendarTool`'s: [`calendar_mcp_tool`],
-/// each call run as the endpoint's caller over the file's repositories on a
-/// reading connection ([`call_calendar_tool`]), in the task's tenant (#923),
-/// which the tenant layer sets for the endpoint's request.
-///
-/// [`calendar_mcp_tool`]: super::calendar_mcp_tool
-#[derive(Clone)]
-pub struct CalendarTool {
-    /// The file, the database's definition and its fields' keys.
-    pub tables: Tables,
-    /// The permission each source needs.
-    pub options: CalendarOptions,
-}
-
-#[async_trait::async_trait]
-impl crate::mcp::EndpointTool for CalendarTool {
-    fn tool(&self) -> crate::mcp::Tool {
-        serde_json::from_value(super::calendar_mcp_tool()).expect("the calendar tool is a tool")
-    }
-
-    async fn call(
-        &self,
-        principal: &Principal,
-        arguments: &Map<String, Value>,
-    ) -> Result<crate::mcp::CallOutcome, crate::mcp::ToolError> {
-        let (tables, options) = (self.tables.clone(), self.options.clone());
-        let (principal, arguments) = (principal.clone(), arguments.clone());
-        let database = Arc::clone(tables.database());
-        let tenant = current_tenant();
-        let read = database
-            .read_async(move |connection| -> Result<Calendar, Error> {
-                let mut repositories = Repositories::new(connection, tables.definition()?)?;
-                if let Some(keys) = tables.keys() {
-                    repositories = repositories.with_keys(&**keys);
-                }
-                if let Some(tenant) = tenant {
-                    repositories = repositories.with_tenant(tenant);
-                }
-                call_calendar_tool(&repositories, Some(&principal), &arguments, &options)
-            })
-            .await;
-        match read {
-            Ok(calendar) => Ok(crate::mcp::CallOutcome::Result(serde_json::json!(calendar))),
-            Err(Error::Invalid(message)) => Ok(crate::mcp::CallOutcome::Problem(
-                crate::response::problem_body(&ApiError::bad_request(message), None),
-            )),
-            Err(err) => Err(crate::mcp::ToolError::Failed(err.to_string().into())),
-        }
-    }
-}
-
-/// What [`calendar_routes`] serves from: the Postgres `CalendarRoutes`
-/// over a SQLite file.
+/// Calendar reads and feeds on these tables.
 #[cfg(feature = "server")]
-#[derive(Clone)]
-pub struct CalendarRoutes {
-    /// The file, the database's definition and its fields' keys.
-    pub tables: Tables,
-    /// Establishes the caller of a read and of a feed's issue, rotation
-    /// and revocation: the server's authenticator.
-    pub authenticator: Arc<dyn Authenticator>,
-    /// The path the routes are under; `/api/calendar` unless set.
-    pub base: Option<String>,
-    /// The permission each source needs, by its name.
-    pub options: CalendarOptions,
-    /// The window a feed serves, in days before and after now; 31 and 400
-    /// unless set.
-    pub feed_days_before: Option<u32>,
-    pub feed_days_after: Option<u32>,
-    /// The clock; the system's unless set.
-    pub now: Option<Arc<dyn Fn() -> SystemTime + Send + Sync>>,
-}
+pub type CalendarRoutes = super::dispatch::CalendarRoutes<Tables>;
 
+/// Serve the caller's calendar, token feeds and feed management.
 #[cfg(feature = "server")]
-impl CalendarRoutes {
-    /// The routes over `tables`, as `authenticator` establishes each
-    /// caller, under `/api/calendar`.
-    pub fn new(tables: Tables, authenticator: Arc<dyn Authenticator>) -> Self {
-        Self {
-            tables,
-            authenticator,
-            base: None,
-            options: CalendarOptions::default(),
-            feed_days_before: None,
-            feed_days_after: None,
-            now: None,
-        }
-    }
-
-    fn settings(&self) -> Settings<'_> {
-        Settings {
-            authenticator: &self.authenticator,
-            base: self.base.as_deref(),
-            options: &self.options,
-            feed_days_before: self.feed_days_before,
-            feed_days_after: self.feed_days_after,
-            now: self.now.as_ref(),
-        }
-    }
+pub fn calendar_routes(routes: CalendarRoutes) -> axum::Router {
+    super::dispatch::router(routes)
 }
 
-/// The calendar's routes on a SQLite file (D152, #615), the Postgres
-/// `calendar_routes`' paths and answers: the caller's read, a feed's
-/// fetch by its token, and the caller's feeds' issue, rotation and
-/// revocation. Each runs in the tenant the request resolved (#923): a feed
-/// is read in its own tenant alone, so its URL is one of its tenant's host.
-#[cfg(feature = "server")]
-pub fn calendar_routes(routes: CalendarRoutes) -> Router {
-    let base = routes.settings().base();
-    shared::router(&base, Arc::new(routes), any(serve))
-}
-
-#[cfg(feature = "server")]
-async fn serve(State(routes): State<Arc<CalendarRoutes>>, request: Request) -> Response {
-    match answer(routes, request).await {
-        Ok(response) => response,
-        Err(err) => error_response(err),
-    }
-}
-
-#[cfg(feature = "server")]
-async fn answer(routes: Arc<CalendarRoutes>, request: Request) -> Result<Response, ApiError> {
-    let tenant = tenant_of(request.extensions());
-    let call = shared::call_of(&routes.settings(), request).await?;
-    if let shared::Call::Answer(response) = call {
-        return Ok(response);
-    }
-    let writes = call.writes();
-    let database = Arc::clone(routes.tables.database());
-    let work = move |connection: &Connection| -> Result<Response, ApiError> {
-        let mut repositories = Repositories::new(connection, routes.tables.definition()?)?;
-        if let Some(keys) = routes.tables.keys() {
-            repositories = repositories.with_keys(&**keys);
-        }
-        if let Some(tenant) = tenant {
-            repositories = repositories.with_tenant(tenant);
-        }
-        now(shared::answer(
-            &routes.settings(),
-            SqliteHost { repositories },
-            call,
-        ))
-    };
-    if writes {
-        database.write_async(work).await
-    } else {
-        database.read_async(work).await
-    }
-}
+/// Calendar reads through the generated MCP endpoint.
+pub type CalendarTool = super::dispatch::CalendarTool<Tables>;

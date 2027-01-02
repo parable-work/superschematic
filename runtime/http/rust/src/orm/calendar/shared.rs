@@ -30,8 +30,10 @@ use crate::access::{IssueGrant, IssuedGrant, GRANT_TOKEN_PREFIX};
 #[cfg(feature = "server")]
 use crate::auth::Authenticator;
 use crate::auth::{Credential, CredentialKind, Principal, PrincipalKind};
+use crate::orm::sql_host::SqlHost;
 use crate::orm::{
-    Bound, Definition, Error, FindOptions, Marks, OrderBy, Values, ACCESS_GRANTS, ACCESS_ROLES,
+    AccessCaller, Bound, Definition, Dialect, Error, FindOptions, Marks, OrderBy, Session, Values,
+    ACCESS_GRANTS, ACCESS_ROLES,
 };
 #[cfg(feature = "server")]
 use crate::response::error_response;
@@ -44,29 +46,66 @@ use crate::ApiError;
 #[cfg(feature = "server")]
 pub(super) const DAY_MILLIS: i64 = 86_400_000;
 
+/// An occurrence statement may be the transaction's first read.
+pub(super) async fn query(
+    host: impl SqlHost,
+    definition: &Definition,
+    sql: &str,
+    args: &[Bound],
+) -> Result<Vec<Vec<Value>>, Error> {
+    host.ensure_tenant_local(definition.tables.iter().any(|t| t.tenant_scoped))
+        .await?;
+    if host.dialect() == Dialect::Sqlite {
+        host.session().traced(sql);
+    }
+    host.raw(sql, args).await
+}
+
 /// What the calendar reads and writes through: a dialect's repositories,
 /// kept to a reader or as they were opened.
 pub(super) trait CalendarHost: Sized {
-    /// Whether the host's statements are SQLite's.
-    fn sqlite(&self) -> bool;
-    /// The database's definition.
     fn definition(&self) -> &Definition;
-    /// The tenant a statement of the host's own names itself (#923):
-    /// SQLite's session's, which has no row-level security to hold the
-    /// statement to it, as Postgres has.
-    fn statement_tenant(&self) -> Option<&TenantContext> {
-        None
+    fn session(&self) -> &Session<'_>;
+    fn reopen(&self, edit: impl FnOnce(&mut Session<'_>)) -> Result<Self, Error>;
+
+    fn sqlite(&self) -> bool {
+        self.definition().dialect == Dialect::Sqlite
     }
-    /// The tenant the host's session is in (#923).
-    fn session_tenant(&self) -> Option<&TenantContext>;
-    /// The time a write stamps: the session's clock, the system's unless
-    /// set.
-    fn now(&self) -> SystemTime;
-    /// The host kept to what `principal` sees (D156), its session kept.
-    fn reading_as(&self, principal: Option<&Principal>) -> Result<Self, Error>;
-    /// The host acting as `principal` and kept to what it sees.
+
+    /// SQLite names the tenant explicitly; Postgres enforces RLS.
+    fn statement_tenant(&self) -> Option<&TenantContext> {
+        self.session().tenant.as_ref().filter(|_| self.sqlite())
+    }
+
+    fn now(&self) -> SystemTime {
+        self.session().now.unwrap_or_else(SystemTime::now)
+    }
+
+    fn reading_as(&self, principal: Option<&Principal>) -> Result<Self, Error> {
+        self.reopen(|s| s.access = Some(AccessCaller::of(principal)))
+    }
+
     #[cfg(feature = "server")]
-    fn acting_as(&self, principal: &Principal) -> Result<Self, Error>;
+    fn acting_as(&self, principal: &Principal) -> Result<Self, Error> {
+        self.reopen(|s| {
+            s.user = crate::orm::routes::acting(Some(principal));
+            s.access = Some(AccessCaller::of(Some(principal)));
+        })
+    }
+
+    /// A system read stays in the request's tenant. Only an explicit
+    /// platform session with no tenant can read past the policies.
+    fn system(&self) -> Result<Self, Error> {
+        self.reopen(|session| {
+            *session = Session {
+                user: Some(self.definition().system_actor_id().to_owned()),
+                system_bypass: session.tenant.is_none() && session.system_bypass,
+                tenant: session.tenant.clone(),
+                ..Session::default()
+            };
+        })
+    }
+
     /// The rows of the table type `table` `filter` finds, as the host's
     /// reader sees them, through the table's repository.
     fn find_many(
@@ -75,21 +114,25 @@ pub(super) trait CalendarHost: Sized {
         filter: &Values,
         options: &FindOptions,
     ) -> impl Future<Output = Result<Vec<Values>, Error>>;
-    /// The first row of the table type `table` `filter` finds, read as the
-    /// system.
-    fn find_system(
+    fn find_one(
         &self,
         table: &str,
         filter: &Values,
     ) -> impl Future<Output = Result<Option<Values>, Error>>;
-    /// Runs a statement in the host's words, and answers each row's cells
-    /// in order: a UUID column's in base62 on Postgres, as its text on
-    /// SQLite.
+
+    async fn find_system(&self, table: &str, filter: &Values) -> Result<Option<Values>, Error> {
+        match self.system()?.find_one(table, filter).await {
+            Err(Error::NoTenant(_)) => Ok(None),
+            found => found,
+        }
+    }
+
     fn query(
         &self,
         sql: &str,
         args: &[Bound],
     ) -> impl Future<Output = Result<Vec<Vec<Value>>, Error>>;
+
     /// Makes a grant through the host as it is.
     fn issue_grant(&self, input: &IssueGrant) -> impl Future<Output = Result<IssuedGrant, Error>>;
     /// Revokes a grant as the system.
@@ -111,7 +154,7 @@ impl<H: CalendarHost> SystemRows for HostRows<'_, H> {
     }
 
     fn tenant(&self) -> Option<&TenantContext> {
-        self.0.session_tenant()
+        self.0.session().tenant.as_ref()
     }
 
     fn find_system(

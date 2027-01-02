@@ -1999,6 +1999,15 @@ impl<'a> Plan<'a> {
         filter: Option<&Values>,
         options: &FindOptions,
     ) -> Result<Statement, Error> {
+        self.find_one_columns(filter, options, None)
+    }
+
+    pub(crate) fn find_one_columns(
+        &self,
+        filter: Option<&Values>,
+        options: &FindOptions,
+        projection: Option<&str>,
+    ) -> Result<Statement, Error> {
         let mut args = Vec::new();
         let conditions = self.conditions(self.table, filter, &mut args)?;
         let (joins, order) = self.read_order(options)?;
@@ -2011,7 +2020,10 @@ impl<'a> Plan<'a> {
             &s.columns
         };
         let from_tail = format!("{joins}{where_}");
-        let sql = fill(&s.find_one, &[columns, &from_tail, &order])?;
+        let sql = fill(
+            &s.find_one,
+            &[&projection.unwrap_or(columns), &from_tail, &order],
+        )?;
         Ok(Statement { sql, args })
     }
 
@@ -2021,6 +2033,15 @@ impl<'a> Plan<'a> {
         &self,
         filter: Option<&Values>,
         options: &FindOptions,
+    ) -> Result<(Option<Statement>, Statement), Error> {
+        self.find_many_columns(filter, options, &self.table.statements.qualified_columns)
+    }
+
+    pub(crate) fn find_many_columns(
+        &self,
+        filter: Option<&Values>,
+        options: &FindOptions,
+        projection: &str,
     ) -> Result<(Option<Statement>, Statement), Error> {
         let mut args = Vec::new();
         let conditions = self.conditions(self.table, filter, &mut args)?;
@@ -2048,7 +2069,7 @@ impl<'a> Plan<'a> {
         let from_tail = format!("{joins}{where_}");
         let sql = fill(
             &s.find_many,
-            &[&s.qualified_columns, &from_tail, &order, &limit_offset],
+            &[&projection, &from_tail, &order, &limit_offset],
         )?;
         Ok((count, Statement { sql, args }))
     }

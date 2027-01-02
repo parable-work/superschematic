@@ -1,202 +1,49 @@
 //! References and attachments on Postgres: the repositories' client runs
 //! each statement as written, asynchronously, in the caller's transaction.
 
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use serde_json::{json, Value};
-use tokio_postgres::types::ToSql;
+use serde_json::Value;
 
-use super::shared::{
-    key_batches, key_field, keys_of, scoped_by_tenant, wake_files_search, AttachmentsIn, BeginFile,
-    FileOnto, ReferencesIn, RowHost, Sql,
-};
+use super::host::{Features, Reads};
+use super::shared::{AttachmentsIn, BeginFile, FileOnto, ReferencesIn};
 use super::{
     Attachment, AttachmentBucketRef, AttachmentsHolder, Backlinks, Download, FileRef,
-    FinishProcessingInput, PendingFile, Processed, ProcessingKind, Reference, RowRef,
-    RowReferencesDefinition, Upload,
+    FinishProcessingInput, PendingFile, Processed, ProcessingKind, Reference, RowRef, Upload,
 };
-use crate::orm::postgres::{apply_tenant_local, cell_value, failure, CoreClient, Repositories};
-use crate::orm::{AccessCaller, Column, Error, FindOptions, Values};
+use crate::orm::postgres::{CoreClient, PostgresClient, Repositories};
+use crate::orm::{Definition, Error, FindOptions, Values};
 use crate::providers::FileProcessor;
-use crate::queue::codec::{param_text, Text};
 
-/// The Postgres repositories as the members' host.
-pub(super) struct PgHost<'r, 'a, C> {
-    repositories: &'r Repositories<'a, C>,
-    tenant_local_applied: AtomicBool,
-}
+type PgHost<'r, 'a, C> = Features<'r, Repositories<'a, C>, PostgresClient<'r, C>>;
 
-impl<'r, 'a, C: CoreClient> PgHost<'r, 'a, C> {
-    fn new(repositories: &'r Repositories<'a, C>) -> Self {
-        Self {
-            repositories,
-            tenant_local_applied: AtomicBool::new(false),
-        }
+impl<C: CoreClient> Reads for Repositories<'_, C> {
+    fn definition(&self) -> &Definition {
+        self.definition()
     }
-
-    /// Sets the tenant row-level security holds a statement's rows to,
-    /// once, as a repository does before its first statement: a statement
-    /// here may be its transaction's first.
-    async fn ensure_tenant_local(&self) -> Result<(), Error> {
-        if self.tenant_local_applied.swap(true, Ordering::Relaxed)
-            || !self
-                .repositories
-                .definition()
-                .tables
-                .iter()
-                .any(|table| table.tenant_scoped)
-        {
-            return Ok(());
-        }
-        apply_tenant_local(self.repositories.client(), self.repositories.session()).await
-    }
-
-    async fn prepared(
-        &self,
-        sql: &str,
-        args: &[Value],
-    ) -> Result<(tokio_postgres::Statement, Vec<Text>), Error> {
-        self.ensure_tenant_local().await?;
-        let client = self.repositories.client();
-        self.repositories.session().traced(sql);
-        let prepared = client
-            .prepare_cached(sql)
-            .await
-            .map_err(|err| failure(sql, &err))?;
-        if prepared.params().len() != args.len() {
-            return Err(Error::Definition(format!(
-                "the statement takes {} values, and {} were bound: {sql}",
-                prepared.params().len(),
-                args.len()
-            )));
-        }
-        let params = args
-            .iter()
-            .zip(prepared.params())
-            .map(|(value, ty)| {
-                param_text(value, ty, false)
-                    .map(Text)
-                    .map_err(Error::Invalid)
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok((prepared, params))
-    }
-}
-
-impl<C: CoreClient> RowHost for PgHost<'_, '_, C> {
-    fn sql(&self) -> Sql {
-        Sql::POSTGRES
-    }
-
-    fn tenant_scoped(&self, table: &str) -> bool {
-        scoped_by_tenant(self.repositories.definition(), table)
-    }
-
-    fn references(&self) -> Option<&RowReferencesDefinition> {
-        self.repositories.definition().references.as_ref()
-    }
-
-    async fn query(&self, sql: &str, args: &[Value]) -> Result<Vec<Vec<Value>>, Error> {
-        let (prepared, params) = self.prepared(sql, args).await?;
-        let refs: Vec<&(dyn ToSql + Sync)> =
-            params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-        let rows = self
-            .repositories
-            .client()
-            .query(&prepared, &refs)
-            .await
-            .map_err(|err| failure(sql, &err))?;
-        rows.iter()
-            .map(|row| {
-                (0..row.len())
-                    .map(|i| {
-                        cell_value(row, i, &Column::default())
-                            .map_err(|err| Error::Definition(format!("{sql}: {err}")))
-                    })
-                    .collect()
-            })
-            .collect()
-    }
-
-    async fn execute(&self, sql: &str, args: &[Value]) -> Result<u64, Error> {
-        let (prepared, params) = self.prepared(sql, args).await?;
-        let refs: Vec<&(dyn ToSql + Sync)> =
-            params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
-        self.repositories
-            .client()
-            .execute(&prepared, &refs)
-            .await
-            .map_err(|err| failure(sql, &err))
-    }
-
     fn in_transaction(&self) -> bool {
-        self.repositories.client().as_transaction().is_some()
+        self.client().as_transaction().is_some()
     }
 
-    async fn visible_keys(&self, table: &str, keys: &[String]) -> Result<HashSet<String>, Error> {
-        let key = key_field(self.repositories.definition(), table)?;
-        let mut seen = HashSet::new();
-        for (filter, limit) in key_batches(key, keys) {
-            let options = FindOptions {
-                limit: Some(limit),
-                skip_count: true,
-                ..FindOptions::default()
-            };
-            let found = self
-                .repositories
-                .table(table)?
-                .find_many(Some(&filter), &options)
-                .await?;
-            seen.extend(keys_of(key, &found.rows));
-        }
-        Ok(seen)
+    async fn find(
+        &self,
+        table: &str,
+        filter: &Values,
+        options: &FindOptions,
+    ) -> Result<Vec<Values>, Error> {
+        Ok(self
+            .table(table)?
+            .find_many(Some(filter), options)
+            .await?
+            .rows)
     }
 
-    async fn sees(&self, table: &str, key: &str) -> Result<bool, Error> {
-        let column = key_field(self.repositories.definition(), table)?;
-        let filter = Values::from_iter([(column.to_owned(), json!({ "eq": key }))]);
-        Ok(self.repositories.table(table)?.count(Some(&filter)).await? > 0)
+    async fn count(&self, table: &str, filter: &Values) -> Result<u64, Error> {
+        self.table(table)?.count(Some(filter)).await
     }
 
     async fn require_write(&self, table: &str, key: &str) -> Result<(), Error> {
-        self.repositories
-            .table(table)?
-            .reach(&Value::from(key), true)
-            .await
-    }
-
-    fn files_changed(&self, table: &str) {
-        wake_files_search(self.repositories.definition(), table);
-    }
-
-    fn user(&self) -> Option<&str> {
-        self.repositories.session().user.as_deref()
-    }
-
-    fn subject(&self) -> Option<&str> {
-        self.repositories
-            .session()
-            .access
-            .as_ref()
-            .and_then(|a| a.subject.as_deref())
-    }
-
-    fn caller(&self) -> Option<&AccessCaller> {
-        self.repositories.session().access.as_ref()
-    }
-
-    fn tenant(&self) -> Option<&str> {
-        self.repositories
-            .session()
-            .tenant
-            .as_ref()
-            .map(crate::tenancy::TenantContext::tenant_id)
-    }
-
-    fn system_bypass(&self) -> bool {
-        self.repositories.session().system_bypass
+        self.table(table)?.reach(&Value::from(key), true).await
     }
 }
 
@@ -209,7 +56,11 @@ pub struct References<'r, 'a, C>(ReferencesIn<'a, PgHost<'r, 'a, C>>);
 impl<'r, 'a, C: CoreClient> References<'r, 'a, C> {
     pub(in crate::orm) fn new(repositories: &'r Repositories<'a, C>) -> Result<Self, Error> {
         let definition = repositories.definition().references.as_ref();
-        ReferencesIn::new(PgHost::new(repositories), definition).map(Self)
+        ReferencesIn::new(
+            PgHost::new(repositories, repositories.sql_host()),
+            definition,
+        )
+        .map(Self)
     }
 
     /// Makes `from` point at `to` with `role` (`""` for none), once per
@@ -262,7 +113,11 @@ pub struct Attachments<'r, 'a, C>(AttachmentsIn<'a, PgHost<'r, 'a, C>>);
 impl<'r, 'a, C: CoreClient> Attachments<'r, 'a, C> {
     pub(in crate::orm) fn new(repositories: &'r Repositories<'a, C>) -> Result<Self, Error> {
         let definition = repositories.definition().attachments.as_ref();
-        AttachmentsIn::new(PgHost::new(repositories), definition).map(Self)
+        AttachmentsIn::new(
+            PgHost::new(repositories, repositories.sql_host()),
+            definition,
+        )
+        .map(Self)
     }
 
     /// Starts an upload of a file to its row: a pending file, held to the

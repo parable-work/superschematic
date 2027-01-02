@@ -43,7 +43,7 @@ use super::recovery::{
 };
 use super::{is_tool_allowed, params_hash, Autonomy, OperationClass};
 use crate::auth::{covers, Principal};
-use crate::mcp::{canonical_json, CallOutcome, Tool, ToolError, ToolSet};
+use crate::mcp::{CallOutcome, Tool, ToolError, ToolSet};
 use crate::orm::routes::acting;
 use crate::providers::{
     format_resource_signals_prompt, is_context_overflow_error, is_unsupported_image_error,
@@ -389,7 +389,7 @@ impl Agents {
     }
 
     /// Records a call on the run: its counters, and the call in the
-    /// transcript. Deduplicates consecutive identical `approval_required` polls.
+    /// transcript. Folding deduplicates matching `approval_required` polls.
     pub(super) async fn record(
         &self,
         run: &str,
@@ -398,7 +398,7 @@ impl Agents {
         outcome: &str,
         counts: &[(&str, i64)],
     ) -> Result<(), AgentsError> {
-        self.record_call(run, name, args, outcome, None, counts, false)
+        self.record_call(run, name, args, outcome, None, counts, false, false)
             .await
     }
 
@@ -417,11 +417,21 @@ impl Agents {
         call_id: Option<&str>,
         counts: &[(&str, i64)],
         untrusted_call: bool,
+        post: bool,
     ) -> Result<(), AgentsError> {
         let call_id = call_id.filter(|c| !c.is_empty());
         let untrusted_call = untrusted_call.then_some(call_id).flatten();
+        let mut entry = json!({ "kind": "call", "tool": name, "args": args, "outcome": outcome });
+        if let Some(call) = call_id {
+            entry["ref"] = json!(call);
+        }
+        let edit = if post {
+            super::transcript::Edit::Post
+        } else {
+            super::transcript::Edit::Append
+        };
         let changed = self
-            .modify_run(run, |current, update| {
+            .write_transcript(run, edit, vec![entry], |current, update| {
                 for (field, by) in counts {
                     update.insert((*field).to_owned(), json!(number(current, field) + by));
                 }
@@ -431,29 +441,6 @@ impl Agents {
                         update.insert("untrustedCalls".to_owned(), json!(calls));
                     }
                 }
-                if outcome == "approval_required" {
-                    if let Some(last) = current
-                        .get("transcript")
-                        .and_then(Value::as_array)
-                        .and_then(|arr| arr.last())
-                    {
-                        if last.get("kind").and_then(Value::as_str) == Some("call")
-                            && last.get("tool").and_then(Value::as_str) == Some(name)
-                            && last.get("outcome").and_then(Value::as_str)
-                                == Some("approval_required")
-                            && canonical_json(last.get("args").unwrap_or(&Value::Null))
-                                == canonical_json(&Value::Object(args.clone()))
-                        {
-                            return;
-                        }
-                    }
-                }
-                let mut entry =
-                    json!({ "kind": "call", "tool": name, "args": args, "outcome": outcome });
-                if let Some(call) = call_id {
-                    entry["ref"] = json!(call);
-                }
-                self.append_entries(current, update, vec![entry]);
             })
             .await?;
         if changed.is_none() && (!counts.is_empty() || untrusted_call.is_some()) {
@@ -627,11 +614,7 @@ impl Agents {
             }));
         }
         let (tools, untrusted) = self.model_tools_from_set(&run_tools, &definition);
-        let recorded: Vec<Value> = run
-            .get("transcript")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
+        let recorded = self.load_transcript(&run_id).await?;
         let mut untrusted_calls = untrusted_calls_of(&run);
         let call_names_by_id = call_names_from_history(&recorded);
 
@@ -684,9 +667,6 @@ impl Agents {
             &run_tools.reply_tools,
         );
         incoming.extend(incoming_parsed.entries);
-        if !incoming.is_empty() {
-            self.append(&run_id, incoming.clone()).await?;
-        }
         // An untrusted result counts once: not again when the gate or the MCP
         // tool that ran its call counted it (#1150).
         let results: Vec<IncomingToolResult> = incoming
@@ -705,11 +685,19 @@ impl Agents {
                 untrusted.contains(tool) || super::routes::classify_local_tool(tool, &Map::new()).1
             });
         let outside = (results.len() - counted_before.len()) as i64;
-        if outside > 0 {
-            self.update(
-                &self.parts().runs,
+        if !incoming.is_empty() {
+            self.write_transcript(
                 &run_id,
-                json!({ "untrusted": number(&run, "untrusted") + outside }),
+                super::transcript::Edit::Append,
+                incoming.clone(),
+                |current, update| {
+                    if outside > 0 {
+                        update.insert(
+                            "untrusted".to_owned(),
+                            json!(number(current, "untrusted") + outside),
+                        );
+                    }
+                },
             )
             .await?;
         }
@@ -978,7 +966,7 @@ impl Agents {
         st: &mut TurnLoopState<'_>,
         completion: &ModelCompletion,
     ) -> Result<bool, AgentsError> {
-        let latest_run = self.run_row(st.run_id).await.ok().flatten();
+        let latest_run = self.run_head(st.run_id).await.ok().flatten();
         let reply_attempted = st.incoming_disarmed_reply
             || latest_run
                 .as_ref()
@@ -1085,79 +1073,64 @@ impl Agents {
                 st.untrusted_calls.insert(call.id.clone());
             }
         }
-        let answered_model = completion
-            .model
-            .clone()
-            .or_else(|| completion.usage.model.clone())
-            .or_else(|| opt(st.definition, "model"));
         let spent = (self.inner.cost_of)(&completion.usage);
-        self.record_turn_usage(
-            st.run_id,
-            st.slot,
-            answered_model.as_deref(),
-            &completion.usage,
-            spent,
-            st.untrusted_calls,
-        )
-        .await?;
-        self.finalize_turn_completion(st.run_id, st.agent, st.definition, completion, spent)
-            .await
+        self.finalize_turn_completion(st, completion, spent).await
     }
 
-    async fn record_turn_usage(
+    fn add_turn_usage(
         &self,
-        run_id: &str,
-        slot: &str,
+        current: &Values,
+        update: &mut Values,
+        st: &TurnLoopState<'_>,
         answered_model: Option<&str>,
         usage: &crate::providers::ModelUsage,
         spent: i64,
-        untrusted_calls: &BTreeSet<String>,
-    ) -> Result<(), AgentsError> {
+    ) {
+        let slot = st.slot;
+        let untrusted_calls = &*st.untrusted_calls;
         let runs_table = self.inner.definition.table(&self.parts().runs).ok();
         let has_col =
             |name: &str| runs_table.is_some_and(|t| t.columns.iter().any(|c| c.name == name));
-        self.modify_run(run_id, |current, update| {
-            let prev = read_stored_tri_state_usage(current);
-            let is_usage_bearing = usage.input_tokens > 0
-                || usage.output_tokens > 0
-                || usage.cache_read_tokens.is_some()
-                || usage.cache_write_tokens.is_some();
-            let next_cache_read = fold_tri_state_count(
-                &prev.cache_read_tokens,
-                usage.cache_read_tokens,
-                is_usage_bearing,
-            );
-            let next_cache_write = fold_tri_state_count(
-                &prev.cache_write_tokens,
-                usage.cache_write_tokens,
-                is_usage_bearing,
-            );
-            let next_pricing = fold_pricing_identity(
-                &prev.pricing_identity,
-                Some(slot),
-                answered_model,
-                is_usage_bearing,
-            );
-            let integrity =
-                compute_usage_integrity(&next_cache_read, &next_cache_write, &next_pricing);
-            let next_tri = RunTriStateUsage {
-                cache_read_tokens: next_cache_read.clone(),
-                cache_write_tokens: next_cache_write.clone(),
-                pricing_identity: next_pricing.clone(),
-                usage_integrity: integrity.to_owned(),
-            };
-            let mut next_input = current
-                .get("input")
-                .and_then(Value::as_object)
-                .cloned()
-                .unwrap_or_default();
-            next_input.insert(
-                "_usageTriState".to_owned(),
-                serde_json::to_value(&next_tri).unwrap_or(Value::Null),
-            );
-            let mut all_calls = untrusted_calls_of(current);
-            all_calls.extend(untrusted_calls.iter().cloned());
-            update.extend(obj(json!({
+        let prev = read_stored_tri_state_usage(current);
+        let is_usage_bearing = usage.input_tokens > 0
+            || usage.output_tokens > 0
+            || usage.cache_read_tokens.is_some()
+            || usage.cache_write_tokens.is_some();
+        let next_cache_read = fold_tri_state_count(
+            &prev.cache_read_tokens,
+            usage.cache_read_tokens,
+            is_usage_bearing,
+        );
+        let next_cache_write = fold_tri_state_count(
+            &prev.cache_write_tokens,
+            usage.cache_write_tokens,
+            is_usage_bearing,
+        );
+        let next_pricing = fold_pricing_identity(
+            &prev.pricing_identity,
+            Some(slot),
+            answered_model,
+            is_usage_bearing,
+        );
+        let integrity = compute_usage_integrity(&next_cache_read, &next_cache_write, &next_pricing);
+        let next_tri = RunTriStateUsage {
+            cache_read_tokens: next_cache_read.clone(),
+            cache_write_tokens: next_cache_write.clone(),
+            pricing_identity: next_pricing.clone(),
+            usage_integrity: integrity.to_owned(),
+        };
+        let mut next_input = current
+            .get("input")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        next_input.insert(
+            "_usageTriState".to_owned(),
+            serde_json::to_value(&next_tri).unwrap_or(Value::Null),
+        );
+        let mut all_calls = untrusted_calls_of(current);
+        all_calls.extend(untrusted_calls.iter().cloned());
+        update.extend(obj(json!({
                 "turns": number(current, "turns") + 1,
                 "inputTokens": number(current, "inputTokens") + i64::try_from(usage.input_tokens).unwrap_or(0),
                 "outputTokens": number(current, "outputTokens") + i64::try_from(usage.output_tokens).unwrap_or(0),
@@ -1166,40 +1139,36 @@ impl Agents {
                 "modelSlot": slot,
                 "input": Value::Object(next_input),
             })));
-            if has_col("cacheReadTokens") {
-                update.insert(
-                    "cacheReadTokens".to_owned(),
-                    exact_count_or_none(&next_cache_read).map_or(Value::Null, |v| json!(v)),
-                );
-            }
-            if has_col("cacheWriteTokens") {
-                update.insert(
-                    "cacheWriteTokens".to_owned(),
-                    exact_count_or_none(&next_cache_write).map_or(Value::Null, |v| json!(v)),
-                );
-            }
-            if has_col("usageIntegrity") {
-                update.insert("usageIntegrity".to_owned(), json!(integrity));
-            }
-            if has_col("pricingIdentity") {
-                update.insert(
-                    "pricingIdentity".to_owned(),
-                    serde_json::to_value(&next_pricing).unwrap_or(Value::Null),
-                );
-            }
-        })
-        .await?
-        .ok_or_else(|| AgentsError::new(404, "not_found", "no such run"))
+        if has_col("cacheReadTokens") {
+            update.insert(
+                "cacheReadTokens".to_owned(),
+                exact_count_or_none(&next_cache_read).map_or(Value::Null, |v| json!(v)),
+            );
+        }
+        if has_col("cacheWriteTokens") {
+            update.insert(
+                "cacheWriteTokens".to_owned(),
+                exact_count_or_none(&next_cache_write).map_or(Value::Null, |v| json!(v)),
+            );
+        }
+        if has_col("usageIntegrity") {
+            update.insert("usageIntegrity".to_owned(), json!(integrity));
+        }
+        if has_col("pricingIdentity") {
+            update.insert(
+                "pricingIdentity".to_owned(),
+                serde_json::to_value(&next_pricing).unwrap_or(Value::Null),
+            );
+        }
     }
 
     async fn finalize_turn_completion(
         &self,
-        run_id: &str,
-        agent: &str,
-        definition: &Values,
+        st: &TurnLoopState<'_>,
         completion: &crate::providers::ModelCompletion,
         spent: i64,
     ) -> Result<Value, AgentsError> {
+        let (run_id, agent, definition) = (st.run_id, st.agent, st.definition);
         let answered_model = completion
             .model
             .clone()
@@ -1225,7 +1194,23 @@ impl Agents {
         if let Some(state) = &completion.provider_state {
             entry["providerState"] = state.clone();
         }
-        self.append(run_id, vec![entry]).await?;
+        self.write_transcript(
+            run_id,
+            super::transcript::Edit::Append,
+            vec![entry],
+            |current, update| {
+                self.add_turn_usage(
+                    current,
+                    update,
+                    st,
+                    answered_model.as_deref(),
+                    &completion.usage,
+                    spent,
+                );
+            },
+        )
+        .await?
+        .ok_or_else(|| AgentsError::new(404, "not_found", "no such run"))?;
         self.meter_usage(agent, spent).await?;
         let mut response = json!({
             "content": self.redact_text(&completion.content),
@@ -1233,7 +1218,7 @@ impl Agents {
             "stop": completion.stop,
             "usage": usage,
         });
-        if let Ok(Some(latest_run)) = self.run_row(run_id).await {
+        if let Ok(Some(latest_run)) = self.run_head(run_id).await {
             let limits = TurnLimits::from_definition(definition);
             response["resources"] = json!(self.resource_signals_of(&latest_run, &limits));
         }
@@ -1754,19 +1739,31 @@ fn messages_of(
             .get("untrusted")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let raw_content = entry
-            .get("content")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
+        let content = &entry["content"];
         let blocks: Vec<ModelContentBlock> = entry
             .get("blocks")
             .and_then(Value::as_array)
+            .or_else(|| content.as_array())
             .map(|arr| {
                 arr.iter()
                     .filter_map(|b| serde_json::from_value::<ModelContentBlock>(b.clone()).ok())
                     .collect()
             })
             .unwrap_or_default();
+        let text;
+        let raw_content = if let Some(raw) = content.as_str() {
+            raw
+        } else {
+            text = blocks
+                .iter()
+                .filter_map(|block| match block {
+                    ModelContentBlock::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            &text
+        };
         let mut message = match entry.get("kind").and_then(Value::as_str) {
             Some("task") => {
                 let text = if untrusted {
@@ -2562,7 +2559,7 @@ impl RunTools {
         let run_id = string(&self.run, "id");
         Ok(self
             .agents
-            .run_row(&run_id)
+            .run_head(&run_id)
             .await?
             .and_then(|cur| cur.get("input").cloned())
             .and_then(|v| v.as_object().cloned())
@@ -2994,7 +2991,7 @@ impl RunTools {
             .unwrap_or_else(|| string(&self.run, "agent"));
         let latest = self
             .agents
-            .run_row(&run_id)
+            .run_head(&run_id)
             .await?
             .unwrap_or_else(|| self.run.clone());
         let mut issues = latest

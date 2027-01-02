@@ -533,10 +533,14 @@ pub mod sqlite;
 pub mod environment;
 pub use environment::*;
 
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod dispatch;
 /// The statements of a search and of an index row's write, over whatever
 /// runs them.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub mod ranking;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod read;
 
 pub mod query;
 pub use query::{fts_query, postgres_query, search_plan, SearchPlan, SearchTerm, MAX_QUERY_TERMS};
@@ -675,49 +679,17 @@ pub use pg::*;
 mod pg {
     use std::sync::Arc;
 
-    #[cfg(feature = "server")]
-    use axum::extract::{Request, State};
-    #[cfg(feature = "server")]
-    use axum::response::{IntoResponse, Response};
-    #[cfg(feature = "server")]
-    use axum::routing::any;
-    #[cfg(feature = "server")]
-    use axum::{Json, Router};
-    use deadpool_postgres::GenericClient;
-    #[cfg(feature = "server")]
-    use http::{Method, StatusCode};
-    use serde_json::{json, Map, Value};
-
     use super::super::postgres::{
-        apply_tenant_local, begin_in_tenant, commit, query_rows, tenant_to_set, Repositories,
-        Tables,
+        apply_tenant_local, query_rows, PostgresClient, Repositories, Tables,
     };
-    use super::super::{rowfeatures::Sql, AccessCaller, Bound, Definition, Error, Session};
-    use super::ranking::{
-        bound, page_of, param, rank_index, scope_forms, unit, write_index_row, IndexRow, RankInput,
-        RankedIndex, SearchRows,
-    };
-    #[cfg(feature = "server")]
-    use super::shared::request_of;
+    use super::super::{rowfeatures::Sql, Definition, Error, Session};
+    use super::ranking::{bound, unit, write_index_row, IndexRow};
     use super::shared::{source_is_tenant_scoped, text_of};
     use super::*;
-    #[cfg(feature = "server")]
-    use crate::auth::Authenticator;
     use crate::auth::Principal;
     use crate::providers::{ModelEmbedRequest, ModelProvider};
-    #[cfg(feature = "server")]
-    use crate::response::error_response;
-    use crate::tenancy::TenantContext;
-    use crate::ApiError;
-
-    /// A Postgres client as a search's statements run on it.
-    pub(super) struct PgRows<'a, C>(pub &'a C);
-
-    impl<C: GenericClient + Sync> SearchRows for PgRows<'_, C> {
-        async fn rows(&self, sql: &str, args: &[Bound]) -> Result<Vec<Vec<Value>>, Error> {
-            query_rows(self.0, sql, args).await
-        }
-    }
+    use deadpool_postgres::GenericClient;
+    use serde_json::{Map, Value};
 
     /// Searches every `@searchable` table as `principal` (D155): the rows
     /// that hold every word of `request.q`, of those `principal` may read,
@@ -732,154 +704,14 @@ mod pg {
         request: &SearchRequest,
         options: &SearchOptions,
     ) -> Result<SearchResult, Error> {
-        let (limit, offset) = page_of(request)?;
-        let plan = search_plan(&request.q);
-        // A query with no term to hold matches nothing, unless a vector
-        // ranks it.
-        if plan.all.is_empty() && request.vector.is_none() {
-            return Ok(SearchResult::default());
-        }
-        let definition = repositories.definition();
-        let caller = AccessCaller::of(principal);
-        let db = Repositories::new(repositories.client(), definition)?
-            .with_session(repositories.session().clone())
-            .with_access(caller.clone());
-        let all = search_sources_of(definition);
-        for table in request.tables.iter().flatten() {
-            if !all.iter().any(|(name, _)| name == table) {
-                return Err(Error::Invalid(format!(
-                    "search_tables: {table} is no @searchable table"
-                )));
-            }
-        }
-        let sources: Vec<(&str, &SearchableDefinition)> = all
-            .iter()
-            .copied()
-            .filter(|(table, _)| {
-                if request
-                    .tables
-                    .as_ref()
-                    .is_some_and(|tables| !tables.iter().any(|t| t == table))
-                {
-                    return false;
-                }
-                match options.permissions.get(*table) {
-                    Some(permission) => {
-                        principal.is_some_and(|p| p.permissions.contains(permission))
-                    }
-                    None => true,
-                }
-            })
-            .collect();
-        let Some((_, first)) = sources.first() else {
-            return Ok(SearchResult::default());
-        };
-        let (index, document) = (first.index.clone(), first.document.clone());
-        let regconfig = format!(
-            "'{}'::regconfig",
-            first.config.as_deref().unwrap_or("simple")
-        );
-
-        let mut args: Vec<Bound> = Vec::new();
-        let by_vector = plan.all.is_empty();
-        let query = postgres_query(&plan, &regconfig, &mut |value| {
-            param(&mut args, Value::String(value))
-        });
-        let mut conditions = if !by_vector {
-            vec![format!("{document} @@ q.q")]
-        } else if plan.none.is_empty() {
-            Vec::new()
-        } else {
-            vec![format!("NOT ({document} @@ ({query}))")]
-        };
-        // The tables: for a caller with grants, each through its
-        // repository's conditions for that caller, an EXISTS back to its
-        // rows.
-        if caller.grants.is_none() {
-            let names = sources.iter().map(|(t, _)| Value::from(*t)).collect();
-            let p = param(&mut args, Value::Array(names));
-            conditions.push(format!("si.source_table = ANY({p}::text[])"));
-        } else {
-            let mut branches = Vec::new();
-            for (table, d) in &sources {
-                let kept = db.table(table)?.conditions(&mut args)?;
-                if kept.len() == 1 && kept[0] == "FALSE" {
-                    continue;
-                }
-                let name = param(&mut args, Value::from(*table));
-                let mut all = vec![format!(
-                    "{}.{} = si.source_key::{}",
-                    d.table, d.key, d.key_type
-                )];
-                all.extend(kept);
-                branches.push(format!(
-                    "(si.source_table = {name} AND EXISTS (SELECT 1 FROM {} WHERE {}))",
-                    d.table,
-                    all.join(" AND ")
-                ));
-            }
-            if branches.is_empty() {
-                return Ok(SearchResult::default());
-            }
-            conditions.push(format!("({})", branches.join(" OR ")));
-        }
-        // The caller's audience, on the index row's copy of each row's.
-        conditions.extend(super::index_conditions(
-            definition,
-            &caller,
-            sources.iter().copied(),
-            &mut args,
-            |tables, args| {
-                let names = tables.iter().map(|table| Value::from(*table)).collect();
-                let p = param(args, Value::Array(names));
-                format!("si.source_table = ANY({p}::text[])")
-            },
-        )?);
-        if let Some(scope) = &request.scope {
-            let p = param(&mut args, Value::Array(scope_forms(scope)));
-            conditions.push(format!("si.scope = ANY({p}::text[])"));
-        }
-        if sources
-            .iter()
-            .any(|(table, d)| source_is_tenant_scoped(definition, table, d))
-        {
-            if let Some(tc) = repositories.session().tenant.as_ref() {
-                let p = param(&mut args, Value::String(tc.tenant_id().to_owned()));
-                conditions.push(format!("si.\"tenant_id\" = {p}"));
-            } else if !repositories.session().system_bypass {
-                return Err(Error::NoTenant(
-                    "tenant context is required for search_tables".to_owned(),
-                ));
-            }
-            // Row-level security holds the index rows to the tenant the
-            // transaction names, and this read may be its first statement.
-            apply_tenant_local(repositories.client(), repositories.session()).await?;
-        }
-        let ranked = rank_index(
-            &PgRows(repositories.client()),
-            &RankedIndex {
-                index: &index,
-                document: &document,
-                regconfig: &regconfig,
-                databases: false,
-            },
-            RankInput {
-                conditions,
-                args,
-                query: &query,
-                by_vector,
-                q: &request.q,
-                vector: request.vector.as_deref(),
-                embeddings: options.embeddings.as_ref(),
-                limit,
-                offset,
-            },
-            "search_tables",
+        read::search(
+            &repositories.sql_host(),
+            repositories.definition(),
+            principal,
+            request,
+            options,
         )
-        .await?;
-        Ok(ranked.into_result(offset, |table| {
-            all.iter().any(|(name, d)| *name == table && d.uuid)
-        }))
+        .await
     }
 
     /// Has `tx`'s statements read and write every tenant's rows, as the
@@ -927,8 +759,14 @@ mod pg {
         let tenant_scoped = source_is_tenant_scoped(definition, &message.source_table, d);
         let tx = client.transaction().await.map_err(|err| failed(&err))?;
         index_as_system(&tx, tenant_scoped).await?;
-        let written =
-            write_index_row(&PgRows(&tx), Sql::POSTGRES, d, message, tenant_scoped).await?;
+        let written = write_index_row(
+            &PostgresClient::new(&tx, &Session::default(), None),
+            Sql::POSTGRES,
+            d,
+            message,
+            tenant_scoped,
+        )
+        .await?;
         tx.commit().await.map_err(|err| failed(&err))?;
         let Some(IndexRow {
             key,
@@ -1086,113 +924,6 @@ mod pg {
         })
     }
 
-    /// What [`search_routes`] serves from.
-    #[cfg(feature = "server")]
-    #[derive(Clone)]
-    pub struct SearchRoutes {
-        /// The database's pool and definition.
-        pub tables: Tables,
-        /// Establishes the caller of a search: a session's user, a key's,
-        /// a grant's party or agent run (`access::GrantAuthenticator`).
-        pub authenticator: Arc<dyn Authenticator>,
-        /// The path the route is at; `/api/search` unless set.
-        pub base: Option<String>,
-        /// The permissions each table's rows need, and embeddings.
-        pub options: SearchOptions,
-    }
-
-    #[cfg(feature = "server")]
-    impl SearchRoutes {
-        /// The route over `tables`, as `authenticator` establishes each
-        /// caller, at `/api/search`.
-        pub fn new(tables: Tables, authenticator: Arc<dyn Authenticator>) -> Self {
-            Self {
-                tables,
-                authenticator,
-                base: None,
-                options: SearchOptions::default(),
-            }
-        }
-    }
-
-    /// The search route (D155), as a router the app merges into its own:
-    /// `GET {base}?q&tables&scope&limit&offset`, the caller's search as
-    /// `{ data: SearchResult }`; 401 with no caller, 400 for a request it
-    /// cannot read, 405 for another method. A tenant's tables are searched
-    /// in the tenant the request resolved (#923), and 403 with none.
-    #[cfg(feature = "server")]
-    pub fn search_routes(routes: SearchRoutes) -> Router {
-        let base = routes
-            .base
-            .as_deref()
-            .unwrap_or("/api/search")
-            .trim_end_matches('/')
-            .to_owned();
-        Router::new()
-            .route(&base, any(serve))
-            .with_state(Arc::new(routes))
-    }
-
-    #[cfg(feature = "server")]
-    async fn serve(State(routes): State<Arc<SearchRoutes>>, request: Request) -> Response {
-        match answer(&routes, request).await {
-            Ok(response) => response,
-            Err(err) => error_response(err),
-        }
-    }
-
-    #[cfg(feature = "server")]
-    async fn answer(routes: &SearchRoutes, request: Request) -> Result<Response, ApiError> {
-        let (parts, _) = request.into_parts();
-        if parts.method != Method::GET {
-            return Err(ApiError::method_not_allowed("search is a GET"));
-        }
-        let Some(principal) =
-            crate::auth::person_of_request(routes.authenticator.as_ref(), &parts).await?
-        else {
-            return Err(ApiError::unauthorized("Authentication required"));
-        };
-        let request = request_of(&parts)?;
-        let definition = routes.tables.definition()?;
-        let mut client = routes.tables.pool().get().await.map_err(|err| {
-            tracing::error!(error = %err, "database unreachable");
-            ApiError::service_unavailable("The database is temporarily unavailable")
-        })?;
-        let resolved = crate::tenancy::tenant_of(&parts.extensions);
-        let result = search_in(
-            &mut client,
-            definition,
-            resolved.as_ref(),
-            &principal,
-            &request,
-            &routes.options,
-        )
-        .await?;
-        Ok((StatusCode::OK, Json(json!({ "data": result }))).into_response())
-    }
-
-    /// [`search_tables`] for a request, in `tenant`, the one it resolved: a
-    /// tenant's index is read in a transaction that names it (#923), and
-    /// not at all with no tenant ([`Error::NoTenant`]).
-    async fn search_in(
-        client: &mut deadpool_postgres::Client,
-        definition: &Definition,
-        tenant: Option<&TenantContext>,
-        principal: &Principal,
-        request: &SearchRequest,
-        options: &SearchOptions,
-    ) -> Result<SearchResult, Error> {
-        let Some(tenant) = tenant_to_set(definition, tenant) else {
-            let repositories = Repositories::new(&*client, definition)?;
-            return search_tables(&repositories, Some(principal), request, options).await;
-        };
-        let tx = begin_in_tenant(client, tenant).await?;
-        let repositories = Repositories::new(&tx, definition)?.with_tenant(tenant.clone());
-        let result = search_tables(&repositories, Some(principal), request, options).await?;
-        commit(tx).await?;
-        Ok(result)
-    }
-
     /// Runs a call of [`search_mcp_tool`] as `principal`: its result, or
     /// its refusal, an [`Error::Invalid`] for arguments it cannot read. An
     /// agent run calls it as the principal its run token's grant resolves
@@ -1207,56 +938,18 @@ mod pg {
         search_tables(repositories, principal, &request, options).await
     }
 
-    /// Search as a tool of a generated router's MCP endpoint (#617):
-    /// [`search_mcp_tool`], each call run as the endpoint's caller over the
-    /// database's repositories, in the task's tenant (#923), which the tenant
-    /// layer sets for the endpoint's request; a tenant's tables are not
-    /// searched with none.
-    #[derive(Clone)]
-    pub struct SearchTool {
-        /// The database's pool and definition.
-        pub tables: Tables,
-        /// The permissions each table's rows need, and embeddings.
-        pub options: SearchOptions,
+    /// The HTTP search route over these tables.
+    #[cfg(feature = "server")]
+    pub type SearchRoutes = super::dispatch::SearchRoutes<Tables>;
+
+    /// Serve GET queries under the configured base, defaulting to /api/search.
+    #[cfg(feature = "server")]
+    pub fn search_routes(routes: SearchRoutes) -> axum::Router {
+        super::dispatch::router(routes)
     }
 
-    #[async_trait::async_trait]
-    impl crate::mcp::EndpointTool for SearchTool {
-        fn tool(&self) -> crate::mcp::Tool {
-            serde_json::from_value(search_mcp_tool()).expect("the search tool is a tool")
-        }
-
-        async fn call(
-            &self,
-            principal: &Principal,
-            arguments: &Map<String, Value>,
-        ) -> Result<crate::mcp::CallOutcome, crate::mcp::ToolError> {
-            let failed =
-                |err: &dyn std::fmt::Display| crate::mcp::ToolError::Failed(err.to_string().into());
-            let definition = self.tables.definition().map_err(|err| failed(&err))?;
-            let mut client = self.tables.pool().get().await.map_err(|err| failed(&err))?;
-            let current = crate::tenancy::current_tenant();
-            let found = async {
-                let request = search_tool_request(arguments)?;
-                search_in(
-                    &mut client,
-                    definition,
-                    current.as_ref(),
-                    principal,
-                    &request,
-                    &self.options,
-                )
-                .await
-            };
-            match found.await {
-                Ok(result) => Ok(crate::mcp::CallOutcome::Result(json!(result))),
-                Err(Error::Invalid(message)) => Ok(crate::mcp::CallOutcome::Problem(
-                    crate::response::problem_body(&ApiError::bad_request(message), None),
-                )),
-                Err(err) => Err(failed(&err)),
-            }
-        }
-    }
+    /// Search through the generated MCP endpoint.
+    pub type SearchTool = super::dispatch::SearchTool<Tables>;
 }
 
 #[cfg(test)]

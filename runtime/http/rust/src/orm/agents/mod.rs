@@ -65,7 +65,8 @@
 //!
 //! Transcripts are redacted as each entry is written ([`redact_text`]: the
 //! run's token, bearer tokens, and the app's own patterns), kept on the run
-//! row while it runs and in the bucket after. Each turn replays the run's
+//! row until the live threshold and in immutable bucket segments after.
+//! An ended run leaves one redacted archive when a store is configured. Each turn replays the run's
 //! earlier completions as assistant messages with the tool calls they made
 //! and the provider's own state of them, which a completion keeps
 //! unredacted while the run lives.
@@ -95,6 +96,8 @@ pub mod remote;
 mod routes;
 #[cfg(all(feature = "server", any(feature = "postgres", feature = "sqlite")))]
 mod tools;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod transcript;
 
 pub use actions::{
     parse_aes256_key, validate_action_spec, ActionBlock, ActionBlockView, ActionContext,

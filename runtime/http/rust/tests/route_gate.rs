@@ -239,8 +239,11 @@ fn table_json(name: &str, table: &str, cols: &[ColSpec], extra: Value) -> Value 
     obj
 }
 
-fn test_definition() -> &'static Definition {
-    let def_json = json!({
+#[path = "route_gate/run_auth.rs"]
+mod run_auth;
+
+fn definition_json() -> Value {
+    json!({
         "dialect": "sqlite",
         "clauses": {
             "eq": "%s = ?%d",
@@ -419,8 +422,11 @@ fn test_definition() -> &'static Definition {
                 col("name", "name"),
             ], json!({ "party": { "title": "name" } })),
         ]
-    });
-    let def = Definition::parse(&def_json.to_string()).expect("parse test definition");
+    })
+}
+
+fn test_definition() -> &'static Definition {
+    let def = Definition::parse(&definition_json().to_string()).expect("parse test definition");
     Box::leak(Box::new(def))
 }
 

@@ -1167,7 +1167,7 @@ async fn issue_940_max_tokens_discards_partial_tool_calls_and_recovers() {
 #[tokio::test]
 async fn issue_940_unsupported_image_strips_and_retries_once() {
     let h = setup_harness(|a| a);
-    let (_run_id, token) =
+    let (run_id, token) =
         seed_and_start_run(&h, "img-bot", "Inspect image.", json!({}), None, None).await;
 
     h.model.push_err(ModelProviderError::new(
@@ -1217,6 +1217,16 @@ async fn issue_940_unsupported_image_strips_and_retries_once() {
         .find(|m| m.tool_call_id.as_deref() == Some("tc_1"))
         .expect("tool pairing preserved");
     assert!(retried_tool.content.contains(UNSUPPORTED_IMAGE_PLACEHOLDER));
+    let history = h.agents.transcript(&run_id).await.unwrap();
+    let tool = history
+        .iter()
+        .find(|entry| entry.tool_call_id.as_deref() == Some("tc_1"))
+        .unwrap();
+    let blocks: Value = serde_json::from_str(tool.content.as_deref().unwrap()).unwrap();
+    assert_eq!(blocks[0]["type"], "document_ref");
+    assert_eq!(blocks[0]["bytes"], 3);
+    assert!(blocks[0].get("objectKey").is_none());
+    assert!(blocks[0].get("dataBase64").is_none());
 }
 
 // =========================================================================
@@ -2304,4 +2314,229 @@ async fn administering_agents_follows_the_wrapped_authenticators_rule() {
     assert!(own
         .agents
         .holds_permission(&["agents.pause".to_owned()], "agents.pause"));
+}
+
+fn transcript_admin() -> Principal {
+    Principal {
+        kind: PrincipalKind::User,
+        subject: "tester".to_owned(),
+        permissions: vec!["agents.steer".to_owned()],
+        ..Principal::default()
+    }
+}
+
+fn transcript_db(h: &Harness) -> rusqlite::Connection {
+    rusqlite::Connection::open(h._dir.path().join("agents.sqlite")).unwrap()
+}
+
+#[tokio::test]
+async fn live_transcripts_replay_provider_state_and_keep_binary_data_out_of_history() {
+    use superschematic_http_runtime::bucket::{Bucket, InMemoryBucket};
+    let bucket = Arc::new(InMemoryBucket::default());
+    let h = setup_harness(|agents| {
+        agents
+            .with_transcript_bucket(bucket.clone())
+            .with_live_transcript_threshold(2)
+            .with_redacted("private-state")
+    });
+    let (id, token) = seed_and_start_run(&h, "spill-bot", "Review.", json!({}), None, None).await;
+    assert!(bucket.raw_names().is_empty(), "the first task stays inline");
+    h.model.push_ok(ModelCompletion {
+        content: "first".into(),
+        tool_calls: vec![],
+        stop: ModelStop::End,
+        usage: ModelUsage::default(),
+        model: None,
+        thinking: None,
+        provider_state: Some(json!({"resume":"private-state"})),
+    });
+    let router = h.agents.routes(None);
+    let (status, result) = post_json(&router, "/api/agents/turn", &token,
+        json!({"messages":[{"role":"user","content":[
+            {"type":"text","text":"review image"},
+            {"type":"image","mediaType":"image/png","dataBase64":"/wAB"},
+            {"type":"document","title":"a.pdf","mediaType":"application/pdf","dataBase64":"SGkgIA=="}
+        ]}]})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let names = bucket.raw_names();
+    let head: String = transcript_db(&h)
+        .query_row(
+            "SELECT transcript_object FROM agent_run WHERE id=?1 AND transcript IS NULL",
+            [&id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(head.starts_with(&format!("agent-runs/{id}/live/")));
+    assert_eq!(names.iter().filter(|k| k.contains("/live/")).count(), 2);
+    let image = names.iter().find(|k| k.ends_with(".png")).unwrap();
+    let stored = bucket.get(image).await.unwrap();
+    assert_eq!(stored.bytes().await.unwrap(), [255, 0, 1]);
+    let live = h.agents.transcript(&id).await.unwrap();
+    let references: Value = serde_json::from_str(live[1].content.as_deref().unwrap()).unwrap();
+    assert_eq!(references[1]["objectKey"], image.as_str());
+    assert_eq!(references[2]["type"], "document_ref");
+    assert_eq!(references[2]["name"], "a.pdf");
+    assert_eq!(references[2]["bytes"], 4);
+    assert!(!references.to_string().contains("dataBase64"));
+    assert!(!serde_json::to_string(&live)
+        .unwrap()
+        .contains("private-state"));
+
+    let steer = h
+        .agents
+        .steer(&transcript_admin(), &id, "continue", None, None, None)
+        .await
+        .unwrap();
+    assert_eq!(steer.seq, 1);
+    let (status, result) = post_json(&router, "/api/agents/turn", &token, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{result}");
+    let turns = h.model.captured();
+    assert!(turns[0]
+        .messages
+        .iter()
+        .flat_map(|m| &m.blocks)
+        .any(|b| matches!(b, ModelContentBlock::Image { .. })));
+    assert!(turns[1]
+        .messages
+        .iter()
+        .flat_map(|m| &m.blocks)
+        .any(|b| matches!(b, ModelContentBlock::DocumentRef { .. })));
+    assert!(turns[1]
+        .messages
+        .iter()
+        .any(|m| m.provider_state == Some(json!({"resume":"private-state"}))));
+
+    h.agents.cancel(&id, None, None).await.unwrap();
+    let archived = h.agents.transcript(&id).await.unwrap();
+    assert!(archived
+        .iter()
+        .any(|e| e.content.as_deref().is_some_and(|s| s.contains("continue"))));
+    let names = bucket.raw_names();
+    assert!(!names.iter().any(|k| k.contains("/live/")));
+    let archive = names.iter().find(|k| k.contains("/archive/")).unwrap();
+    let stored =
+        String::from_utf8(bucket.get(archive).await.unwrap().bytes().await.unwrap()).unwrap();
+    assert!(!stored.contains("private-state"));
+    assert!(!stored.contains("dataBase64"));
+    assert_eq!(
+        serde_json::from_str::<Vec<Value>>(&stored).unwrap().len(),
+        archived.len()
+    );
+}
+
+#[tokio::test]
+async fn failed_live_publication_keeps_the_legacy_object_and_recovers_the_tail() {
+    use superschematic_http_runtime::bucket::{Body, Bucket, InMemoryBucket, PutOptions};
+    let bucket = Arc::new(InMemoryBucket::default());
+    let h = setup_harness(|agents| agents.with_transcript_bucket(bucket.clone()));
+    let (id, _) = seed_and_start_run(&h, "legacy-bot", "Review.", json!({}), None, None).await;
+    let legacy = format!("agent-runs/{id}.json");
+    bucket
+        .put(
+            &legacy,
+            Body::full(r#"[{"kind":"task","content":"old"}]"#),
+            PutOptions::default(),
+        )
+        .await
+        .unwrap();
+    let db = transcript_db(&h);
+    db.execute(r#"UPDATE agent_run SET transcript_object=?1, transcript='[{"kind":"note","content":"tail"}]' WHERE id=?2"#,[&legacy,&id]).unwrap();
+    db.execute_batch("CREATE TRIGGER refuse_head BEFORE UPDATE OF transcript_object ON agent_run BEGIN SELECT raise(ABORT,'failed publication'); END;").unwrap();
+    let admin = transcript_admin();
+    let steer = || h.agents.steer(&admin, &id, "continue", None, None, None);
+    assert!(steer().await.is_err());
+    assert_eq!(bucket.raw_names(), vec![legacy]);
+    db.execute_batch("DROP TRIGGER refuse_head").unwrap();
+    let saved = steer().await.unwrap();
+    assert_eq!(saved.seq, 1);
+    let migrated = bucket.raw_names();
+    assert_eq!(migrated.len(), 1);
+    assert!(migrated[0].contains("/live/"));
+    let entries = h.agents.transcript(&id).await.unwrap();
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].content.as_deref(), Some("old"));
+    assert_eq!(entries[1].content.as_deref(), Some("tail"));
+    bucket.delete(&migrated[0]).await.unwrap();
+    assert!(
+        h.agents.transcript(&id).await.is_err(),
+        "a missing head is not empty history"
+    );
+}
+
+#[tokio::test]
+async fn a_live_reader_retries_the_new_archive_after_its_segment_is_retired() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use superschematic_http_runtime::orm::agents::TranscriptStore;
+    use tokio::sync::Notify;
+
+    #[derive(Default)]
+    struct PauseReader {
+        objects: Mutex<BTreeMap<String, String>>,
+        reads: AtomicUsize,
+        pause: AtomicBool,
+        entered: Notify,
+        resume: Notify,
+    }
+
+    #[async_trait]
+    impl TranscriptStore for PauseReader {
+        async fn put(&self, key: &str, body: String) -> Result<(), BoxError> {
+            self.objects.lock().unwrap().insert(key.into(), body);
+            Ok(())
+        }
+
+        async fn get(&self, key: &str) -> Result<Option<String>, BoxError> {
+            self.reads.fetch_add(1, Ordering::SeqCst);
+            if self.pause.swap(false, Ordering::SeqCst) {
+                self.entered.notify_one();
+                self.resume.notified().await;
+            }
+            Ok(self.objects.lock().unwrap().get(key).cloned())
+        }
+
+        async fn delete(&self, key: &str) -> Result<(), BoxError> {
+            self.objects.lock().unwrap().remove(key);
+            Ok(())
+        }
+    }
+
+    let store = Arc::new(PauseReader::default());
+    let h = setup_harness(|agents| agents.with_transcripts(store.clone()));
+    let (id, _) = seed_and_start_run(&h, "reader-bot", "Task.", json!({}), None, None).await;
+    let admin = transcript_admin();
+    let steer = || h.agents.steer(&admin, &id, "continue", None, None, None);
+    for _ in 0..18 {
+        steer().await.unwrap();
+    }
+    assert!(store.objects.lock().unwrap().is_empty());
+    steer().await.unwrap();
+    assert_eq!(
+        store.objects.lock().unwrap().len(),
+        1,
+        "spill at 20 entries"
+    );
+    steer().await.unwrap();
+    assert_eq!(store.objects.lock().unwrap().len(), 2);
+    assert_eq!(
+        store.reads.load(Ordering::SeqCst),
+        0,
+        "append needs no previous segment"
+    );
+
+    store.pause.store(true, Ordering::SeqCst);
+    let (read, ended) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(h.agents.transcript(&id), async {
+            store.entered.notified().await;
+            let result = h.agents.cancel(&id, None, None).await;
+            store.resume.notify_one();
+            result
+        })
+    })
+    .await
+    .unwrap();
+    ended.unwrap();
+    assert_eq!(read.unwrap().len(), 21);
+    let remaining = store.objects.lock().unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert!(remaining.keys().next().unwrap().contains("/archive/"));
 }

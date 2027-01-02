@@ -251,11 +251,12 @@ async fn serve_run(routes: Arc<AgentRoutes>, request: Request) -> Response {
     let token = bearer_token(request.headers())
         .unwrap_or_default()
         .to_owned();
-    let principal = match agents.principal_of(&token).await {
-        Ok(Some(principal)) => principal,
+    let (handler, principal) = match agents.for_run(&token).await {
+        Ok(Some(resolved)) => resolved,
         Ok(None) => return refusal(401, "unauthorized", "no running run holds this token"),
         Err(err) => return refusal(err.status, &err.code, &err.message),
     };
+    let agents = &handler;
     if rest == "task" {
         return serve_task(agents, &principal).await;
     }
@@ -581,8 +582,18 @@ async fn serve_local_gate(agents: &Agents, principal: &Principal, body: &Value) 
             counts.push(("untrusted", 1));
         }
         let call_id = body.get("toolCallId").and_then(Value::as_str);
+        let outcome = body
+            .get("outcome")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("done");
+        if !matches!(outcome, "done" | "ok") {
+            counts.clear();
+        }
         let _ = agents
-            .record_call(&run_id, tool, &input, "done", call_id, &counts, untrusted)
+            .record_call(
+                &run_id, tool, &input, outcome, call_id, &counts, untrusted, true,
+            )
             .await;
         return json_response(200, &json!({ "allowed": true, "untrusted": untrusted }));
     }
@@ -596,10 +607,27 @@ async fn serve_local_gate(agents: &Agents, principal: &Principal, body: &Value) 
         )
         .await
     {
-        Ok(super::GateOutcome::Run { mode, .. }) => json_response(
-            200,
-            &json!({ "allowed": true, "mode": mode.as_str(), "untrusted": untrusted }),
-        ),
+        Ok(super::GateOutcome::Run { mode, .. }) => {
+            if body.get("phase").and_then(Value::as_str) == Some("pre") {
+                let call_id = body.get("toolCallId").and_then(Value::as_str);
+                let _ = agents
+                    .record_call(
+                        &run_id,
+                        tool,
+                        &input,
+                        "running",
+                        call_id,
+                        &[],
+                        untrusted,
+                        false,
+                    )
+                    .await;
+            }
+            json_response(
+                200,
+                &json!({ "allowed": true, "mode": mode.as_str(), "untrusted": untrusted }),
+            )
+        }
         Ok(refused @ super::GateOutcome::Refused { status, .. }) => {
             if let Some(problem) = refused.problem() {
                 let code = problem
@@ -884,6 +912,7 @@ async fn serve_credential_fill(agents: &Agents, principal: &Principal, body: &Va
                 .map(str::trim),
             &[("writes", 1), ("untrusted", 1)],
             true,
+            false,
         )
         .await;
     let mut resp = json_response(

@@ -920,25 +920,6 @@ pub struct StoreRepositories<'c, C> {
     inner: Inner<'c, C>,
 }
 
-/// Changes the repositories on either dialect: `$pg` the Postgres
-/// repositories `$r`, `$lite` the SQLite session `$s`.
-macro_rules! edit {
-    ($self:ident, |$r:ident| $pg:expr, |$s:ident, $d:ident| $lite:expr) => {{
-        $self.inner = match $self.inner {
-            #[cfg(feature = "postgres")]
-            Inner::Postgres($r) => Inner::Postgres($pg),
-            #[cfg(feature = "sqlite")]
-            Inner::Sqlite(mut repositories, marker) => {
-                let $d = repositories.definition;
-                let $s = &mut repositories.session;
-                $lite;
-                Inner::Sqlite(repositories, marker)
-            }
-        };
-        $self
-    }};
-}
-
 impl<C: PgClient> SystemRows for StoreRepositories<'_, C> {
     fn definition(&self) -> &Definition {
         StoreRepositories::definition(self)
@@ -971,34 +952,15 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
         Ok(repositories)
     }
 
-    /// The repositories acting as `user` (D87); `None` acts as no one.
-    #[must_use]
-    pub fn acting(mut self, user: Option<String>) -> Self {
-        edit!(self, |r| r.acting(user), |s, _d| s.user = user)
-    }
+    session_builders!('c);
 
-    /// The repositories acting as the database's system actor (D87),
-    /// which reads every row (D156) and enables `system_bypass` (#923).
-    #[must_use]
-    pub fn as_system(mut self) -> Self {
-        edit!(self, |r| r.as_system(), |s, d| {
-            s.user = Some(d.system_actor_id().to_owned());
-            s.access = None;
-            s.system_bypass = true;
-        })
-    }
-
-    /// The repositories acting as the system actor in `tenant`'s rows alone
-    /// (#923), as what runs for a request reads: with no tenant they refuse
-    /// a tenant's table ([`Error::NoTenant`]), and never bypass row-level
-    /// security, as [`StoreRepositories::as_system`] does.
-    #[must_use]
-    pub(crate) fn system_in(self, tenant: Option<&TenantContext>) -> Self {
-        let mut system = self.as_system();
-        edit!(system, |r| r.system_in(tenant), |s, _d| {
-            s.system_bypass = false;
-            s.tenant = tenant.cloned();
-        })
+    fn session_mut(&mut self) -> &mut Session<'c> {
+        match &mut self.inner {
+            #[cfg(feature = "postgres")]
+            Inner::Postgres(r) => r.session_mut(),
+            #[cfg(feature = "sqlite")]
+            Inner::Sqlite(r, _) => &mut r.session,
+        }
     }
 
     /// The task's tenant (#923), where the database holds a tenant's tables.
@@ -1031,37 +993,6 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
             Some(tenant) => self.with_tenant(tenant),
             None => self,
         }
-    }
-
-    /// Scopes the repositories to `tenant` for `@tenantScoped` tables and
-    /// Postgres `SET LOCAL app.tenant_id` (#923).
-    #[must_use]
-    pub fn with_tenant(mut self, tenant: TenantContext) -> Self {
-        edit!(self, |r| r.with_tenant(tenant), |s, _d| s.tenant =
-            Some(tenant))
-    }
-
-    /// The repositories keeping every read and write to what `caller`
-    /// sees (D156).
-    #[must_use]
-    pub fn with_access(mut self, caller: AccessCaller) -> Self {
-        edit!(self, |r| r.with_access(caller), |s, _d| s.access =
-            Some(caller))
-    }
-
-    /// The repositories with the keys of the database's `Encrypted<T>`
-    /// fields (D85).
-    #[must_use]
-    pub fn with_keys(mut self, keys: &'c dyn FieldKeys) -> Self {
-        edit!(self, |r| r.with_keys(keys), |s, _d| s.keys = Some(keys))
-    }
-
-    /// The repositories running each behavior's command as `caller`
-    /// (D103).
-    #[must_use]
-    pub fn with_caller(mut self, caller: Caller) -> Self {
-        edit!(self, |r| r.with_caller(caller), |s, _d| s.caller =
-            Some(caller))
     }
 
     /// The client the repositories run on.
@@ -1255,20 +1186,32 @@ fn ready<T>(work: impl std::future::Future<Output = Result<T, Error>>) -> Result
     }
 }
 
+// A bucket operation may yield even on SQLite. Preserve its existing
+// bridge while ordinary reads and writes stay on the selected connection.
+macro_rules! row_feature {
+    ($this:ident, $mode:ident, $feature:ident.$method:ident($($arg:ident),*)) => {
+        match &$this.0.inner {
+            #[cfg(feature = "postgres")]
+            Inner::Postgres(r) => r.$feature()?.$method($($arg),*).await,
+            #[cfg(feature = "sqlite")]
+            Inner::Sqlite(repo, _) => row_feature!(@lite $mode repo, |r| r.$feature()?.$method($($arg),*)),
+        }
+    };
+    (@lite async_write $repo:ident, |$r:ident| $call:expr) => {
+        $repo.run(true, |$r| ready(async { $call.await }))
+    };
+    (@lite $mode:ident $repo:ident, |$r:ident| $call:expr) => {
+        $repo.run(repository_method!(@write $mode), |$r| $call)
+    };
+}
+
 /// The reference operations of [`StoreRepositories`] (D154).
 pub struct StoreReferences<'r, 'c, C>(&'r StoreRepositories<'c, C>);
 
 impl<C: PgCore> StoreReferences<'_, '_, C> {
     /// Makes `from` point at `to` with `role`.
     pub async fn add(&self, from: &RowRef, to: &RowRef, role: &str) -> Result<Reference, Error> {
-        match &self.0.inner {
-            #[cfg(feature = "postgres")]
-            Inner::Postgres(repositories) => repositories.references()?.add(from, to, role).await,
-            #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => {
-                repositories.run(true, |r| r.references()?.add(from, to, role))
-            }
-        }
+        row_feature!(self, write, references.add(from, to, role))
     }
 
     /// The rows that point at `row`, as the reader reads, at most `limit`.
@@ -1277,26 +1220,12 @@ impl<C: PgCore> StoreReferences<'_, '_, C> {
         row: &RowRef,
         limit: Option<u32>,
     ) -> Result<super::rowfeatures::Backlinks, Error> {
-        match &self.0.inner {
-            #[cfg(feature = "postgres")]
-            Inner::Postgres(repositories) => {
-                repositories.references()?.referenced_by(row, limit).await
-            }
-            #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => {
-                repositories.run(false, |r| r.references()?.referenced_by(row, limit))
-            }
-        }
+        row_feature!(self, read, references.referenced_by(row, limit))
     }
 
     /// The references `row` holds, as the reader reads.
     pub async fn of(&self, row: &RowRef) -> Result<Vec<Reference>, Error> {
-        match &self.0.inner {
-            #[cfg(feature = "postgres")]
-            Inner::Postgres(repositories) => repositories.references()?.of(row).await,
-            #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => repositories.run(false, |r| r.references()?.of(row)),
-        }
+        row_feature!(self, read, references.of(row))
     }
 }
 
@@ -1312,19 +1241,11 @@ impl<C: PgCore> StoreAttachments<'_, '_, C> {
         expires_in: Option<Duration>,
     ) -> Result<(Attachment, Option<Upload>), Error> {
         let bucket = bucket.into();
-        match &self.0.inner {
-            #[cfg(feature = "postgres")]
-            Inner::Postgres(repositories) => {
-                repositories
-                    .attachments()?
-                    .begin(input, bucket, expires_in)
-                    .await
-            }
-            #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => repositories.run(true, |r| {
-                ready(async { r.attachments()?.begin(input, bucket, expires_in).await })
-            }),
-        }
+        row_feature!(
+            self,
+            async_write,
+            attachments.begin(input, bucket, expires_in)
+        )
     }
 
     /// Checks an upload's bytes and makes the file ready.
@@ -1334,40 +1255,17 @@ impl<C: PgCore> StoreAttachments<'_, '_, C> {
         bucket: impl Into<AttachmentBucketRef<'b>>,
     ) -> Result<Attachment, Error> {
         let bucket = bucket.into();
-        match &self.0.inner {
-            #[cfg(feature = "postgres")]
-            Inner::Postgres(repositories) => {
-                repositories.attachments()?.complete(file, bucket).await
-            }
-            #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => repositories.run(true, |r| {
-                ready(async { r.attachments()?.complete(file, bucket).await })
-            }),
-        }
+        row_feature!(self, async_write, attachments.complete(file, bucket))
     }
 
     /// The files of `row`.
     pub async fn list(&self, row: &RowRef) -> Result<Vec<Attachment>, Error> {
-        match &self.0.inner {
-            #[cfg(feature = "postgres")]
-            Inner::Postgres(repositories) => repositories.attachments()?.list(row).await,
-            #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => {
-                repositories.run(false, |r| r.attachments()?.list(row))
-            }
-        }
+        row_feature!(self, read, attachments.list(row))
     }
 
     /// Files a file onto another row.
     pub async fn file(&self, input: &FileOnto) -> Result<Attachment, Error> {
-        match &self.0.inner {
-            #[cfg(feature = "postgres")]
-            Inner::Postgres(repositories) => repositories.attachments()?.file(input).await,
-            #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => {
-                repositories.run(true, |r| r.attachments()?.file(input))
-            }
-        }
+        row_feature!(self, write, attachments.file(input))
     }
 }
 
@@ -1399,6 +1297,21 @@ macro_rules! on_table {
 }
 
 impl StoreRepository<'_, PoolTransaction<'_>> {
+    /// Lock the matching row without fetching a large member. SQLite's
+    /// writer is held before the first read.
+    pub(crate) async fn find_one_for_update_excluding(
+        &self,
+        filter: &Values,
+        excluded: &str,
+    ) -> Result<Option<Values>, Error> {
+        on_table!(self, false, |r| r.find_one_excluding(
+            Some(filter),
+            &FindOptions::default(),
+            excluded,
+            true
+        ))
+    }
+
     /// The first matching row, locked for a read-modify-write in this
     /// transaction. SQLite already holds its writer before the first read.
     pub(crate) async fn find_one_for_update(
@@ -1415,147 +1328,16 @@ impl StoreRepository<'_, PoolTransaction<'_>> {
 }
 
 impl<C: PgClient> StoreRepository<'_, C> {
-    /// The live row whose key is `key`; [`Error::NotFound`] when none.
-    pub async fn get_one(&self, key: &Value) -> Result<Values, Error> {
-        on_table!(self, false, |r| r.get_one(key))
-    }
+    repository_methods!(store);
 
-    /// The first row `filter` finds, or none.
-    pub async fn find_one(
+    pub(crate) async fn find_one_excluding(
         &self,
         filter: Option<&Values>,
         options: &FindOptions,
+        excluded: &str,
     ) -> Result<Option<Values>, Error> {
-        on_table!(self, false, |r| r.find_one(filter, options))
-    }
-
-    /// The rows `filter` finds.
-    pub async fn find_many(
-        &self,
-        filter: Option<&Values>,
-        options: &FindOptions,
-    ) -> Result<Found<Values>, Error> {
-        on_table!(self, false, |r| r.find_many(filter, options))
-    }
-
-    /// A page of the rows `filter` finds.
-    pub async fn find_page(
-        &self,
-        filter: Option<&Values>,
-        options: &PageOptions,
-    ) -> Result<RowPage<Values>, Error> {
-        on_table!(self, false, |r| r.find_page(filter, options))
-    }
-
-    /// How many live rows `filter` finds.
-    pub async fn count(&self, filter: Option<&Values>) -> Result<u64, Error> {
-        on_table!(self, false, |r| r.count(filter))
-    }
-
-    /// Inserts a row.
-    pub async fn create_one(&self, input: &Values) -> Result<Values, Error> {
-        on_table!(self, true, |r| r.create_one(input))
-    }
-
-    /// Sets the members `update` sets on the live row whose key is `key`.
-    pub async fn update_one(
-        &self,
-        key: &Value,
-        update: &Values,
-        options: &WriteOptions,
-    ) -> Result<Values, Error> {
-        on_table!(self, true, |r| r.update_one(key, update, options))
-    }
-
-    /// Refuses a caller who may not change whom the row whose key is `key`
-    /// is shared with (#1360); `include_deleted` asks it of a row in the
-    /// trash too.
-    pub(crate) async fn require_share(
-        &self,
-        key: &Value,
-        include_deleted: bool,
-    ) -> Result<(), Error> {
-        on_table!(self, false, |r| r.require_share(key, include_deleted))
-    }
-
-    /// What the caller may do with the row whose key is `key` (#1400).
-    pub(crate) async fn access(&self, key: &Value) -> Result<super::RowAccess, Error> {
-        on_table!(self, false, |r| r.access(key))
-    }
-
-    /// Refuses a caller who has not what `need` asks of the row whose key is
-    /// `key`.
-    pub(crate) async fn require_reach(
-        &self,
-        key: &Value,
-        need: super::AudienceNeed,
-    ) -> Result<(), Error> {
-        on_table!(self, false, |r| r.require_reach(key, need))
-    }
-
-    /// Sets the members `update` sets on the live rows `filter` finds.
-    pub async fn update_many(
-        &self,
-        filter: Option<&Values>,
-        update: &Values,
-    ) -> Result<u64, Error> {
-        on_table!(self, true, |r| r.update_many(filter, update))
-    }
-
-    /// Deletes the live row whose key is `key`.
-    pub async fn delete_one(&self, key: &Value, options: &WriteOptions) -> Result<(), Error> {
-        on_table!(self, true, |r| r.delete_one(key, options))
-    }
-
-    /// Restores the deleted row whose key is `key`, setting `patch`'s
-    /// members, and answers it (#1042, #1360).
-    pub async fn restore(
-        &self,
-        key: &Value,
-        patch: &Values,
-        options: &WriteOptions,
-    ) -> Result<Values, Error> {
-        on_table!(self, true, |r| r.restore(key, patch, options))
-    }
-
-    /// Removes the row whose key is `key`, deleted or not.
-    pub async fn hard_delete_one(&self, key: &Value) -> Result<(), Error> {
-        on_table!(self, true, |r| r.hard_delete_one(key))
-    }
-
-    /// Runs `operation` of the behavior under `member` on the row `key`
-    /// through the core (D103).
-    pub async fn operation(
-        &self,
-        member: &str,
-        operation: &str,
-        key: &Value,
-        params: &Value,
-        options: &WriteOptions,
-    ) -> Result<Value, Error> {
-        on_table!(self, true, |r| r
-            .operation(member, operation, key, params, options))
-    }
-
-    /// Runs `operation` of the behavior under `member` on the table as a
-    /// whole (D104).
-    pub async fn table_operation(
-        &self,
-        member: &str,
-        operation: &str,
-        params: &Value,
-    ) -> Result<Value, Error> {
-        on_table!(self, true, |r| r.table_operation(member, operation, params))
-    }
-
-    /// Runs a due deadline of a row of the table through the behaviors' core
-    /// (D103, #622), spending `claim` in the same unit when given.
-    pub async fn run_deadline(
-        &self,
-        deadline: &Value,
-        claim: Option<DeadlineClaim>,
-    ) -> Result<DeadlineRun, Error> {
-        on_table!(self, true, |r| r.run_deadline(deadline, claim))
+        on_table!(self, false, |r| r
+            .find_one_excluding(filter, options, excluded, false))
     }
 }
 
@@ -1740,6 +1522,26 @@ impl StoreGrants {
             StoreGrants::Postgres(grants) => StoreGrants::Postgres(grants.admitting_runs()),
             #[cfg(feature = "sqlite")]
             StoreGrants::Sqlite(grants) => StoreGrants::Sqlite(grants.admitting_runs()),
+        }
+    }
+
+    /// Authenticate on the same system repositories as the run and its
+    /// permissions. In particular, never check out a second pool client
+    /// while the caller holds the tenant transaction.
+    pub(crate) async fn authenticate_as<C: PgClient>(
+        &self,
+        system: &StoreRepositories<'_, C>,
+        token: &str,
+    ) -> Result<Principal, ApiError> {
+        match (self, &system.inner) {
+            #[cfg(feature = "postgres")]
+            (Self::Postgres(grants), Inner::Postgres(repos)) => grants.grant_as(repos, token).await,
+            #[cfg(feature = "sqlite")]
+            (Self::Sqlite(grants), Inner::Sqlite(repos, _)) => {
+                repos.run(false, |r| Ok(grants.grant_as(r, token)))?
+            }
+            #[cfg(all(feature = "sqlite", feature = "postgres"))]
+            _ => Err(ApiError::internal("grant authenticator and store disagree")),
         }
     }
 

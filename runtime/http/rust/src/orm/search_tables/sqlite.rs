@@ -30,61 +30,20 @@
 //! runs a search on a reading connection of the file, off the caller's
 //! thread.
 
-use std::sync::Arc;
-
-#[cfg(feature = "server")]
-use axum::extract::{Request, State};
-#[cfg(feature = "server")]
-use axum::response::{IntoResponse, Response};
-#[cfg(feature = "server")]
-use axum::routing::any;
-#[cfg(feature = "server")]
-use axum::{Json, Router};
-#[cfg(feature = "server")]
-use http::{Method, StatusCode};
 use rusqlite::Connection;
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
-use super::ranking::{bound, page_of, rank_fts, write_index_row, FtsInput, SearchRows};
-#[cfg(feature = "server")]
-use super::shared::request_of;
+use super::ranking::{bound, write_index_row};
+use super::read::embeddings_refused;
 use super::shared::{search_sources_of, source_is_tenant_scoped, text_of};
 use super::{
-    fts_query, search_plan, search_tool_request, Indexed, SearchIndexing, SearchOptions,
-    SearchRequest, SearchResult, SearchableDefinition,
+    search_tool_request, Indexed, SearchIndexing, SearchOptions, SearchRequest, SearchResult,
 };
-#[cfg(feature = "server")]
-use crate::auth::Authenticator;
 use crate::auth::Principal;
-use crate::orm::rowfeatures::sqlite::now;
 use crate::orm::rowfeatures::Sql;
-use crate::orm::sqlite::{query_rows, Repositories, Tables};
-use crate::orm::{AccessCaller, Bound, Definition, Error};
-#[cfg(feature = "server")]
-use crate::response::error_response;
-use crate::uuid62::parse_uuid;
-use crate::ApiError;
-
-/// The refusal of embeddings on SQLite.
-fn embeddings_refused(what: &str) -> String {
-    format!("{what}: embeddings re-rank and are stored on Postgres alone; a search on SQLite and D1 ranks by its words (D186)")
-}
-
-/// Appends `value` to `args` and answers its placeholder.
-fn param(args: &mut Vec<Bound>, value: Value) -> String {
-    args.push(bound(value));
-    format!("?{}", args.len())
-}
-
-/// A SQLite connection as a search's statements run on it, each traced
-/// where the session asks.
-struct SqliteRows<'a>(&'a Connection);
-
-impl SearchRows for SqliteRows<'_> {
-    async fn rows(&self, sql: &str, args: &[Bound]) -> Result<Vec<Vec<Value>>, Error> {
-        query_rows(self.0, sql, args)
-    }
-}
+use crate::orm::run::finish as now;
+use crate::orm::sqlite::{query_rows, Repositories, SqliteClient, Tables};
+use crate::orm::{Definition, Error, Session};
 
 /// Searches every `@searchable` table as `principal` on SQLite (D155,
 /// D186), as the Postgres `search_tables` answers: the rows that hold
@@ -101,147 +60,13 @@ pub fn search_tables(
     request: &SearchRequest,
     options: &SearchOptions,
 ) -> Result<SearchResult, Error> {
-    let (limit, offset) = page_of(request)?;
-    let plan = search_plan(&request.q);
-    // A query with no term to hold matches nothing; a vector, which
-    // would rank it, is refused below.
-    if plan.all.is_empty() && request.vector.is_none() {
-        return Ok(SearchResult::default());
-    }
-    let definition = repositories.definition();
-    let caller = AccessCaller::of(principal);
-    let connection = repositories.connection();
-    let db = Repositories::new(connection, definition)?
-        .with_session(repositories.session().clone())
-        .with_access(caller.clone());
-    let all = search_sources_of(definition);
-    for table in request.tables.iter().flatten() {
-        if !all.iter().any(|(name, _)| name == table) {
-            return Err(Error::Invalid(format!(
-                "search_tables: {table} is no @searchable table"
-            )));
-        }
-    }
-    let sources: Vec<(&str, &SearchableDefinition)> = all
-        .iter()
-        .copied()
-        .filter(|(table, _)| {
-            if request
-                .tables
-                .as_ref()
-                .is_some_and(|tables| !tables.iter().any(|t| t == table))
-            {
-                return false;
-            }
-            match options.permissions.get(*table) {
-                Some(permission) => principal.is_some_and(|p| p.permissions.contains(permission)),
-                None => true,
-            }
-        })
-        .collect();
-    let Some((_, first)) = sources.first() else {
-        return Ok(SearchResult::default());
-    };
-    if request.vector.is_some() {
-        return Err(Error::Invalid(embeddings_refused("search_tables")));
-    }
-    if options.embeddings.is_some() {
-        return Err(Error::Definition(embeddings_refused("search_tables")));
-    }
-    let Some(phrases) = fts_query(&plan) else {
-        return Ok(SearchResult::default());
-    };
-    let mut args: Vec<Bound> = Vec::new();
-    let mut conditions = Vec::new();
-    // The tables: for a caller with grants, each through its repository's
-    // conditions for that caller, an EXISTS back to its rows.
-    if caller.grants.is_none() {
-        let names: Vec<String> = sources
-            .iter()
-            .map(|(t, _)| param(&mut args, Value::from(*t)))
-            .collect();
-        conditions.push(format!("si.source_table IN ({})", names.join(", ")));
-    } else {
-        let mut branches = Vec::new();
-        for (table, d) in &sources {
-            let kept = db.table(table)?.conditions(&mut args)?;
-            if kept.len() == 1 && kept[0] == "FALSE" {
-                continue;
-            }
-            let name = param(&mut args, Value::from(*table));
-            let mut every = vec![format!("{}.{} = si.source_key", d.table, d.key)];
-            every.extend(kept);
-            branches.push(format!(
-                "(si.source_table = {name} AND EXISTS (SELECT 1 FROM {} WHERE {}))",
-                d.table,
-                every.join(" AND ")
-            ));
-        }
-        if branches.is_empty() {
-            return Ok(SearchResult::default());
-        }
-        conditions.push(format!("({})", branches.join(" OR ")));
-    }
-    // The caller's audience, on the index row's copy of each row's.
-    conditions.extend(super::index_conditions(
-        definition,
-        &caller,
-        sources.iter().copied(),
-        &mut args,
-        |tables, args| {
-            let names: Vec<String> = tables
-                .iter()
-                .map(|table| param(args, Value::from(*table)))
-                .collect();
-            format!("si.source_table IN ({})", names.join(", "))
-        },
-    )?);
-    if let Some(scope) = &request.scope {
-        let mut forms: Vec<String> = Vec::new();
-        for value in scope {
-            let mut add = |form: String| {
-                if !forms.contains(&form) {
-                    forms.push(form);
-                }
-            };
-            add(value.clone());
-            if let Some(uuid) = parse_uuid(value) {
-                add(uuid.hyphenated().to_string());
-            }
-        }
-        let placeholders: Vec<String> = forms
-            .into_iter()
-            .map(|form| param(&mut args, Value::String(form)))
-            .collect();
-        conditions.push(format!("si.scope IN ({})", placeholders.join(", ")));
-    }
-    if sources
-        .iter()
-        .any(|(table, d)| source_is_tenant_scoped(definition, table, d))
-    {
-        if let Some(tc) = repositories.session().tenant.as_ref() {
-            let p = param(&mut args, Value::String(tc.tenant_id().to_owned()));
-            conditions.push(format!("si.\"tenant_id\" = {p}"));
-        } else if !repositories.session().system_bypass {
-            return Err(Error::NoTenant(
-                "tenant context is required for search_tables".to_owned(),
-            ));
-        }
-    }
-    let ranked = now(rank_fts(
-        &SqliteRows(connection),
-        FtsInput {
-            source: first,
-            phrases: &phrases,
-            conditions,
-            args,
-            limit,
-            offset,
-        },
-    ))?;
-    Ok(ranked.into_result(offset, |table| {
-        all.iter().any(|(name, d)| *name == table && d.uuid)
-    }))
+    now(super::read::search(
+        &repositories.sql_host(),
+        repositories.definition(),
+        principal,
+        request,
+        options,
+    ))
 }
 
 /// Builds the index row of the row a `@searchable` declaration's queue
@@ -270,7 +95,7 @@ pub fn index_search(
     }
     let tenant_scoped = source_is_tenant_scoped(definition, &message.source_table, d);
     let written = now(write_index_row(
-        &SqliteRows(connection),
+        &SqliteClient::new(connection, &Session::default(), None),
         Sql::SQLITE,
         d,
         message,
@@ -354,147 +179,22 @@ pub fn call_search_tool(
     search_tables(repositories, principal, &request, options)
 }
 
-/// What [`search_routes`] serves from: the Postgres `SearchRoutes` over a
-/// SQLite file.
+/// The HTTP search route over these tables.
 #[cfg(feature = "server")]
-#[derive(Clone)]
-pub struct SearchRoutes {
-    /// The file and the database's definition.
-    pub tables: Tables,
-    /// Establishes the caller of a search: a session's user, a key's, a
-    /// grant's party (`access::sqlite::GrantAuthenticator`).
-    pub authenticator: Arc<dyn Authenticator>,
-    /// The path the route is at; `/api/search` unless set.
-    pub base: Option<String>,
-    /// The permissions each table's rows need; no embeddings on SQLite.
-    pub options: SearchOptions,
-}
+pub type SearchRoutes = super::dispatch::SearchRoutes<Tables>;
 
+/// Serve GET queries under the configured base, defaulting to /api/search.
 #[cfg(feature = "server")]
-impl SearchRoutes {
-    /// The route over `tables`, as `authenticator` establishes each
-    /// caller, at `/api/search`.
-    pub fn new(tables: Tables, authenticator: Arc<dyn Authenticator>) -> Self {
-        Self {
-            tables,
-            authenticator,
-            base: None,
-            options: SearchOptions::default(),
-        }
-    }
+pub fn search_routes(routes: SearchRoutes) -> axum::Router {
+    super::dispatch::router(routes)
 }
 
-/// The search route on a SQLite file (D155, #615), the Postgres
-/// `search_routes`' path and answers: `GET {base}?q&tables&scope&limit&offset`,
-/// the caller's search as `{ data: SearchResult }`; 401 with no caller,
-/// 400 for a request it cannot read, 405 for another method. A tenant's
-/// tables are searched in the tenant the request resolved (#923), and 403
-/// with none.
-#[cfg(feature = "server")]
-pub fn search_routes(routes: SearchRoutes) -> Router {
-    let base = routes
-        .base
-        .as_deref()
-        .unwrap_or("/api/search")
-        .trim_end_matches('/')
-        .to_owned();
-    Router::new()
-        .route(&base, any(serve))
-        .with_state(Arc::new(routes))
-}
-
-#[cfg(feature = "server")]
-async fn serve(State(routes): State<Arc<SearchRoutes>>, request: Request) -> Response {
-    match answer(routes, request).await {
-        Ok(response) => response,
-        Err(err) => error_response(err),
-    }
-}
-
-#[cfg(feature = "server")]
-async fn answer(routes: Arc<SearchRoutes>, request: Request) -> Result<Response, ApiError> {
-    let (parts, _) = request.into_parts();
-    if parts.method != Method::GET {
-        return Err(ApiError::method_not_allowed("search is a GET"));
-    }
-    let Some(principal) =
-        crate::auth::person_of_request(routes.authenticator.as_ref(), &parts).await?
-    else {
-        return Err(ApiError::unauthorized("Authentication required"));
-    };
-    let request = request_of(&parts)?;
-    let tenant = crate::tenancy::tenant_of(&parts.extensions);
-    let database = Arc::clone(routes.tables.database());
-    let result = database
-        .read_async(move |connection| -> Result<SearchResult, ApiError> {
-            let mut repositories = Repositories::new(connection, routes.tables.definition()?)?;
-            if let Some(tenant) = tenant {
-                repositories = repositories.with_tenant(tenant);
-            }
-            Ok(search_tables(
-                &repositories,
-                Some(&principal),
-                &request,
-                &routes.options,
-            )?)
-        })
-        .await?;
-    Ok((StatusCode::OK, Json(json!({ "data": result }))).into_response())
-}
-
-/// Search as a tool of a generated router's MCP endpoint on a SQLite file
-/// (#617, #725), the Postgres `SearchTool`'s: [`search_mcp_tool`], each
-/// call run as the endpoint's caller over the file's repositories on a
-/// reading connection ([`call_search_tool`]), in the task's tenant (#923),
-/// which the tenant layer sets for the endpoint's request; a tenant's
-/// tables are not searched with none.
-///
-/// [`search_mcp_tool`]: super::search_mcp_tool
-#[derive(Clone)]
-pub struct SearchTool {
-    /// The file and the database's definition.
-    pub tables: Tables,
-    /// The permissions each table's rows need; no embeddings on SQLite.
-    pub options: SearchOptions,
-}
-
-#[async_trait::async_trait]
-impl crate::mcp::EndpointTool for SearchTool {
-    fn tool(&self) -> crate::mcp::Tool {
-        serde_json::from_value(super::search_mcp_tool()).expect("the search tool is a tool")
-    }
-
-    async fn call(
-        &self,
-        principal: &Principal,
-        arguments: &Map<String, Value>,
-    ) -> Result<crate::mcp::CallOutcome, crate::mcp::ToolError> {
-        let (tables, options) = (self.tables.clone(), self.options.clone());
-        let (principal, arguments) = (principal.clone(), arguments.clone());
-        let database = Arc::clone(tables.database());
-        let tenant = crate::tenancy::current_tenant();
-        let searched = database
-            .read_async(move |connection| -> Result<SearchResult, Error> {
-                let mut repositories = Repositories::new(connection, tables.definition()?)?;
-                if let Some(tenant) = tenant {
-                    repositories = repositories.with_tenant(tenant);
-                }
-                call_search_tool(&repositories, Some(&principal), &arguments, &options)
-            })
-            .await;
-        match searched {
-            Ok(result) => Ok(crate::mcp::CallOutcome::Result(json!(result))),
-            Err(Error::Invalid(message)) => Ok(crate::mcp::CallOutcome::Problem(
-                crate::response::problem_body(&ApiError::bad_request(message), None),
-            )),
-            Err(err) => Err(crate::mcp::ToolError::Failed(err.to_string().into())),
-        }
-    }
-}
+/// Search through the generated MCP endpoint.
+pub type SearchTool = super::dispatch::SearchTool<Tables>;
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::super::{fts_query, search_plan};
 
     #[test]
     fn each_term_with_a_letter_or_a_digit_is_a_quoted_phrase() {

@@ -207,7 +207,7 @@ mod pg {
         AccessCaller, Bound, Definition, Dialect, Error, FindOptions, OrderBy, Session, Values,
         ACCESS_GRANTS, ACCESS_ROLES,
     };
-    use super::super::pg::{index_as_system, PgRows};
+    use super::super::pg::index_as_system;
     use super::super::ranking::{bound, param, rank_index, scope_forms, RankInput, RankedIndex};
     #[cfg(feature = "server")]
     use super::super::shared::query_pairs;
@@ -223,6 +223,7 @@ mod pg {
     use crate::auth::Authenticator;
     use crate::auth::{GrantReach, Principal};
     use crate::civil::parse_rfc3339;
+    use crate::orm::postgres::PostgresClient;
     #[cfg(feature = "server")]
     use crate::response::error_response;
     #[cfg(feature = "server")]
@@ -1338,7 +1339,7 @@ mod pg {
             apply_tenant_local(index.client, &session).await?;
         }
         let ranked = rank_index(
-            &PgRows(index.client),
+            &PostgresClient::new(index.client, &Session::default(), None),
             &RankedIndex {
                 index: &env_def.index,
                 document: &env_def.document,
