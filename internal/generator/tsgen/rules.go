@@ -63,18 +63,18 @@ var repositoryMembers = []string{
 	"keyColumn", "audit", "decode", "read", "atomically", "cell", "ring", "open", "seal", "sealed",
 	"sealedUpdate", "setsEncrypted", "encode", "requireUser", "conditions", "group", "whereOf", "liveWhere",
 	"hasVersion", "versionMiss", "updateOneFenced", "deleteOneFenced", "hardDeleteOneFenced",
+	"encodedKey", "missingRow", "probeKey", "guardedKeyRows", "assertFences", "updateByKey", "deleteByKey",
 	"orderBy", "loaded", "nearestSettings", "stamped", "insertValue", "insertable", "importColumns", "insertOne",
 	"insertOrder", "insertTuples", "setClauses", "compareAs", "stamp", "uniqueKey", "expressionKey",
 	"keyColumns", "upsertStatement", "upsertDiffers", "upsertRow", "upsertPlan", "upsertBatch",
 	"upsertBatchStatement", "upsertKeyTexts", "matchUpserted", "upsertBatches", "heldRow", "rowsOfKeys", "resealed", "rulesHost",
 	"caller", "columnNamed", "ownedColumns", "coreOwn", "createColumns", "updateColumns",
 	"operationColumns", "nowColumns", "wireKey", "signalKey", "createThroughCore", "updateThroughCore", "deleteThroughCore",
-	"restoreThroughCore", "deletedCondition", "readWhere", "readOrder",
+	"restoreThroughCore", "coreWriteError", "deletedCondition", "readWhere", "readOrder",
 	"notFound", "keptNotFound", "namesAnother", "operate", "operateTable", "operateView", "operationStamps", "createdColumns", "recordsActor", "bindUses", "refuseOwnedUpdate", "refuseUpsert", "upsertInputs", "actor",
 	"clearActor", "runDeadline", "runChange", "runEvent", "refusePreconditions",
 	"viewer", "sees", "held", "accessConditions", "filterConditions", "reachFilter", "requireReach", "reachesRow", "requireCreatedReach", "grantCreatedTarget", "refuseHeldUpsert",
-	"wakeChanges",
-	"wakeSearch",
+	"wakeChangesAndSearch", "wakeSearch",
 	// A merge's rows and a table operation's answer under per-record
 	// access (D147, D156), and the documents a merge writes (#1348).
 	"peerOfType", "keepAnsweredRow", "repointDocuments",
@@ -87,17 +87,17 @@ var repositoryMembers = []string{
 	// Version fences and @versioned history readers (#655, D106).
 	"assertExpectedVersion", "throwVersionOrNotFound", "requireHistory", "historyColumns", "decodeHistoryImage", "historyTimestamp", "historyLimitOffset", "parseHistoryRecordedAt",
 	"resolveTenantForReadOrModify", "requireTenantForInsert",
-	"tenantConditionSql", "tenantAndSql", "tenantQualifiedAndSql",
+	"tenantConditionSql", "tenantAndSql", "tenantQualifiedAndSql", "tenantTail",
 	"withTenantTransaction", "keyRowsIncludesTenant",
 	// A tenant's row before a write that names it by its key alone (#923).
-	"requireTenantReach", "onReachedRow",
+	"requireTenantReach", "requireWriteReach", "onReachedRow",
 	// The levels of an @audience and its parent (#1324).
 	"unreached", "requireParents", "requireChange", "requireProposal", "holdsValues", "sharesAny", "shareRule",
 	// A link alone, the id that stands for the members, and whom an edit's
 	// mentions tell (#1360, #1348).
 	"linkAlone", "refuseLink", "refuseMembersId", "tellsMentions", "unheld",
 	// Tamper-evident hash-chained audit logs (#925).
-	"append", "verifyChain", "exportChain", "readChainEntries",
+	"append", "verifyChain", "exportChain", "readChainEntries", "chainDefinition", "auditPayload",
 }
 
 // ORMUse is a use of a behavior on a table as orm.ts writes it: ID, the
