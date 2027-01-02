@@ -94,9 +94,9 @@ func (d *apiDepsBuilder) clients() error {
 		call := apideps.Call{Service: name, Field: d.field(name)}
 		switch d.language {
 		case LangGo:
-			schema, err := d.LoadDependency(name)
+			schema, err := d.loadCalled(name)
 			if err != nil {
-				return fmt.Errorf("generator: load %s, which %s calls: %w", name, d.Config.Name, err)
+				return err
 			}
 			d.roots = append(d.roots, schema)
 			call.Module = d.Options.Naming.GoSDKModule(name)
@@ -117,6 +117,24 @@ func (d *apiDepsBuilder) clients() error {
 		d.Calls = append(d.Calls, call)
 	}
 	return nil
+}
+
+// loadCalled loads the schema of an API the service calls.
+func (r run) loadCalled(name string) (*ir.Schema, error) {
+	schema, err := r.LoadDependency(name)
+	if err != nil {
+		return nil, fmt.Errorf("generator: load %s, which %s calls: %w", name, r.Config.Name, err)
+	}
+	return schema, nil
+}
+
+// loadMemoryStore loads the schema of a memory store the service lists.
+func (r run) loadMemoryStore(name string) (*ir.Schema, error) {
+	schema, err := r.LoadDependency(name)
+	if err != nil {
+		return nil, fmt.Errorf("generator: load %s, a memory store %s lists: %w", name, r.Config.Name, err)
+	}
+	return schema, nil
 }
 
 func (d *apiDepsBuilder) stores() error {
@@ -171,9 +189,9 @@ func (d *apiDepsBuilder) definitions(store *apideps.MemoryStore) error {
 		if d.Options.LoadDependency == nil {
 			return nil
 		}
-		schema, err := d.LoadDependency(name)
+		schema, err := d.loadMemoryStore(name)
 		if err != nil {
-			return fmt.Errorf("generator: load %s, a memory store %s lists: %w", name, d.Config.Name, err)
+			return err
 		}
 		if store.Modules, err = d.goTypesClosure(schema); err != nil {
 			return err

@@ -56,7 +56,7 @@ from dataclasses import dataclass, field, replace
 from datetime import timedelta
 from typing import Any, Callable, Dict, Iterator, List, Mapping, Optional, Protocol, Sequence, Tuple, TypeVar, Union
 
-from .canonical import _civil_from_days, canonical_of, date_time_micros, uuid_canonical
+from .canonical import _civil_from_days, canonical_of, canonical_recorded_row, date_time_micros, uuid_canonical
 from .errors import NameTakenError, NotFoundError, VersionConflictError
 from .exactjson import dumps, loads, write_string
 from .storage import (
@@ -1186,6 +1186,13 @@ class _SqliteTx:
                     [self._a.graph, k.name, pin_list],
                 )
             ]
+
+    def recorded_images(self, kind: str, columns: Mapping[str, str], pins: Sequence[Pin]) -> List[str]:
+        """images, each column read by its class in columns: the layout keeps
+        the canonical JSON of the shape a row was written in, and a column
+        may have another class since."""
+        with _context(f"read {kind} history"):
+            return [canonical_recorded_row(columns, image) for image in self.images(kind, pins)]
 
     def _has_snapshot(self, id_sql: str) -> str:
         """The SQL that tells whether the commit whose id is id_sql has a

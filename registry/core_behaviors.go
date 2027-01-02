@@ -218,12 +218,12 @@ func TableCreatesRows(name string) bool {
 // tableOperationRows are the operations of a table as a whole whose answer
 // names one of the table's rows, by behavior and operation: the member of
 // the answer that holds it, an object whose key is the row's key in its
-// wire form, or null for none. The behaviors' core reads every row, so it
+// wire form, or null for none. A behavior's rule may read every row, so it
 // is each ORM that keeps such an answer to its caller under per-record
 // access (D156): it answers null there to a caller who may not read the
 // row, as for one no row answers. Aliased's resolve answers the row a name
-// names (D147), and Pool's pick the member it picks (D104), which is then
-// no member: pick does not choose again among the members the caller
+// names (D147), and Pool's pick the member it picks (D104), which it
+// chooses, as a read of the table would, among the members the caller
 // sees. An answer that lists rows (Calendar's findAvailability, Derived's
 // pulls, Payments' listPaymentActions, Lease's expireHolder) is none of
 // these. Per-behavior code, as tableCreatesRows is, until step 5 derives

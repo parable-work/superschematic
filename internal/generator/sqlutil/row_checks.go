@@ -39,6 +39,14 @@ type RowCheckColumn struct {
 	IgnoresCase bool `json:"ignoresCase,omitempty"`
 }
 
+// ComparesAs reports whether a comparison of c's column reads one of other's
+// the same way. Two kinds that compare with nothing are one to the database,
+// which asks both only whether they have a value: a model written before a
+// Generic.JSON column was of the kind presence names it json (#1260).
+func (c RowCheckColumn) ComparesAs(other RowCheckColumn) bool {
+	return c.Kind == other.Kind || !c.Kind.Compares() && !other.Kind.Compares()
+}
+
 // RowCheckOf returns the CHECK of a type's @check declaration over the
 // columns of its table: column finds the one that stores a field.
 func RowCheckOf(check *ir.CheckDef, column func(field string) (name, sqlType string, nullable, ok bool)) (*RowCheck, error) {
@@ -127,7 +135,7 @@ func (r *RowCheck) Or(after *RowCheck, nullable func(column string) bool) *RowCh
 		for _, name := range check.ColumnNames() {
 			how := check.Columns[name]
 			how.Nullable = nullable(name)
-			if other, both := columns[name]; both && other != how {
+			if other, both := columns[name]; both && (!how.ComparesAs(other) || how.IgnoresCase != other.IgnoresCase) {
 				return nil
 			}
 			columns[name] = how

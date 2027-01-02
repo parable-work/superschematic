@@ -932,6 +932,11 @@ type graphRuntime struct {
 	// importPermission is the permission a write that names a time needs
 	// (#1043); "" is none, and then no write takes a time.
 	importPermission string
+{{- if .GraphEpochs }}
+	// epochs are the epoch steps a read of an older commit's tree passes
+	// through, as JSON; "" is none.
+	epochs string
+{{- end }}
 
 	once    sync.Once
 	adapter *postgres.Adapter
@@ -946,7 +951,7 @@ func (r *graphRuntime) load() error {
 		if r.adapter, r.err = postgres.New(descriptor, postgres.Options{HistoryActorSetting: "{{ .Naming.HistoryActorSetting }}"}); r.err != nil {
 			return
 		}
-		if r.engine, r.err = engine.New(descriptor, nil, engine.Options{SchemaEpoch: r.schemaEpoch, SnapshotEvery: int(r.snapshotEvery), ImportPermission: r.importPermission}); r.err != nil {
+		if r.engine, r.err = engine.New(descriptor, nil, engine.Options{SchemaEpoch: r.schemaEpoch, SnapshotEvery: int(r.snapshotEvery), ImportPermission: r.importPermission{{ if .GraphEpochs }}, Epochs: json.RawMessage(r.epochs){{ end }}}); r.err != nil {
 			return
 		}
 		var d struct {

@@ -42,7 +42,7 @@ A step:
 | `subject` | string | The object the step changes, as a path (`table/order/column/total`). |
 | `statements` | array of strings | Complete SQL statements without trailing semicolons. The runner runs each with one call, in order. A statement may contain semicolons inside a dollar-quoted body. The array may be empty: the step changes nothing and carries its hazards, and the runner logs it like any other. |
 | `transactional` | boolean | Whether the step runs in one transaction. |
-| `recovery` | array of strings | Absent unless `transactional` is false. Statements to run before a step that started and did not finish is run again. |
+| `recovery` | array of strings | Absent unless `transactional` is false. Statements to run before a step that started and did not finish is run again. After the step's first statement failed they leave the schema as the step found it. |
 | `foreignKeysOff` | boolean | SQLite only, absent when false. Run the step with foreign key enforcement off and check every foreign key before the commit. Only plans written before D27's amendment on foreign keys set it: the compiler now writes every SQLite step to run with enforcement on, a rebuild deferring the checks to its commit with `PRAGMA defer_foreign_keys = ON` as its first statement. D1 cannot turn enforcement off, and its driver refuses a plan that sets it. |
 | `hazards` | array | The step's hazards: `id`, `class`, `subject`, `reader`, `reason`. Informational to the runner, but for each `class` on a widen-only run (Widen-only, below). |
 
@@ -327,6 +327,17 @@ on D1):
      whatever of it is still wanted is in the new plan. Once a contract
      step has started, the database no longer holds the expanded model:
      refuse, and say to finish the old plan;
+   - another plan is in progress, its `plan_phase` is empty and no step of
+     it has a log row, and the row's `model_hash` is this plan's `from`:
+     this plan replaces it (#1256). A transactional step commits with its
+     log row, and any other writes its row before it runs and loses it only
+     when it is taken back (step 7), so a plan with no row changed nothing,
+     as one whose first step existing rows refused.
+     Say so, naming the old plan, and go on as for a plan with none in
+     progress. A plan whose `from` and `to` are both the applied model has
+     no steps, and ends with no plan in progress. On SQLite, where runs take
+     turns by the step, a run whose plan was replaced before its first step
+     stops and says that its plan is no longer in progress;
    - another plan is in progress: refuse, naming it and its phase. A plan
      whose `plan_phase` is `expand` has no expanded model recorded, so no
      plan supersedes it;
@@ -368,12 +379,24 @@ on D1):
      statement on its own, `RESET lock_timeout`, and set `finished_at`.
      The recovery runs under the lock timeout too, since dropping an index
      waits for locks as building one does.
+   - A step that is not transactional is taken back when the rows refuse it:
+     its first statement fails with a SQLSTATE of class `22` or `23`, as
+     `CREATE UNIQUE INDEX CONCURRENTLY` does over duplicates, and no other
+     step of its phase has a log row. The runner runs `recovery` at once,
+     which drops the invalid index, and deletes the step's log row, so the
+     database is as the phase found it and another plan may take this one's
+     place (step 4). The run still stops with the step's error. The row
+     stays when an earlier run started the step, when a statement of it has
+     run, when it has no `recovery`, and when the recovery fails. So does
+     that of a step that failed for any other reason: an index whose name is
+     taken is not the step's to drop.
    - A lock timeout (Postgres SQLSTATE `55P03`, SQLite `SQLITE_BUSY`)
      rolls the step back and retries it after 1, 2, 4, 8 and 16 seconds,
      then fails. A SQLite connection waits 5 seconds for a lock
      (`busy_timeout`) before it reports `SQLITE_BUSY`.
    - Any other error stops the run. The plan stays in progress; the next
-     `apply` of the same plan resumes at that step. The error names the
+     `apply` of the same plan resumes at that step, and while no step of it
+     has a log row another plan may replace it (step 4). The error names the
      step's index, subject and the statement that failed.
 8. When the last expand step finishes and the plan has contract steps:
    when the plan has `expanded`, set `plan_phase` to `expanded`,

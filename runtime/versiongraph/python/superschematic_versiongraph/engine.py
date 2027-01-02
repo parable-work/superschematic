@@ -51,7 +51,14 @@ from datetime import timedelta
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple, TypeVar, Union, cast
 
 from . import run as _core_run
-from .canonical import CanonicalError, date_time_micros, micros_date_time, uuid_canonical
+from .canonical import (
+    CanonicalError,
+    canonical_recorded_row,
+    canonical_row,
+    date_time_micros,
+    micros_date_time,
+    uuid_canonical,
+)
 from .contract import Finding
 from .errors import (
     EntityNotFoundError,
@@ -333,7 +340,50 @@ class _KindRoles:
     version: str
     #: Set for a kind that keeps the released tree's rows in a table of its
     #: own (D139), which release rewrites; "" for a kind that keeps none.
-    released_table: str = ""
+    released_table: str
+    #: Each declared column's value class.
+    columns: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class _EpochStep:
+    """One of the graph's epoch steps, as the engine reads it. columns are,
+    by kind, the classes to read a history image by when this is the first
+    step above its epoch (see _step_back)."""
+
+    epoch: int
+    columns: Mapping[str, Mapping[str, str]]
+
+
+def _step_back(after: Mapping[str, str], transforms: Sequence[Dict[str, Any]]) -> Mapping[str, str]:
+    """Gives each column of a row, before transforms, the class of the column
+    its value is in after them: a renamed column has its new name's class,
+    whatever column has its old name since, so an image has one form for
+    every step above it to name (#1254). A column the transforms drop, or
+    leave in one after lacks, has none. It reads each constant the transforms
+    write, a fill's value or a map's new one, by the class its column has
+    there, so a later step finds it in the form it finds an image's value
+    in."""
+    before = dict(after)
+
+    def recorded(column: str, value: Any) -> Any:
+        return loads(canonical_recorded_row(before, dumps({column: value})))[column]
+
+    for t in reversed(transforms):
+        if "drop" in t:
+            before.pop(t["drop"]["column"], None)
+        elif "rename" in t:
+            to = before.get(t["rename"]["to"])
+            if to is None:
+                before.pop(t["rename"]["from"], None)
+            else:
+                before[t["rename"]["from"]] = to
+        elif "fill" in t:
+            t["fill"]["value"] = recorded(t["fill"]["column"], t["fill"]["value"])
+        else:
+            for pair in t["map"]["values"]:
+                pair[1] = recorded(t["map"]["column"], pair[1])
+    return before
 
 
 @dataclass(frozen=True)
@@ -486,7 +536,9 @@ class Engine:
         parsed = json.loads(text)
         self._descriptor = text
         self._kinds = [
-            _KindRoles(k["kind"], k["key"], k["id"], k["tombstone"], k["version"], k.get("releasedTable") or "")
+            _KindRoles(
+                k["kind"], k["key"], k["id"], k["tombstone"], k["version"], k.get("releasedTable") or "", k["columns"]
+            )
             for k in parsed["kinds"]
         ]
         # Whether any kind keeps a released table.
@@ -495,7 +547,7 @@ class Engine:
         self._storage = storage
         self._schema_epoch = schema_epoch
         self._epochs = "[]"
-        self._steps: List[int] = []
+        self._steps: List[_EpochStep] = []
         if epochs is not None:
             epochs_text = epochs if isinstance(epochs, str) else json.dumps(epochs)
             _core_run(
@@ -506,8 +558,14 @@ class Engine:
                 + epochs_text
                 + f',"from":{schema_epoch},"to":{schema_epoch},"tree":{{}}}}',
             )
-            self._epochs = epochs_text
-            self._steps = [int(step["epoch"]) for step in json.loads(epochs_text)]
+            # After the last step a row has the descriptor's columns, so the
+            # steps are read from the last to the first.
+            steps = loads(epochs_text)
+            columns = {k.name: k.columns for k in self._kinds}
+            for step in reversed(steps):
+                columns = {kind: _step_back(after, step["kinds"].get(kind, [])) for kind, after in columns.items()}
+                self._steps.insert(0, _EpochStep(int(step["epoch"].text), columns))
+            self._epochs = dumps(steps)
         self._walk_ceiling = walk_ceiling if walk_ceiling > 0 else DEFAULT_WALK_CEILING
         self._snapshot_every = snapshot_every if snapshot_every > 0 else DEFAULT_SNAPSHOT_EVERY
         # The permission a write that names a time needs; None for none, and
@@ -1023,13 +1081,19 @@ class Engine:
                 commits = tx.ref_commits(line.id, line.head, self._walk_ceiling)
                 patches = tx.entity_patches([c.id for c in commits], kind, key)
                 # The row versions the patches pin, read from history: each
-                # is the entity's row in its commit's tree.
-                pins = [Pin(p.entity_id, p.entity_version) for p in patches if p.operation != "DELETE"]
-                images: Dict[Tuple[str, int], str] = {}
-                if pins:
-                    for image in tx.images(kind, pins):
+                # is the entity's row in its commit's tree, read by that
+                # commit's epoch, those with the same step first above them
+                # together.
+                steps = {c.id: self._step_above(c.schema_epoch) for c in commits}
+                pins: Dict[int, List[Pin]] = {}
+                for p in patches:
+                    if p.operation != "DELETE":
+                        pins.setdefault(steps[p.commit], []).append(Pin(p.entity_id, p.entity_version))
+                images: Dict[Tuple[int, str, int], str] = {}
+                for step, want in sorted(pins.items()):
+                    for image in self._read_images(tx, step, kind, want):
                         r = self._read_row(roles, image)
-                        images[(r.id, r.version)] = image
+                        images[(step, r.id, r.version)] = image
                 by_commit = {p.commit: p for p in patches}
                 for commit in commits:
                     patch = by_commit.get(commit.id)
@@ -1039,7 +1103,7 @@ class Engine:
                     # history no longer holds.
                     held = None
                     if patch.operation != "DELETE":
-                        held = images.get((patch.entity_id, patch.entity_version))
+                        held = images.get((steps[commit.id], patch.entity_id, patch.entity_version))
                     if held is None:
                         changes.append(EntityChange(commit, patch.operation))
                         continue
@@ -1267,14 +1331,22 @@ class Engine:
         _apply_patches(r.pins, nearest)
         return r
 
+    def _step_above(self, epoch: int) -> int:
+        """The index of the first epoch step above epoch, or how many steps
+        there are when none is. Every step is at most the engine's epoch."""
+        return next((i for i, step in enumerate(self._steps) if step.epoch > epoch), len(self._steps))
+
     def _transforms_between(self, from_epoch: int, to_epoch: int) -> bool:
         """Whether an epoch step lies above from_epoch and at most to_epoch:
         whether a row written at from_epoch reads differently at to_epoch."""
-        return any(from_epoch < step <= to_epoch for step in self._steps)
+        return self._step_above(from_epoch) < self._step_above(to_epoch)
 
     def _upgrade(self, tree: Tree, from_epoch: int) -> Tree:
         """A tree of rows written at from_epoch, as the engine's epoch reads
-        them, through every epoch step between."""
+        them, through every epoch step between. The rows it takes are as
+        history recorded them, so each is then read by its kind's columns: a
+        renamed column has its new column's class, and a row the steps leave
+        in another shape is SchemaEpochError."""
         if not self._transforms_between(from_epoch, self._schema_epoch):
             return tree
         output = self._run(
@@ -1287,7 +1359,17 @@ class Engine:
             + _tree_json(tree)
             + "}",
         )
-        return _decode_tree(output["tree"])
+        upgraded = _decode_tree(output["tree"])
+        for kind, rows in upgraded.items():
+            columns = self._kind(kind).columns
+            try:
+                upgraded[kind] = [canonical_row(columns, row) for row in rows]
+            except ValueError as error:
+                raise SchemaEpochError(
+                    f"the epoch steps above {from_epoch} leave a {kind} row epoch {self._schema_epoch} "
+                    f"does not read: {error}"
+                ) from error
+        return upgraded
 
     def _stale(self, tx: Tx, commit: Optional[str]) -> bool:
         """Whether rows a commit pinned, or a ref's own rows written since
@@ -1300,8 +1382,18 @@ class Engine:
             return True
         return self._transforms_between(tx.read_commit(commit).schema_epoch, self._schema_epoch)
 
-    def _images(self, tx: Tx, pins: _PinSet) -> Tree:
-        """Reads the history image of every row version a pin set holds."""
+    def _read_images(self, tx: Tx, step: int, kind: str, pins: Sequence[Pin]) -> List[str]:
+        """Reads the history images of row versions of a kind that commits
+        pinned with step the first above their epoch (see _step_above): as
+        the kind's rows when no step is, and else as history recorded them,
+        each column by the class of the one the steps leave its value in."""
+        if step == len(self._steps):
+            return tx.images(kind, pins)
+        return tx.recorded_images(kind, self._steps[step].columns[kind], pins)
+
+    def _images(self, tx: Tx, pins: _PinSet, epoch: int) -> Tree:
+        """Reads the history image of every row version a pin set of a commit
+        of epoch holds (see _read_images)."""
         by_kind: Dict[str, List[Pin]] = {}
         for entry in pins.values():
             by_kind.setdefault(entry.kind, []).append(Pin(entry.entity_id, entry.entity_version))
@@ -1310,7 +1402,7 @@ class Engine:
             want = by_kind.get(k.name, [])
             if not want:
                 continue
-            images = tx.images(k.name, want)
+            images = self._read_images(tx, self._step_above(epoch), k.name, want)
             if len(images) != len(want):
                 raise HistoryMissingError(
                     "a row version a commit names is missing from history: "
@@ -1342,7 +1434,7 @@ class Engine:
                 f"the commit is from a newer schema epoch: commit {commit}, of epoch {r.epoch}, holds rows a "
                 f"commit of epoch {r.oldest} pinned, with an epoch step between them"
             )
-        tree = self._upgrade(self._images(tx, r.pins), r.epoch)
+        tree = self._upgrade(self._images(tx, r.pins, r.epoch), r.epoch)
         if commit and isinstance(tx, _Operation):
             tx.materialized[commit] = tree, r
         return tree, r

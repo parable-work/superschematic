@@ -154,34 +154,9 @@ type BehaviorOperation struct {
 	// Nulls are the parameters whose null is a value of its own, sorted
 	// (#1360): Tree's parent, whose null is the top. The input's type makes
 	// each optional, as it does a parameter that takes no null, and a server
-	// drops a null one of those: these it hands on.
+	// drops a null one of those: these it hands on. The fields say the same
+	// of themselves ([FieldDef.TakesNull]), those of a nested object too.
 	Nulls []string `json:"nulls,omitempty" yaml:"nulls,omitempty"`
-}
-
-// BehaviorNulls are the fields of the schema's input types whose null is a
-// value of its own ([BehaviorOperation.Nulls], #1360), by the input type's
-// name and then the field's. A generated type holds each so that absent,
-// null and a value stay three states.
-func (s *Schema) BehaviorNulls() map[string]map[string]bool {
-	out := map[string]map[string]bool{}
-	for _, set := range s.OperationSets {
-		for _, op := range set.Operations {
-			if op.BehaviorOperation == nil || len(op.BehaviorOperation.Nulls) == 0 {
-				continue
-			}
-			for _, arg := range op.Arguments {
-				if arg.Name != BehaviorInputArgument {
-					continue
-				}
-				fields := map[string]bool{}
-				for _, name := range op.BehaviorOperation.Nulls {
-					fields[name] = true
-				}
-				out[arg.TypeRef.Name] = fields
-			}
-		}
-	}
-	return out
 }
 
 // IsBehaviorOperations reports whether the set is @behaviorOperations,

@@ -925,6 +925,28 @@ pub fn access_read_filter(
     access_filter(definition, session, type_name, offset, false)
 }
 
+/// [`access_read_filter`] of a read across a table as its command's caller
+/// (#1260, the members Pool's pick chooses among): the rows the session's
+/// caller may read, and for a session that carries none, those the caller
+/// its behaviors run as may, a [`Session::caller`] or else the acting user.
+/// Empty when that is no one: a job's and the system actor's read answers
+/// every row, unless the session names a caller.
+pub fn access_rows_filter(
+    definition: &Definition,
+    session: &Session<'_>,
+    type_name: &str,
+    offset: usize,
+) -> Result<(Vec<String>, Vec<Value>), Error> {
+    let Some(table) = definition.tables.iter().find(|t| t.name == type_name) else {
+        return Ok((Vec::new(), Vec::new()));
+    };
+    let reads = Session {
+        access: session.ranges(definition, table),
+        ..session.clone()
+    };
+    access_filter(definition, &reads, type_name, offset, false)
+}
+
 /// [`access_read_filter`] of the rows the session's caller may write (#1360):
 /// at the edit level of a table with levels, as an update of a row is held.
 pub fn access_write_filter(
@@ -2932,7 +2954,9 @@ impl<'a> Plan<'a> {
         if let Some(default) = &column.default {
             return self.bind(default, column, "default").map(Some);
         }
-        if column.required && !column.auto && !column.key {
+        // The database gives a row with no UUID key one. Any other key is the
+        // caller's to give (#1260).
+        if column.required && !column.auto && !(column.key && column.uuid) {
             return Err(invalid(format!(
                 "create {}: {} is required",
                 self.table.name, column.name
@@ -5959,6 +5983,23 @@ mod tests {
             }}"#
         );
         Definition::parse(&json).expect("definition")
+    }
+
+    /// A create leaves only a UUID key to the database. Without any other, the
+    /// NOT NULL of the key's column answered a 500 (#1260).
+    #[test]
+    fn a_create_needs_a_key_that_is_no_uuid() {
+        let mut definition = postgres_upsert_definition(65_535);
+        let input = serde_json::json!({ "label": "L", "kind": "personal", "rotation": 0 });
+        let input = input.as_object().unwrap();
+        for uuid in [false, true] {
+            definition.tables[0].columns[0].uuid = uuid;
+            let session = Session::default();
+            let plan = Plan::new(&definition, &definition.tables[0], &session).expect("plan");
+            let refused = plan.insert_cells(input).err().map(|err| err.to_string());
+            let want = (!uuid).then(|| "create Category: id is required".to_owned());
+            assert_eq!(refused, want, "a key that is a UUID: {uuid}");
+        }
     }
 
     #[test]

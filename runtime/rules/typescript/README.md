@@ -58,7 +58,9 @@ const step = core.run(order, { caller: { subject: 'sam' }, now: Date.now(), requ
   rows whose own fields hold the values `equal` names, null for none, each
   with its rows of the sub-tables `tables` names (`rows`: `{ kind: 'rows',
   type, equal?, tables?, after?, limit }`, answered as a linked read is,
-  each row's `tables` by use id and table name, D104), or the one live row
+  each row's `tables` by use id and table name, D104), the same page of the
+  rows the command's caller may read alone (`rowsAsCaller`, a kind of its
+  own with the members of `rows`, #1260), or the one live row
   next before or after a value in the order of a use's owned field
   (`neighbor`: `{ kind: 'neighbor', type, useId, field, equal?, value, side,
   except? }`, answered as a linked read is, with one row or none, #1316),

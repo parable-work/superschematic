@@ -51,7 +51,7 @@ superschematic audit code                             # handlers, jobs and pages
 superschematic queries verify schemas/services/<db>   # whenever @query SQL or its tables change
 superschematic build-all schemas/services             # generate all layers in dependency order
 superschematic build --with-deps schemas/services/<svc>
-superschematic stack dev schemas/services/<stack>     # run stack locally with Docker Postgres
+superschematic stack dev --watch schemas/services/<stack> # run stack locally with Docker Postgres, applying each edit
 superschematic migrate plan schemas/services/<db> --from-ref origin/main
 ```
 

@@ -278,11 +278,14 @@ func (p sdkPrograms) runRust(t *testing.T, root, url string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	batchOpSDKFile(t, filepath.Join(sdk, "Cargo.toml"), string(manifest)+`
+	// A second run over the same root finds the manifest the first one left.
+	if !strings.Contains(string(manifest), "[dev-dependencies]") {
+		batchOpSDKFile(t, filepath.Join(sdk, "Cargo.toml"), string(manifest)+`
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt"] }
 
 `+testpaths.RustPatch(testpaths.Local(t), naming.Default()))
+	}
 	batchOpSDKFile(t, filepath.Join(sdk, "examples", "calls.rs"), p.rust)
 	batchOpSDKCommand(t, sdk, nil, cargo, "clippy", "--all-targets", "--", "-D", "warnings")
 	return batchOpSDKCommand(t, sdk, []string{p.env + "=" + url}, cargo, "run", "--quiet", "--example", "calls")

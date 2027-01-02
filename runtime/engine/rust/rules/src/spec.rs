@@ -159,9 +159,10 @@ pub struct FieldSpec {
     /// Whether every value of the field is an object or a list, and none a
     /// text: a store with no type for either keeps one as its JSON text,
     /// and its adapter gives the text, which a behavior that hands what a
-    /// value holds to a function reads (Formulas, #1314). A host gives it
-    /// for the types of a schema with formulas, unless it reads such a
-    /// value itself.
+    /// value holds to a function reads (Formulas, #1314), and one that
+    /// reads a member of it or merges into it (Retries, #1260). A host
+    /// gives it for the types of a schema with formulas and for the fields
+    /// a Retries names, unless it reads such a value itself.
     #[serde(default, skip_serializing_if = "is_false")]
     pub structured: bool,
     /// Whether the field is a `Secret<T>`, which no operation's result holds:

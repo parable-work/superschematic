@@ -90,36 +90,52 @@ func expandHome(path string) string {
 	return path
 }
 
-// TreeDigest returns a deterministic content digest of root.
-func TreeDigest(root string) string {
-	if info, err := os.Stat(root); err != nil || !info.IsDir() {
-		return "missing"
-	}
-	var entries []string
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+// WalkTree calls visit with each file TreeDigest covers of root, a link
+// among them, and its slash-separated path relative to root.
+func WalkTree(root string, visit func(path, rel string, d os.DirEntry) error) error {
+	return walkTree(root, hashSkipDirs, visit)
+}
+
+func walkTree(root string, skip map[string]bool, visit func(path, rel string, d os.DirEntry) error) error {
+	return filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if path == root {
 			return nil
 		}
-		if d.IsDir() && hashSkipDirs[d.Name()] {
-			return filepath.SkipDir
+		if d.IsDir() {
+			if skip[d.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
-		rel = filepath.ToSlash(rel)
+		return visit(path, filepath.ToSlash(rel), d)
+	})
+}
+
+// TreeDigest returns a deterministic content digest of root.
+func TreeDigest(root string) string {
+	return treeDigest(root, hashSkipDirs)
+}
+
+// treeDigest digests the files under root outside the directories skip names.
+func treeDigest(root string, skip map[string]bool) string {
+	if info, err := os.Stat(root); err != nil || !info.IsDir() {
+		return "missing"
+	}
+	var entries []string
+	err := walkTree(root, skip, func(path, rel string, d os.DirEntry) error {
 		if d.Type()&os.ModeSymlink != 0 {
 			target, err := os.Readlink(path)
 			if err != nil {
 				return err
 			}
 			entries = append(entries, "L "+rel+" "+target)
-			return nil
-		}
-		if d.IsDir() {
 			return nil
 		}
 		sum, err := fileSHA256(path)
@@ -212,6 +228,9 @@ type InputHasher struct {
 	repoRoot       string
 	serviceDigests map[string]string
 	serviceDirs    map[string]string
+	// shared are the digests base covers of the files every service reads
+	// (SharedInputs).
+	shared map[string]string
 	// surfaces are each service's hash without its calls, which HashAll
 	// fills and Recompute reads.
 	surfaces map[string]string
@@ -262,12 +281,13 @@ func NewInputHasher(services []buildplan.Service, cfg Config, names naming.Namin
 	}
 	names = names.OrDefault()
 	names.Deps = naming.DepsConfig{}
+	shared := SharedInputs(cfg.SchemasRoot, names)
 	var extra strings.Builder
 	for _, rel := range names.Cache.Inputs {
-		_, _ = fmt.Fprintf(&extra, "%s=%s;", rel, fileHashOrMissing(filepath.Join(repoRoot, filepath.FromSlash(rel))))
+		_, _ = fmt.Fprintf(&extra, "%s=%s;", rel, shared[filepath.Join(repoRoot, filepath.FromSlash(rel))])
 	}
-	workspace := fileHashOrMissing(filepath.Join(cfg.SchemasRoot, "package.json"))
-	lock := fileHashOrMissing(filepath.Join(cfg.SchemasRoot, "bun.lock"))
+	workspace := shared[filepath.Join(cfg.SchemasRoot, "package.json")]
+	lock := shared[filepath.Join(cfg.SchemasRoot, "bun.lock")]
 	base := fmt.Sprintf("%s|%s|%s|%s|%s|%s|schemas:%q|out:%q",
 		CacheVersion, cfg.ToolDigest, extra.String(), workspace, lock, ToolchainFingerprint(),
 		filepath.Base(cfg.SchemasRoot), filepath.ToSlash(output))
@@ -281,7 +301,7 @@ func NewInputHasher(services []buildplan.Service, cfg Config, names naming.Namin
 		byName[service.Name] = service
 	}
 	return &InputHasher{
-		config: cfg, base: base, repoRoot: repoRoot,
+		config: cfg, base: base, repoRoot: repoRoot, shared: shared,
 		serviceDigests: serviceDigests, serviceDirs: serviceDirs, services: byName,
 		cachedDepfiles: map[string]map[string][]byte{}, names: names, wholeNaming: namingDigest(names),
 	}

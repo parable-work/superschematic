@@ -193,10 +193,12 @@ func (b *builder) createInput() ir.TypeRef {
 }
 
 func (b *builder) updateInput() ir.TypeRef {
+	description := b.Field("description", "string", false, "What the endpoint is for; null for none.")
+	description.TakesNull = true
 	return b.AddType(ir.UpdateWebhookEndpointInputType, "What to change of a webhook endpoint; a member left out stays.", ir.RoleAPIInput,
 		b.Field("url", "string", false, "Where its deliveries are sent."),
 		b.Field("filter", jsonScalar, false, "The filter; null for every event the owner may see."),
-		b.Field("description", "string", false, "What the endpoint is for; null for none."),
+		description,
 	)
 }
 

@@ -2216,6 +2216,28 @@ impl Tx for FixedTx<'_> {
             .collect()
     }
 
+    /// [`Tx::images`], each column read by its class in `columns`: the layout
+    /// keeps the canonical JSON of the shape a row was written in, and a
+    /// column may have another class since.
+    async fn recorded_images(
+        &mut self,
+        kind: &str,
+        columns: &BTreeMap<String, String>,
+        pins: &[Pin],
+    ) -> Result<Vec<Value>, Error> {
+        self.images(kind, pins)
+            .await?
+            .iter()
+            .map(|image| {
+                let row = canonical::recorded_row_value(columns, image).map_err(|mut e| {
+                    e.message = format!("{kind} row: {}", e.message);
+                    Error::Canonical(e)
+                })?;
+                value_of(self.a.dialect, &row)
+            })
+            .collect()
+    }
+
     async fn read_commit(&mut self, id: &str) -> Result<Commit, Error> {
         let sql = format!(
             "SELECT {COMMIT_COLUMNS}, {} AS snapshot FROM {} AS c WHERE c.graph = ?1 AND c.id = ?2",

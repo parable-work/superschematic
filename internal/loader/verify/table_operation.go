@@ -51,7 +51,9 @@ import (
 // It writes TableOperation's Kind, Database, Type, Projection, Key,
 // Parents and Input, and keeps the row rule the decorator wrote, By and
 // OverridePermission. A data form that wrote one of the first otherwise
-// is refused, since what an operation does is its declaration's to say.
+// is refused, since what an operation does is its declaration's to say. It
+// marks the members of an update's and a restore's body whose null clears a
+// column (ir.FieldDef.TakesNull).
 func checkTableOperations(schema *ir.Schema, in Input, r *Result) {
 	type marked struct {
 		set *ir.OperationSet
@@ -120,6 +122,12 @@ func checkTableOperations(schema *ir.Schema, in Input, r *Result) {
 			checkTableOperation(schema, db, in, reg, set, op, r)
 		}
 	}
+	// The importer's operations take no request's body, and mark nothing.
+	marking := make([]*ir.FieldDef, len(ops))
+	for i, m := range ops {
+		marking[i] = m.op
+	}
+	markNulls(schema, db, marking)
 }
 
 // CheckTableOperations is the @tableOperation part of Run on its own, for

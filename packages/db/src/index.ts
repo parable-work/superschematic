@@ -53,6 +53,9 @@ export type {
   SchemaClass,
   TableField,
   VersionedOptions,
+  VersionGraphEpochStep,
+  VersionGraphEpochTransform,
+  VersionGraphEpochValue,
   VersionGraphOptions,
   VersionGraphReceiptsOptions,
 } from "./decorators";

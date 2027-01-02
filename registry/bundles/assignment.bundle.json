@@ -1,6 +1,6 @@
 {
   "name": "Assignment",
-  "description": "Whom a row is assigned to (D104): Seats with one seat, assignee, that seats one subject at most and refuses a take while it is full, so a caller assigns an unassigned row to itself and leaves it, and a caller holding assign seats or unseats another. A Workflow transition's or a StateRules state's by names the seat as seat:assignee. D104's guard on another principal's Lease acquire, which reads the seat, waits for the declarative vocabulary's caller operand.",
+  "description": "Whom a row is assigned to (D104): Seats with one seat, assignee, that seats one subject at most and refuses a take while it is full, so a caller assigns an unassigned row to itself and leaves it, and a caller holding assign seats or unseats another. A Workflow transition's or a StateRules state's by names the seat as seat:assignee. With acquireOnly, no other principal acquires the lease of an assigned row.",
   "settingsSchema": {
     "type": "object",
     "additionalProperties": false,
@@ -14,6 +14,10 @@
         "description": "The permission a caller needs to assign the row to another subject or unassign another; no caller may when absent.",
         "type": "string",
         "minLength": 1
+      },
+      "acquireOnly": {
+        "description": "When true, only the subject an assigned row is assigned to acquires its lease; anyone may acquire an unassigned row's. Needs Lease on the table.",
+        "type": "boolean"
       }
     }
   },
@@ -22,7 +26,7 @@
       "behavior": "Seats",
       "config": {
         "seats": {
-          "assignee": { "max": 1, "onFull": "refuse", "take": { "$setting": "take" }, "assign": { "$setting": "assign" } }
+          "assignee": { "max": 1, "onFull": "refuse", "take": { "$setting": "take" }, "assign": { "$setting": "assign" }, "acquireOnly": { "$setting": "acquireOnly" } }
         }
       }
     }

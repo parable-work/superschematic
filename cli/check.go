@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +21,7 @@ import (
 	"github.com/parable-work/superschematic/internal/buildplan"
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/imports"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
 	"github.com/parable-work/superschematic/internal/loader/verify"
@@ -69,10 +72,19 @@ else the working directory as a services root.
 A service whose load fails only because a service it reads failed is
 reported as blocked by that service, not with its errors again.
 
---json writes one JSON document: ok, the services checked, each service's
-status (ok, error or blocked) and every diagnostic with its service, file,
-line, column, severity and message. The command exits 1 when any
-diagnostic is an error.
+Check resolves the [imports.<alias>] the services read as a build does, and
+writes their handles and declarations under .superschematic/imports/ as it
+does. One that does not resolve is an error on the naming file, and blocks
+the services that read it, as imports.<alias>; the others are checked. A
+service of an import whose client a build refuses to generate, such as one
+with the name of a service here, is an error on the config that names it.
+
+--json writes one JSON document: its version, ok, the services checked,
+each service's status (ok, error or blocked) and every diagnostic with its
+service, file, line, column, severity and message. json-schema
+--check-report prints its JSON Schema. A version gains fields and loses
+none. The command exits 1 when any diagnostic is an error, and also, with a
+message and no document, when it cannot check at all.
 
 --strict exits 1 on a warning too, but for one the project has accepted:
 accepted-warnings.json at the schemas root names each by its service and a
@@ -84,10 +96,11 @@ part of its message, with the reason it stays.
 An accepted warning is still printed, with its reason, and an entry that
 names no warning is a warning itself. Generated CI runs check --strict.
 
---watch checks once, then polls the schema tree and, on each edit,
-re-checks the services the edited files belong to and every service that
-depends on them, and prints each result as it lands; with --json, one
-document per line. It runs until interrupted and never exits on errors.
+--watch checks once, then polls the schema tree and the files its path
+imports read and, on each edit, re-checks the services the edited files
+belong to and every service that depends on them, and prints each result as
+it lands; with --json, one document per line. It runs until interrupted and
+never exits on errors.
 
 Check covers schema verification, query and projection locks,
 cross-service output-language switches, encryption keys, a Stack
@@ -128,6 +141,7 @@ func runCheck(cmd *cobra.Command, a *app, flags *checkFlags, path string) error 
 	if err != nil {
 		return err
 	}
+	c.ctx = cmd.Context()
 	c.strict = flags.strict
 	if flags.watch {
 		return c.watch(cmd, flags)
@@ -347,7 +361,9 @@ func (s *serviceCheck) errors() int {
 // checker checks the services of one services root and keeps what each
 // check found, so a watch re-checks only the services an edit can change.
 type checker struct {
-	app          *app
+	app *app
+	// ctx, when set, ends what a run reads over the network for an import.
+	ctx          context.Context
 	namingPath   string
 	servicesRoot string
 	schemasRoot  string
@@ -356,13 +372,25 @@ type checker struct {
 	target string
 	// strict fails a report with a warning the project has not accepted.
 	strict bool
+	// ofStack is set for the check of a stack's build, which takes the
+	// services the stack reaches and not every one the check does: what the
+	// imported clients of two services have against each other is left to it.
+	ofStack bool
 
-	names    naming.Naming
-	reg      *registry.Registry
+	names naming.Naming
+	reg   *registry.Registry
+	// imports are the imports the services read, nil for none, and unread
+	// the ones each service whose config does not read for want of them
+	// needs, by its directory.
+	imports  *checkImports
+	unread   map[string][]string
 	services []buildplan.Service
-	// schemas holds each service whose last load succeeded.
-	schemas map[string]*ir.Schema
-	results map[string]*serviceCheck
+	// schemas holds each service whose last load succeeded, and references
+	// the services the last load of each that succeeded named
+	// (referencesOf).
+	schemas    map[string]*ir.Schema
+	references map[string][]string
+	results    map[string]*serviceCheck
 	// general holds the findings no service owns: the naming file's,
 	// discovery's.
 	general []checkDiagnostic
@@ -382,12 +410,22 @@ func newChecker(a *app, namingPath, path string) (*checker, error) {
 		schemasRoot:  filepath.Dir(servicesRoot),
 		target:       target,
 		schemas:      map[string]*ir.Schema{},
+		references:   map[string][]string{},
 		results:      map[string]*serviceCheck{},
 	}, nil
 }
 
+// checkReportVersion is the version of the document --json writes. A
+// version gains fields; taking one away, or changing what one means, raises
+// it. check-report.schema.json describes it.
+const checkReportVersion = 1
+
+//go:embed check-report.schema.json
+var checkReportSchema []byte
+
 // checkReport is one check's result, as --json writes it.
 type checkReport struct {
+	Version      int    `json:"version"`
 	OK           bool   `json:"ok"`
 	ServicesRoot string `json:"servicesRoot"`
 	// Changed lists the files whose edit started a watch's re-check.
@@ -417,24 +455,25 @@ type checkServiceReport struct {
 // run checks the services in scope that changed names and every service
 // that depends on one of them, or every service in scope when changed is
 // nil, and reports all of scope: the services it did not check keep their
-// last result. A run of every service reads the naming file and discovers
-// the services again; a run of some reuses what the last one discovered,
-// since a watch asks for some only when no config or naming file changed.
+// last result. A run of every service reads the naming file, resolves what
+// changed of the imports and discovers the services again; a run of some
+// reuses what the last one discovered, since a watch asks for some only when
+// no config, naming file or import changed.
 func (c *checker) run(changed []string) checkReport {
 	start := time.Now()
 	c.general = nil
 	c.rewrote = nil
-	report := checkReport{ServicesRoot: diagnosticPath(c.servicesRoot), Checked: []string{}, Services: []checkServiceReport{}, Diagnostics: []checkDiagnostic{}}
+	report := checkReport{Version: checkReportVersion, ServicesRoot: diagnosticPath(c.servicesRoot), Checked: []string{}, Services: []checkServiceReport{}, Diagnostics: []checkDiagnostic{}}
 	finish := func(scope []buildplan.Service) checkReport {
 		report.DurationMS = time.Since(start).Milliseconds()
 		c.fill(&report, scope)
 		return report
 	}
 
-	if changed == nil || c.services == nil {
+	if changed == nil || c.services == nil || c.readsNewImport(changed) {
 		changed = nil
 		if err := c.discover(); err != nil {
-			c.general = diagnosticsOf(err, c.schemasRoot, map[string]bool{})
+			c.general = append(c.imports.findings(c.namingFile()), diagnosticsOf(err, c.schemasRoot, map[string]bool{})...)
 			c.services = nil
 			c.schemas = map[string]*ir.Schema{}
 			c.results = map[string]*serviceCheck{}
@@ -451,11 +490,12 @@ func (c *checker) run(changed []string) checkReport {
 		}
 		closure, err := buildplan.Closure(c.services, root)
 		if err != nil {
-			c.general = diagnosticsOf(err, c.target, map[string]bool{})
+			c.general = append(c.imports.findings(c.namingFile()), diagnosticsOf(err, c.target, map[string]bool{})...)
 			return finish(nil)
 		}
 		scope = closure
 	}
+	c.general = c.imports.findings(c.namingFile(), scope...)
 	toCheck := scope
 	if changed != nil {
 		inScope := make(map[string]bool, len(scope))
@@ -478,6 +518,7 @@ func (c *checker) run(changed []string) checkReport {
 		if !discovered[name] {
 			delete(c.results, name)
 			delete(c.schemas, name)
+			delete(c.references, name)
 		}
 	}
 	for _, service := range toCheck {
@@ -492,35 +533,50 @@ func (c *checker) run(changed []string) checkReport {
 		programs = tsreader.NewProgramCache(dirs)
 		defer programs.Close()
 	}
-	// The catalog is build-all's: a reference to another service resolves
-	// against every discovered one.
-	catalog := make(map[string]registry.SchemaCatalogEntry, len(c.services))
 	configs := make(map[string]*schemaconfig.SchemaConfig, len(c.services))
 	for _, service := range c.services {
-		catalog[service.Name] = registry.SchemaCatalogEntry{Kind: string(service.Config.Kind), AuthDB: service.Config.AuthDB}
 		configs[service.Name] = service.Config
 	}
-	load := &checkLoad{checker: c, catalog: catalog, configs: configs, programs: programs, loading: map[string]bool{}, done: map[string]bool{}}
+	// The catalog is build-all's: a reference to another service resolves
+	// against every discovered one and every one of an import.
+	loadOpts := serviceLoadOptions(c.services, c.names, c.reg, c.imports.catalog())
+	load := &checkLoad{checker: c, loadOpts: loadOpts, configs: configs, programs: programs, loading: map[string]bool{}, done: map[string]bool{}}
+	if !c.ofStack {
+		load.built = scope
+	}
 	for _, service := range toCheck {
 		load.check(service)
 	}
-	report.Checked = load.checked
+	report.Checked = append(report.Checked, load.checked...)
 	return finish(scope)
 }
 
-// discover reads the naming file and the registry, writes every sentinel
-// a config may import (D34), and discovers the services, as build-all does
-// before it loads any.
+// discover reads the naming file, the imports the services read and the
+// registry, writes every sentinel a config may import (D34), and discovers
+// the services, as build-all does before it loads any.
 func (c *checker) discover() error {
-	names, reg, err := c.app.openNaming(c.namingPath, c.schemasRoot)
+	named := map[string]fileStamp{}
+	stampNaming(named, c.schemasRoot, c.namingPath)
+	names, err := resolveNaming(c.namingPath, c.schemasRoot)
 	if err != nil {
 		return err
 	}
-	c.names, c.reg = names, reg
+	c.resolveImports(names, named)
+	if services := c.imports.catalog(); services != nil {
+		if err := imports.ApplyTaskSections(&names, services.resolved); err != nil {
+			return err
+		}
+		naming.SetActive(names)
+	}
+	reg, err := c.app.resolveRegistry(names)
+	if err != nil {
+		return err
+	}
+	c.names, c.reg, c.unread = names, reg, map[string][]string{}
 	if err := buildplan.EnsureSentinels(c.servicesRoot, reg, nil); err != nil {
 		return err
 	}
-	services, err := buildplan.DiscoverWith(c.servicesRoot, filepath.Join(c.schemasRoot, "dist"), reg)
+	services, err := buildplan.DiscoverReading(c.servicesRoot, filepath.Join(c.schemasRoot, "dist"), reg, c.readConfig)
 	if err != nil {
 		return err
 	}
@@ -534,17 +590,10 @@ func (c *checker) discover() error {
 // referencesOf lists the services the last clean load of service found
 // named by its decorator arguments (D41), such as the servers of a stack:
 // edges no config states, which a watch follows as it follows the
-// config's.
+// config's. A service that no longer loads keeps them: what put it wrong may
+// be one of the services it names.
 func (c *checker) referencesOf(service buildplan.Service) []string {
-	schema, ok := c.schemas[service.Name]
-	if !ok {
-		return nil
-	}
-	names := make([]string, 0, len(schema.References))
-	for _, ref := range schema.References {
-		names = append(names, ref.Name)
-	}
-	return names
+	return c.references[service.Name]
 }
 
 // ownerOf returns the service whose directory holds file, or "".
@@ -602,12 +651,18 @@ func (c *checker) fill(report *checkReport, scope []buildplan.Service) {
 // dependencies first, through the run's shared TypeScript program.
 type checkLoad struct {
 	checker  *checker
-	catalog  map[string]registry.SchemaCatalogEntry
+	loadOpts []loader.Option
 	configs  map[string]*schemaconfig.SchemaConfig
 	programs *tsreader.ProgramCache
 	loading  map[string]bool
 	done     map[string]bool
 	checked  []string
+
+	// built are the services one build takes, which generates the clients of
+	// the imported services they name side by side, and refused the ones it
+	// refuses for it, nil before a check asks.
+	built   []buildplan.Service
+	refused map[string]*importRefusal
 }
 
 // check loads service and records what the load found under the service
@@ -630,11 +685,21 @@ func (l *checkLoad) check(service buildplan.Service) {
 		c.results[service.Name] = result
 	}
 
+	// What a service reads of an import that did not resolve is not there
+	// to check it with.
+	block := func(blockers []string) {
+		result.failed = true
+		for _, blocker := range blockers {
+			result.blockedBy[blocker] = true
+		}
+	}
+	if blockers := c.blockingImports(service); len(blockers) > 0 {
+		block(blockers)
+		return
+	}
+
 	var warnings []checkDiagnostic
-	opts := []loader.Option{
-		loader.WithSchemaCatalog(l.catalog),
-		loader.WithNaming(c.names),
-		loader.WithRegistry(c.reg),
+	opts := append(slices.Clone(l.loadOpts),
 		loader.WithDependencyLoader(l.dependency),
 		loader.WithWarnings(func(d *verify.Diagnostic) {
 			file := d.File
@@ -643,7 +708,7 @@ func (l *checkLoad) check(service buildplan.Service) {
 			}
 			warnings = append(warnings, checkDiagnostic{File: file, Line: d.Line, Column: d.Col, Severity: string(verify.SeverityWarning), Message: d.Msg})
 		}),
-	}
+	)
 	if l.programs != nil {
 		opts = append(opts, loader.WithTSProgramCache(l.programs))
 	}
@@ -655,6 +720,10 @@ func (l *checkLoad) check(service buildplan.Service) {
 		findings = append(findings, diagnosticsOf(err, service.Dir, result.blockedBy)...)
 	} else {
 		c.schemas[service.Name] = schema
+		c.references[service.Name] = nil
+		for _, ref := range schema.References {
+			c.references[service.Name] = append(c.references[service.Name], ref.Name)
+		}
 		// A DB service's queries are the ones its queries.lock verified
 		// (D86).
 		if err := queryverify.CheckLock(service.Dir, schema); err != nil {
@@ -702,7 +771,7 @@ func (l *checkLoad) check(service buildplan.Service) {
 		if hasServiceSentinel(service.Dir, cfg, c.reg) {
 			changed, err := sentinel.EmitHandle(service.Dir, cfg, c.reg, sentinel.HandleTypesOf(schema))
 			if err != nil {
-				findings = append(findings, checkDiagnostic{File: filepath.Join(service.Dir, "src", sentinel.GeneratedFile), Severity: string(verify.SeverityError), Message: "writing the service sentinel: " + err.Error()})
+				findings = append(findings, checkDiagnostic{File: filepath.Join(service.Dir, filepath.FromSlash(sentinel.GeneratedFile)), Severity: string(verify.SeverityError), Message: "writing the service sentinel: " + err.Error()})
 			} else if changed {
 				c.rewrote = append(c.rewrote, service.Name)
 			}
@@ -711,6 +780,24 @@ func (l *checkLoad) check(service buildplan.Service) {
 			} else if changed && !slices.Contains(c.rewrote, service.Name) {
 				c.rewrote = append(c.rewrote, service.Name)
 			}
+		}
+	}
+	if result.failed {
+		// Its schema, or a stack's environments, may be what reads one, or
+		// what its config depends on may be a service whose config did not
+		// read.
+		blockers := c.imports.unresolved(detectReferencedImportAliases(c.names, []string{service.Dir}))
+		for i, alias := range blockers {
+			blockers[i] = importBlocker(alias)
+		}
+		for _, other := range c.services {
+			if len(c.unread[filepath.Clean(other.Dir)]) > 0 && service.Names(other.Name) {
+				blockers = append(blockers, other.Name)
+			}
+		}
+		if len(blockers) > 0 {
+			block(blockers)
+			findings = warnings
 		}
 	}
 	for _, d := range findings {
@@ -736,33 +823,28 @@ func (l *checkLoad) check(service buildplan.Service) {
 // missing dependencies, unchecked site builds, or missing Go module replaces.
 func (l *checkLoad) checkScaffoldDependencies(schema *ir.Schema, cfg *schemaconfig.SchemaConfig) []generator.ScaffoldWarning {
 	c := l.checker
-	repoRoot := filepath.Dir(c.schemasRoot)
-	return generator.CheckScaffoldDependencies(schema, cfg, generator.Options{
-		OutputRoot:     filepath.Join(c.schemasRoot, "dist"),
-		SchemasRoot:    c.schemasRoot,
-		RepositoryRoot: repoRoot,
-		Paths:          c.names.LocalPaths(repoRoot),
-		Naming:         c.names,
-		Registry:       c.reg,
-		LoadDependency: l.dependency,
-		DependencyConfig: func(name string) (*schemaconfig.SchemaConfig, bool) {
-			depCfg, ok := l.configs[name]
-			return depCfg, ok
-		},
-		LoadDependencyConfig: func(name string) (*schemaconfig.SchemaConfig, error) {
-			depCfg, ok := l.configs[name]
-			if !ok {
-				return nil, fmt.Errorf("schema service %s not found", name)
-			}
-			return depCfg, nil
-		},
-	})
+	opts := l.preflightOptions()
+	opts.OutputRoot = filepath.Join(c.schemasRoot, "dist")
+	opts.RepositoryRoot = filepath.Dir(c.schemasRoot)
+	opts.Paths = c.names.LocalPaths(opts.RepositoryRoot)
+	opts.LoadDependencyConfig = func(name string) (*schemaconfig.SchemaConfig, error) {
+		depCfg, ok := opts.DependencyConfig(name)
+		if !ok {
+			return nil, fmt.Errorf("schema service %s not found", name)
+		}
+		return depCfg, nil
+	}
+	return generator.CheckScaffoldDependencies(schema, cfg, opts)
 }
 
-// checkPreflight runs a build's preflight checks (generator.CheckPreflight)
-// against the discovered services' configs and loaded schemas without
-// generating or writing any files under dist/.
+// checkPreflight runs a build's preflight checks (those of an import's
+// clients and generator.CheckPreflight) against the discovered services'
+// configs and loaded schemas without generating or writing any files under
+// dist/.
 func (l *checkLoad) checkPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig) error {
+	if err := l.checkImportedClients(cfg.Name); err != nil {
+		return err
+	}
 	return generator.CheckPreflight(schema, cfg, l.preflightOptions())
 }
 
@@ -773,18 +855,21 @@ func (l *checkLoad) checkStackConflicts(schema *ir.Schema, cfg *schemaconfig.Sch
 }
 
 // preflightOptions are a build's options over the discovered services'
-// configs and loaded schemas.
+// configs and loaded schemas, and those of the imports.
 func (l *checkLoad) preflightOptions() generator.Options {
 	c := l.checker
+	imported := c.imports.catalog()
 	return generator.Options{
 		SchemasRoot:    c.schemasRoot,
 		Naming:         c.names,
 		Registry:       c.reg,
 		LoadDependency: l.dependency,
-		DependencyConfig: func(name string) (*schemaconfig.SchemaConfig, bool) {
+		DependencyConfig: imported.wrapDependencyConfig(func(name string) (*schemaconfig.SchemaConfig, bool) {
 			depCfg, ok := l.configs[name]
 			return depCfg, ok
-		},
+		}),
+		DependencyFieldNames: imported.fieldNamesFunc(),
+		DependencyArtifacts:  imported.artifactsFunc(),
 	}
 }
 
@@ -802,13 +887,19 @@ func (c *checker) checkProjectionStamps(dir string, schema *ir.Schema, cfg *sche
 	deps := map[string]*ir.Schema{}
 	for _, dep := range cfg.Dependencies {
 		deps[dep.Name] = c.schemas[dep.Name]
+		if deps[dep.Name] == nil {
+			if _, imported, err := c.imports.catalog().lookup(dep.Name); err == nil && imported != nil {
+				deps[dep.Name] = imported.Schema
+			}
+		}
 	}
 	return generator.CheckProjectionStamps(dir, schema, cfg, outputs, deps, c.names)
 }
 
 // dependency is the run's dependency loader: a service already loaded
 // clean is reused, one whose check failed blocks the load that reads it,
-// and any other is checked first.
+// any other is checked first, and one of an import is as the import
+// exports it.
 func (l *checkLoad) dependency(name string) (*ir.Schema, error) {
 	c := l.checker
 	if !l.done[name] && !l.loading[name] {
@@ -830,6 +921,11 @@ func (l *checkLoad) dependency(name string) (*ir.Schema, error) {
 	}
 	if l.loading[name] {
 		return nil, fmt.Errorf("schema service %s is read while it loads", name)
+	}
+	if _, imported, err := c.imports.catalog().lookup(name); err != nil {
+		return nil, err
+	} else if imported != nil {
+		return imported.Schema, nil
 	}
 	return nil, fmt.Errorf("schema service %s not found", name)
 }

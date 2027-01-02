@@ -8,7 +8,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 use superschematic_rules::{
@@ -37,6 +37,11 @@ pub struct Tables {
     /// Whether a read across a table ignores its equalities, as a host that
     /// answers more than it is asked does.
     pub loose: bool,
+    /// The rows the command's caller may read, by type and key, as a host's
+    /// read filter keeps them: what a read across a table as the caller
+    /// answers from (#1260). `None` keeps every row, as a host without a
+    /// filter does.
+    pub readable: Option<BTreeSet<At>>,
     /// The reads across a table it answered, each its request.
     pub rows_read: Vec<ReadRequest>,
 }
@@ -110,10 +115,23 @@ impl Source for Tables {
                 tables,
                 after,
                 limit,
+            }
+            | ReadRequest::RowsAsCaller {
+                type_name,
+                equal,
+                tables,
+                after,
+                limit,
             } => {
                 self.rows_read.push(request.clone());
                 let loose = self.loose;
-                let mut page = self.page(type_name, after.as_deref(), *limit, |row| {
+                let readable = self
+                    .readable
+                    .as_ref()
+                    .filter(|_| matches!(request, ReadRequest::RowsAsCaller { .. }));
+                let sees =
+                    |key: &str| readable.is_none_or(|rows| rows.contains(&at(type_name, key)));
+                let mut page = self.page_of(type_name, after.as_deref(), *limit, sees, |row| {
                     loose
                         || equal.iter().all(|(field, value)| {
                             let held = row.own.get(field).filter(|held| !held.is_null());
@@ -162,11 +180,26 @@ impl Tables {
         limit: usize,
         holds: impl Fn(&Row) -> bool,
     ) -> LinkedRows {
+        self.page_of(type_name, after, limit, |_| true, holds)
+    }
+
+    // page_of is page over the rows `sees` keeps by key.
+    fn page_of(
+        &self,
+        type_name: &str,
+        after: Option<&str>,
+        limit: usize,
+        sees: impl Fn(&str) -> bool,
+        holds: impl Fn(&Row) -> bool,
+    ) -> LinkedRows {
         let mut rows: Vec<KeyedRow> = self
             .rows
             .iter()
             .filter(|((name, key), row)| {
-                name == type_name && after.is_none_or(|after| key.as_str() > after) && holds(row)
+                name == type_name
+                    && after.is_none_or(|after| key.as_str() > after)
+                    && sees(key)
+                    && holds(row)
             })
             .map(|((_, key), row)| KeyedRow::new(key.clone(), row.clone()))
             .collect();

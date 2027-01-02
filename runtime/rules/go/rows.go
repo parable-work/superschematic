@@ -19,6 +19,47 @@ import (
 // request's Tables names, read by one query per sub-table for the whole
 // page, so a contract between behaviors (Capacity) is answered over the rows
 // read with no read per row.
+//
+// A read across a table as the command's caller (ReadKindRowsAsCaller,
+// #1260) is the same page of the rows that caller may read: the conditions
+// of Host.RowsFilter, or of Host.ReadFilter when it has none, are in the
+// statement, before its limit, and in the page's check under a lock.
+
+// rowsConditions are the conditions a read across a table keeps its rows
+// by, each bound with bind, which appends to values: request.Equal's, a
+// soft-deletable table's live rows, the key after request.After when it is
+// set, and for a read as the caller the host's filter's (callerConditions).
+// none is true when no row can hold a value Equal names.
+func rowsConditions(ctx context.Context, host Host, table *Table, request ReadRequest, values *[]any) (conditions []string, none bool, err error) {
+	dialect := host.Store.Dialect()
+	bind := func(value any) string {
+		*values = append(*values, value)
+		return placeholder(dialect, len(*values))
+	}
+	conditions, none, err = equalConditions(table, request.Equal, dialect, bind)
+	if err != nil || none {
+		return nil, none, err
+	}
+	if table.Live != nil {
+		conditions = append(conditions, quote(table.Live.Column)+" IS NULL")
+	}
+	if request.After != "" {
+		after, err := keyValue(table, request.After)
+		if err != nil {
+			return nil, false, err
+		}
+		conditions = append(conditions, quote(table.Key.Column)+" > "+bind(after))
+	}
+	request.AsCaller = request.Kind == ReadKindRowsAsCaller
+	kept, err := callerConditions(ctx, host, request, values)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, condition := range kept {
+		conditions = append(conditions, "("+condition+")")
+	}
+	return conditions, false, nil
+}
 
 // readRows is one page of the live rows of table each own field
 // request.Equal names holds the value of, in the key column's order, at
@@ -28,7 +69,8 @@ import (
 // value of a UUID field that is no UUID, which no column of it can hold,
 // matches no row. A field that is no own column of the table, or a use or
 // sub-table the layout does not give it, refuses the command as internal.
-func readRows(ctx context.Context, store Store, table *Table, request ReadRequest) (*LinkedRows, map[rawSubRowKey][]rawSubRow, error) {
+func readRows(ctx context.Context, host Host, table *Table, request ReadRequest) (*LinkedRows, map[rawSubRowKey][]rawSubRow, error) {
+	store := host.Store
 	if request.Limit < 0 {
 		return nil, nil, Internal("a read of %s's rows asks for %d rows", table.Type, request.Limit)
 	}
@@ -40,28 +82,13 @@ func readRows(ctx context.Context, store Store, table *Table, request ReadReques
 		}
 		subs[i] = sub
 	}
-	dialect := store.Dialect()
 	var values []any
-	bind := func(value any) string {
-		values = append(values, value)
-		return placeholder(dialect, len(values))
-	}
-	conditions, none, err := equalConditions(table, request.Equal, dialect, bind)
+	conditions, none, err := rowsConditions(ctx, host, table, request, &values)
 	if err != nil {
 		return nil, nil, err
 	}
 	if none {
 		return &LinkedRows{Rows: []KeyedRow{}}, nil, nil
-	}
-	if table.Live != nil {
-		conditions = append(conditions, quote(table.Live.Column)+" IS NULL")
-	}
-	if request.After != "" {
-		after, err := keyValue(table, request.After)
-		if err != nil {
-			return nil, nil, err
-		}
-		conditions = append(conditions, quote(table.Key.Column)+" > "+bind(after))
 	}
 	where := ""
 	if len(conditions) > 0 {

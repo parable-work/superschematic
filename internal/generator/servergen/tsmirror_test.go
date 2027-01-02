@@ -382,7 +382,9 @@ func TestPruneTypeScriptMirrors(t *testing.T) {
 // site's package is a TypeScript implementation's, at impl/<site> under
 // the output root: the package's files but its build's output, which its
 // .gitignore names, its lockfile and its node_modules; its package.json the
-// package's, with a site's notice and its dependencies on paths re-based.
+// package's, with a site's notice and its dependencies on paths re-based,
+// and without the workspace the package declares over the default output
+// root's packages (#1050).
 // It takes the package's name from its package.json, and refuses a package
 // in its own directory.
 func TestASiteMirrorHoldsThePackage(t *testing.T) {
@@ -392,6 +394,8 @@ func TestASiteMirrorHoldsThePackage(t *testing.T) {
 		servergen.TypeScriptPackageFile: `{
   "name": "@acme/shop-web-site",
   "private": true,
+  "workspaces": ["../../schemas/dist/types/typescript/*", "../../schemas/dist/sdk/typescript/*"],
+  "overrides": { "superscalar": "file:../../../superscalar" },
   "scripts": { "build": "bun build ./index.html --outdir=dist" },
   "dependencies": { "@schemas/shop-api-sdk": "workspace:*", "@schemas/shop-api-types": "file:../../schemas/dist/types/typescript/shop-api" }
 }
@@ -438,6 +442,9 @@ func TestASiteMirrorHoldsThePackage(t *testing.T) {
 		" Edit the package, not the mirror."
 	if !strings.Contains(string(got), `"//": "`+notice+`"`) || !strings.Contains(string(got), `"@schemas/shop-api-types": "file:../../types/typescript/shop-api"`) {
 		t.Errorf("the site mirror's package.json:\n%s", got)
+	}
+	if strings.Contains(string(got), `"workspaces"`) || strings.Contains(string(got), `"overrides"`) || !strings.Contains(string(got), `"scripts"`) {
+		t.Errorf("the site mirror's package.json declares the package's workspace:\n%s", got)
 	}
 	if err := servergen.PruneTypeScriptMirrors(out, true, []string{"@acme/shop-web-site"}); err != nil {
 		t.Fatal(err)

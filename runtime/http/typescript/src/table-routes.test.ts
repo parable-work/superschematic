@@ -422,6 +422,47 @@ describe('a create', () => {
     expect(calls).toEqual([['createOne', { title: 'Crash on save', teamId: 't1' }]]);
   });
 
+  test('a body with no value for a column that needs one is 400 at the member, and nothing is written (#1260)', async () => {
+    const columns = [
+      { name: 'id', column: 'id', required: true, key: true, auto: true },
+      { name: 'title', column: 'title', required: true },
+      { name: 'points', column: 'points', required: true },
+      { name: 'stage', column: 'stage', required: true, default: 'draft' },
+      { name: 'dueOn', column: 'due_on', required: true, auto: true },
+      { name: 'state', column: 'state', required: true },
+      { name: 'note', column: 'note' },
+    ];
+    const op: TableOperation = { ...createTeam, type: 'Card', repository: 'card', view: ['id', 'title'], body: ['title', 'points', 'stage', 'dueOn', 'state', 'note'], starts: ['state'] };
+    const unset = [{ validator: 'required', message: 'required field' }];
+    for (const [body, errors] of [
+      [{}, { title: unset, points: unset }],
+      [{ title: null, points: 0 }, { title: unset }],
+      [{ title: '', note: 'kept' }, { points: unset }],
+    ] as const) {
+      const { orm, calls } = fake('card', columns);
+      expect(await problemOf(tableCreate(orm, op, ctx, request({}, body)))).toEqual({
+        status: 400,
+        code: 'bad_request',
+        detail: 'Request body does not match the declared input',
+        details: { location: 'body', reason: 'validation failed' },
+        errors,
+      });
+      expect(calls).toEqual([]);
+    }
+    const { orm, calls } = fake('card', columns, { createOne: input => ({ id: 'c1', ...input }) });
+    await tableCreate(orm, op, ctx, request({}, { title: '', points: 0 }));
+    expect(calls).toEqual([['createOne', { title: '', points: 0 }]]);
+
+    // A key is one of them, unless it is a UUID, which the database gives.
+    for (const uuid of [false, true]) {
+      const { orm, calls } = fake('card', [{ name: 'id', column: 'id', required: true, key: true, uuid }], { createOne: () => ({ id: 'c1' }) });
+      const made = tableCreate(orm, { ...createTeam, type: 'Card', repository: 'card', view: ['id'], body: ['id'] }, ctx, request({}, {}));
+      if (uuid) expect(await made).toEqual({ id: 'c1' });
+      else expect(await problemOf(made)).toMatchObject({ status: 400, errors: { id: unset } });
+      expect(calls).toHaveLength(uuid ? 1 : 0);
+    }
+  });
+
   test('a unique key another row holds is 409 conflict, naming the key’s members and none of the driver’s words', async () => {
     for (const [detail, want] of [
       ['Key (key)=(core) already exists.', 'Team with that key already exists'],
@@ -2191,14 +2232,17 @@ describe('table operations: version fencing, PUT upsert, and nested views (#679)
       update: { name: 'Core', note: null },
     });
 
-    // Explicit null on required column `name` is refused with 400 at member.
-    const refused = await problemOf(tableUpsert(orm, upsertOp, ctxWithHeaders({}), request({ id: 't1' }, { name: null })));
-    expect(refused).toMatchObject({
-      status: 400,
-      errors: { name: [{ validator: 'required', message: 'required field' }] },
-    });
-
-    // Check handler agrees.
+    // Required column `name`, null or left out, is refused with 400 at member, and the check handler agrees.
+    captured = undefined;
+    for (const body of [{ name: null }, {}, { note: 'x' }]) {
+      for (const put of [tableUpsert, tableUpsertCheck]) {
+        expect(await problemOf(put(orm, upsertOp, ctxWithHeaders({}), request({ id: 't1' }, body)))).toMatchObject({
+          status: 400,
+          errors: { name: [{ validator: 'required', message: 'required field' }] },
+        });
+      }
+    }
+    expect(captured).toBeUndefined();
     await expect(tableUpsertCheck(orm, upsertOp, ctxWithHeaders({}), request({ id: 't1' }, { name: 'Core' }))).resolves.toBeUndefined();
   });
 

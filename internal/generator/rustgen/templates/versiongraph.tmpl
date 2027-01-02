@@ -41,6 +41,14 @@ pub const {{$g.ConstPrefix}}_GRAPH_SNAPSHOT_EVERY: usize = {{$g.SnapshotEvery}};
 /// writes nothing.
 pub const {{$g.ConstPrefix}}_GRAPH_IMPORT_PERMISSION: &str = {{$g.ImportPermission}};
 {{- end}}
+{{- if $g.Epochs}}
+
+/// The epoch steps of the {{$g.Name}} graph, the schema's `@versionGraph`
+/// epochs, as JSON: what reading a commit older than
+/// `{{$g.ConstPrefix}}_GRAPH_SCHEMA_EPOCH` does to each row to give it the
+/// columns the graph's tables have now.
+pub const {{$g.ConstPrefix}}_GRAPH_EPOCHS: &str = {{$g.Epochs}};
+{{- end}}
 
 /// The setting the graph's history triggers read a hard delete's actor
 /// from.
@@ -243,7 +251,7 @@ pub struct {{$g.Name}}Graph {
 
 impl {{$g.Name}}Graph {
     /// The graph over a storage adapter, at the graph's schema epoch and
-    /// snapshot interval{{if $g.ImportPermission}}, with its import permission{{end}}.
+    /// snapshot interval{{if $g.ImportPermission}}, with its import permission{{end}}{{if $g.Epochs}}{{if $g.ImportPermission}} and{{else}}, with{{end}} its epoch steps{{end}}.
     pub fn new(storage: Arc<dyn engine::Storage>) -> Result<Self, engine::Error> {
         let options = engine::Options {
             schema_epoch: {{$g.ConstPrefix}}_GRAPH_SCHEMA_EPOCH,
@@ -253,6 +261,9 @@ impl {{$g.Name}}Graph {
         let engine = engine::Engine::new({{$g.ConstPrefix}}_GRAPH_DESCRIPTOR, storage, options)?;
 {{- if $g.ImportPermission}}
         let engine = engine.with_import_permission({{$g.ConstPrefix}}_GRAPH_IMPORT_PERMISSION);
+{{- end}}
+{{- if $g.Epochs}}
+        let engine = engine.with_epochs({{$g.ConstPrefix}}_GRAPH_EPOCHS)?;
 {{- end}}
         Ok(Self { engine })
     }

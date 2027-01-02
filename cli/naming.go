@@ -137,6 +137,17 @@ func detectReferencedImportAliases(names naming.Naming, serviceDirs []string) []
 		}
 	}
 
+	// A module of an unknown scope could belong to any declared import.
+	importsUnknownScope := func(source []byte) bool {
+		for _, m := range configImportPattern.FindAllStringSubmatch(string(source), -1) {
+			spec := m[1]
+			if idx := strings.Index(spec, "/"); strings.HasPrefix(spec, "@") && idx > 0 && !knownScopes[spec[:idx+1]] {
+				return true
+			}
+		}
+		return false
+	}
+
 	for _, dir := range serviceDirs {
 		// Check schema.config.{ts,json,yaml} for Stack/Tasks kind or explicit import refs.
 		for _, cfgName := range []string{"schema.config.ts", "schema.config.json", "schema.config.yaml", "schema.config.yml"} {
@@ -159,6 +170,10 @@ func detectReferencedImportAliases(names naming.Naming, serviceDirs []string) []
 					needed[alias] = true
 				}
 			}
+			// A TypeScript config names an import's service by its handle.
+			if strings.HasSuffix(cfgName, ".ts") && importsUnknownScope(data) {
+				return allAliases()
+			}
 		}
 		// Scan src/ files for scoped imports outside local/authoring scopes.
 		srcDir := filepath.Join(dir, "src")
@@ -173,23 +188,11 @@ func detectReferencedImportAliases(names naming.Naming, serviceDirs []string) []
 			if readErr != nil {
 				return nil
 			}
-			for _, m := range configImportPattern.FindAllStringSubmatch(string(data), -1) {
-				spec := m[1]
-				if !strings.HasPrefix(spec, "@") {
-					continue
+			if importsUnknownScope(data) {
+				for alias := range names.Imports {
+					needed[alias] = true
 				}
-				idx := strings.Index(spec, "/")
-				if idx <= 0 {
-					continue
-				}
-				scope := spec[:idx+1]
-				if !knownScopes[scope] {
-					// Unknown scoped import — could belong to any declared import bundle.
-					for alias := range names.Imports {
-						needed[alias] = true
-					}
-					return filepath.SkipAll
-				}
+				return filepath.SkipAll
 			}
 			return nil
 		})

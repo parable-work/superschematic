@@ -1039,7 +1039,11 @@ and scaffolds the package once when the directory is missing, naming it
 `<npm_scope>/<service>-site`. The output root's Bun workspace has every
 directory the template matches as a member, as it has the TypeScript
 implementations, so the site imports the SDKs of the APIs it calls with
-`workspace:*`. A stack's provisioner and deploy build the site there.
+`workspace:*`. A stack's provisioner and deploy build the site there. The
+scaffold's `package.json` names the generated packages by their paths from
+the site, so that
+[`bun add` works in it](/superschematic/guides/static-sites/#add-a-dependency-or-a-shadcn-component):
+when you change the template and move a site, change those paths.
 
 ### `implementation_paths.typescript_packages`
 
@@ -1077,7 +1081,9 @@ without another install, where a `file:` dependency would hold a copy of
 the build before. As for an implementation, add a dependency to the
 package's `package.json` and install in `schemas/dist`: an install or a
 `bun add` inside the package does not find the workspace's root, which
-is not above it.
+is not above it. A package that depends on SDKs and types packages alone
+can list them as a site does, and then
+[takes `bun add`](/superschematic/guides/static-sites/#add-a-dependency-or-a-shadcn-component).
 
 The packages are members of the default output root's workspace alone,
 `schemas/dist`, as the implementations and the sites are. A build of
@@ -1238,6 +1244,14 @@ null; one whose default is not its zero value is always written. The ORM
 reads and writes each column into the type's shape, the env loader
 assigns it, and the Go server's `@tableOperation` handlers copy it
 between the API's types and the rows. Any other value fails the load.
+
+A value left out when empty cannot be sent as `""` or `0`. In the body of a
+create or an upsert, over a column that needs a value, the server then reads a
+member left out, which is a 400 or the default
+([What a view holds](/superschematic/guides/api-routes/#what-a-view-holds)).
+`keep` lets a Go caller state a number's `0`. For an empty string without a
+default, and under `omit`, declare the member required, whose value is always
+written.
 
 ### `go.validate_json_scalars`
 

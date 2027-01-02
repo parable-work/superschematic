@@ -277,7 +277,10 @@ Its entry points:
   NULL` for a null, a UUID field's value that is no UUID matching none, a
   page at a time in key order, each row with its rows of the sub-tables
   `tables` names, read by one query per sub-table per page), refused under
-  a lock on SQLite and D1 as the linked read is; its `neighbor` read
+  a lock on SQLite and D1 as the linked read is, and its `rowsAsCaller`
+  read, the same with the host's `rowsFilter` in its statement, or its
+  `readFilter` when it has none (#1260); its
+  `neighbor` read
   (#1316, `readNeighbor`: the one live row whose use's string field holds
   the nearest value before or after a value, by the column's bytes, among
   the rows `equal` keeps and no key of `except`, one read on that column's

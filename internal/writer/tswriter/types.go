@@ -577,6 +577,9 @@ func (e *emitter) versionGraphArgs(cfg *ir.VersionGraphConfig) string {
 	if cfg.SchemaEpoch != 0 {
 		parts = append(parts, fmt.Sprintf("schemaEpoch: %d", cfg.SchemaEpoch))
 	}
+	if len(cfg.Epochs) > 0 {
+		parts = append(parts, "epochs: "+e.graphEpochsLiteral(cfg.Epochs))
+	}
 	if cfg.SnapshotEvery != nil {
 		parts = append(parts, fmt.Sprintf("snapshotEvery: %d", *cfg.SnapshotEvery))
 	}
@@ -588,10 +591,34 @@ func (e *emitter) versionGraphArgs(cfg *ir.VersionGraphConfig) string {
 		e.recordHeritageImports(cfg.EnqueueOnRelease)
 		parts = append(parts, "enqueueOnRelease: "+cfg.EnqueueOnRelease)
 	}
+	if receipts := cfg.Receipts; receipts != nil {
+		members := []string{"table: " + quote(receipts.Table)}
+		if receipts.RecordRefusals {
+			members = append(members, "recordRefusals: true")
+		}
+		if receipts.SigningKeyEnv != "" {
+			members = append(members, "signingKeyEnv: "+quote(receipts.SigningKeyEnv))
+		}
+		parts = append(parts, "receipts: { "+strings.Join(members, ", ")+" }")
+	}
 	if len(parts) == 0 {
 		return ""
 	}
 	return "{ " + strings.Join(parts, ", ") + " }"
+}
+
+// graphEpochsLiteral renders a graph's epoch steps, which are authored as
+// the JSON they marshal to.
+func (e *emitter) graphEpochsLiteral(steps []ir.GraphEpochStep) string {
+	var value any
+	data, err := json.Marshal(steps)
+	if err == nil {
+		err = json.Unmarshal(data, &value)
+	}
+	if err != nil {
+		e.failf("@versionGraph epochs hold a value that is not JSON: %v", err)
+	}
+	return valueLiteral(value)
 }
 
 // graphMemberArgs renders the @graphMember config. graph and parent.of name

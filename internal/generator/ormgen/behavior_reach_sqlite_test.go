@@ -26,8 +26,8 @@ var sqliteBehaviorReachResultsTest string
 // row answers its owner, a named row the principals it names (its list of
 // ids written and read through the core's SQLite store), a party the row
 // its grant names, and an agent run with read-only access its
-// conversation's reads alone; and Pool's pick answers no member the
-// caller does not see. It generates fixture-audience-behaviors-db's ORM
+// conversation's reads alone; and Pool's pick chooses among the members
+// the caller sees (#1260). It generates fixture-audience-behaviors-db's ORM
 // with its repositories on SQLite and runs behavior_reach_results_test.go
 // over a SQLite file. The module links the core's static archive, which
 // scripts/rules-archive.sh stages; the test skips without it and in -short

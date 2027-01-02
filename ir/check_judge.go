@@ -40,7 +40,8 @@ const (
 	// object, a vector, an Encrypted<T> or a Secret<T>.
 	CheckPresence CheckKind = "presence"
 	// CheckJSON is CheckPresence for a field that holds any JSON value, of
-	// which null is one.
+	// which null is one. A document, and a column that may be null, which
+	// stores a null as SQL NULL, are of CheckPresence.
 	CheckJSON CheckKind = "json"
 )
 
@@ -241,18 +242,25 @@ func (j checkJudge) compares(field string, c CheckComparison) bool {
 	}
 }
 
-// checkNil reports whether value is nil, or a nil pointer, interface, slice
-// or map.
+// checkNil reports whether value is nil, a nil pointer, interface, slice or
+// map, or bytes that write themselves as the JSON null: a json.RawMessage,
+// and the type a generated module gives a field of any JSON value.
 func checkNil(value any) bool {
 	if value == nil {
 		return true
 	}
-	if raw, ok := value.(json.RawMessage); ok {
-		return raw == nil || string(raw) == "null"
-	}
-	switch rv := reflect.ValueOf(value); rv.Kind() {
-	case reflect.Pointer, reflect.Interface, reflect.Slice, reflect.Map:
+	rv := reflect.ValueOf(value)
+	switch rv.Kind() {
+	case reflect.Pointer, reflect.Interface, reflect.Map:
 		return rv.IsNil()
+	case reflect.Slice:
+		if rv.IsNil() {
+			return true
+		}
+		if text, ok := value.(json.Marshaler); ok && rv.Type().Elem().Kind() == reflect.Uint8 {
+			raw, err := text.MarshalJSON()
+			return err == nil && string(raw) == "null"
+		}
 	}
 	return false
 }

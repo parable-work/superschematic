@@ -104,7 +104,7 @@ superschematic new service shop-db --kind DB          # a service with a starter
 superschematic check --watch                          # every edit verified in milliseconds
 superschematic build-all schemas/services             # generate every layer
 superschematic stack init                             # what runs where, over your APIs
-superschematic stack dev                              # the whole stack on your machine
+superschematic stack dev --watch                      # the whole stack on your machine, following your edits
 superschematic stack deploy Staging                   # an environment, in the cloud
 ```
 

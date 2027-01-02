@@ -157,13 +157,30 @@ pub fn postgres_value(class: &str, value: &Value) -> Result<String, Error> {
 /// members sorted by column name. A column the row has and `columns` lacks
 /// is refused; one `columns` has and the row lacks stays absent.
 pub fn postgres_row<C: Columns + ?Sized>(columns: &C, row: &str) -> Result<String, Error> {
-    let decoded = decode(row).map_err(|message| Error {
+    row_value(columns, &decode_row(row)?)
+}
+
+/// A row as history recorded it, for epoch steps to bring to its kind's
+/// shape. `columns` are the classes to read its columns by, each the class
+/// of the column the steps leave its value in. It is [`postgres_row`],
+/// except that a column `columns` lacks, and a value its class refuses, keep
+/// the JSON the row holds, in the `json` class's canonical form.
+pub fn recorded_row<C: Columns + ?Sized>(columns: &C, row: &str) -> Result<String, Error> {
+    recorded_row_value(columns, &decode_row(row)?)
+}
+
+/// [`recorded_row`] over a decoded row.
+pub fn recorded_row_value<C: Columns + ?Sized>(columns: &C, row: &Value) -> Result<String, Error> {
+    row_text(columns, row, true)
+}
+
+fn decode_row(row: &str) -> Result<Value, Error> {
+    decode(row).map_err(|message| Error {
         column: String::new(),
         class: String::new(),
         message: format!("row: {message}"),
         unknown_class: false,
-    })?;
-    row_value(columns, &decoded)
+    })
 }
 
 /// [`postgres_row`] over a decoded row. It is also the canonical row of a
@@ -172,6 +189,15 @@ pub fn postgres_row<C: Columns + ?Sized>(columns: &C, row: &str) -> Result<Strin
 /// forms as they read Postgres's (a base62 UUID, a date-time with any
 /// offset, an `HH:MM` time, a duration string).
 pub fn row_value<C: Columns + ?Sized>(columns: &C, row: &Value) -> Result<String, Error> {
+    row_text(columns, row, false)
+}
+
+/// [`row_value`], or with `recorded` set [`recorded_row_value`].
+fn row_text<C: Columns + ?Sized>(
+    columns: &C,
+    row: &Value,
+    recorded: bool,
+) -> Result<String, Error> {
     let Value::Object(members) = row else {
         return Err(Error {
             column: String::new(),
@@ -184,19 +210,27 @@ pub fn row_value<C: Columns + ?Sized>(columns: &C, row: &Value) -> Result<String
     names.sort();
     let mut out = String::from("{");
     for (i, name) in names.into_iter().enumerate() {
-        let Some(class) = columns.class(name) else {
-            return Err(Error {
-                column: name.clone(),
-                class: String::new(),
-                message: "the row has a column its descriptor does not declare".to_owned(),
-                unknown_class: false,
-            });
+        let class = match columns.class(name) {
+            Some(class) => class,
+            None if recorded => JSON,
+            None => {
+                return Err(Error {
+                    column: name.clone(),
+                    class: String::new(),
+                    message: "the row has a column its descriptor does not declare".to_owned(),
+                    unknown_class: false,
+                });
+            }
         };
         let (rule, depth) = parse_class(class).map_err(|mut error| {
             error.column = name.clone();
             error
         })?;
-        let value = apply(rule, depth, &members[name]).map_err(|message| Error {
+        let value = match apply(rule, depth, &members[name]) {
+            Err(_) if recorded => json_rule(&members[name]),
+            read => read,
+        }
+        .map_err(|message| Error {
             column: name.clone(),
             class: class.to_owned(),
             message,

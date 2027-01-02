@@ -132,6 +132,15 @@ type Options struct {
 	// it, a stamp whose files would change fails the build.
 	RewriteMigrations []string
 
+	// WroteSource, when set, receives each file the run writes in the place
+	// ServicePath, the config and the naming file give it, and the content
+	// it writes: the projection migrations under outputs.sql.migrationsDir,
+	// the route scaffolds under outputs.api.scaffoldsOutputDir, and the
+	// scaffolds of implementations and sites. Such a file may lie among the
+	// sources the service's input hash covers, and the CLI's builds tell it
+	// from a file an editor saved meanwhile.
+	WroteSource func(path string, content []byte)
+
 	// Release is the release of superschematic the generated code pins:
 	// the one a stack's workflow installs, and the modules and static
 	// archives a server takes when no [paths] key names a checkout of them

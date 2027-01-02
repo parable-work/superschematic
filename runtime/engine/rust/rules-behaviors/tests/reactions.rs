@@ -16,7 +16,10 @@
 //! left where the rule no longer holds, a guard's veto leaving the target
 //! and the rule's other effects standing, the target's own rules hearing
 //! the write, the defects of a field a type lacks, the define checks, and
-//! the circles of sets and moves; and each and next: the unfinished rows of
+//! the circles of sets and moves; a then that sets and moves as one step,
+//! all or nothing, the fields first and so judged in the state the row
+//! leaves (#1253); and each and next: the
+//! unfinished rows of
 //! another type that point at the row set to the next row by a field within
 //! a scope, null at the end and ties by key, a guard's veto leaving one
 //! row, 200 rows a command and a deadline due at once going on from the
@@ -33,7 +36,7 @@ use soft::Soft;
 use superschematic_rules::{
     key_of, merge_patch, Action, Answer, Behavior, Caller, ChangeSet, Code, Command, ConfigError,
     ConfigTarget, Core, Declaration, FieldSpec, GuardRequest, Hook, KeyedRow, LinkedRows, Listen,
-    Outcome, ReadRequest, Refusal, Row, RowChange, RowWrite, Source, TypeSpec, UseSpec,
+    Outcome, ReadRequest, Refusal, Row, RowChange, RowWrite, Source, SubRow, TypeSpec, UseSpec,
     ValidationIssue, ValidationRequest, Veto, View, WriteKind, LINKED_PAGE,
 };
 use superschematic_rules_behaviors::{core, Reactions, ReactionsConfig};
@@ -48,6 +51,8 @@ const NOW: i64 = 1_000_000;
 struct Memory {
     rows: BTreeMap<(String, String), Row>,
     specs: BTreeMap<String, TypeSpec>,
+    // The sub-table rows of each row, by its type and key.
+    sub_rows: BTreeMap<(String, String), Vec<SubRow>>,
 }
 
 impl Source for Memory {
@@ -60,7 +65,12 @@ impl Source for Memory {
             ReadRequest::HasRows { type_name } => Ok(Answer::HasRows(
                 self.rows.keys().any(|(name, _)| name == type_name),
             )),
-            ReadRequest::SubRows { .. } => Ok(Answer::SubRows(Vec::new())),
+            ReadRequest::SubRows { type_name, key, .. } => Ok(Answer::SubRows(
+                self.sub_rows
+                    .get(&(type_name.clone(), key.clone()))
+                    .cloned()
+                    .unwrap_or_default(),
+            )),
             ReadRequest::Linked {
                 type_name,
                 field,
@@ -526,7 +536,7 @@ fn the_config_checks_are_the_config_schema() {
                         "properties": {
                             "then": {
                                 "additionalProperties": false,
-                                "oneOf": [{"required": ["transition"]}, {"required": ["set"]}],
+                                "anyOf": [{"required": ["transition"]}, {"required": ["set"]}],
                                 "properties": {
                                     "each": {
                                         "additionalProperties": false,
@@ -671,17 +681,17 @@ fn the_config_checks_are_the_config_schema() {
         shape(json!({"rules": []})),
         ["/config/rules: must NOT have fewer than 1 items"]
     );
-    // A then holds a transition or a set, one of the two (#818), and a
-    // set's value is a string, a number, a boolean, null or { field }.
+    // A then holds a transition, a set or both (#818, #1253), and a set's
+    // value is a string, a number, a boolean, null or { field }.
     let then = |then: Value| json!({"rules": [{"when": {"enters": "doing"}, "then": then}]});
-    assert_eq!(
-        shape(then(json!({"transition": "done", "set": {"title": "x"}}))),
-        ["/config/rules/0/then: must match exactly one schema in oneOf"]
-    );
+    assert!(define(&task(then(
+        json!({"transition": "done", "set": {"title": "x"}})
+    )))
+    .is_ok());
     assert_eq!(
         shape(then(json!({"link": "project"}))),
         [
-            "/config/rules/0/then: must match exactly one schema in oneOf",
+            "/config/rules/0/then: must match a schema in anyOf",
             "/config/rules/0/then: must have required property 'set'",
             "/config/rules/0/then: must have required property 'transition'"
         ]
@@ -2029,6 +2039,336 @@ fn a_set_a_guard_vetoes_is_left_and_the_other_effects_stand() {
     assert_eq!(refusal.code, Code::InvalidInstance);
     assert_eq!(host.own("Project", "p1"), json!({}));
     assert_eq!(host.status("Project", "p1"), "planned");
+}
+
+// A board whose status StateRules holds: failed requires a stage and
+// freezes the headline.
+fn ruled(reactions: Value) -> TypeSpec {
+    board(reactions).with(UseSpec::on_type(
+        "StateRules",
+        json!({"states": {"failed": {"required": ["stage"], "frozen": ["headline"]}}}),
+    ))
+}
+
+/// A then that moves and sets does both as one step (#1253), on the row
+/// itself and through a link, in one write of the row: a `{ field }` reads
+/// the row the rule heard, and the fields are set before the move, so a
+/// state that requires one finds it and one that freezes it is entered
+/// with the new value.
+#[test]
+fn a_then_moves_and_sets_in_one_step() {
+    let urgent = rules([(
+        json!({"changes": {"field": "priority", "to": "urgent"}}),
+        json!({"transition": "doing", "set": {"note": {"field": "title"}, "title": {"field": "note"}}}),
+    )]);
+    let mut host = Host::new([project(project_rules()), card(urgent)]);
+    let own = json!({"title": "Fix", "note": "wip", "priority": "urgent"});
+    host.put("Task", "t1", own.clone(), "todo", 1);
+    let marked = || {
+        update(
+            image(json!({"title": "Fix", "note": "wip"}), Some(("todo", 1))),
+            image(own.clone(), Some(("todo", 1))),
+        )
+    };
+    let changes = changed(host.change("Task", "t1", marked()));
+    assert_eq!(
+        changes.rows,
+        [RowWrite::Update {
+            whole: Vec::new(),
+            type_name: "Task".into(),
+            key: "t1".into(),
+            expected_version: 1,
+            own: object(json!({"note": "Fix", "title": "wip"})),
+            owned: [(
+                "status".to_owned(),
+                object(json!({"status": "doing", "enteredAt": NOW}))
+            )]
+            .into_iter()
+            .collect(),
+        }]
+    );
+
+    // Through a link, into a state that requires the one field and freezes
+    // the other.
+    let failed = rules([(
+        json!({"enters": "failed"}),
+        json!({"link": "project", "transition": "failed", "set": {
+            "headline": {"field": "title"}, "stage": "broken"
+        }}),
+    )]);
+    let mut host = Host::new([ruled(project_rules()), card(failed)]);
+    host.put("Project", "p1", json!({"headline": "Old"}), "active", 1);
+    let own = json!({"title": "Deploy", "projectId": "p1"});
+    host.put("Task", "t1", own.clone(), "failed", 2);
+    let changes = changed(host.change("Task", "t1", entered(&own, "doing", "failed")));
+    assert_eq!(written(&changes), ["Project p1"]);
+    assert_eq!(
+        host.own("Project", "p1"),
+        json!({"headline": "Deploy", "stage": "broken"})
+    );
+    assert_eq!(host.status("Project", "p1"), "failed");
+}
+
+/// A target a then cannot move keeps its fields too (#1253): one in the
+/// state already, one with no transition to it, one that is gone, a row
+/// that has moved on from the state its enters rule heard, and one a
+/// `{ field }` of a linking row that is gone leaves. Two rules with one when
+/// each do what they can alone.
+#[test]
+fn a_then_that_cannot_move_its_target_sets_nothing() {
+    let fails = json!({"link": "project", "transition": "failed", "set": {"stage": "broken"}});
+    let both = rules([(json!({"enters": "failed"}), fails)]);
+    let own = json!({"title": "Deploy", "projectId": "p1"});
+    for (status, apart) in [
+        ("failed", json!({"stage": "broken"})),
+        ("planned", json!({"stage": "broken"})),
+    ] {
+        let mut host = Host::new([board(project_rules()), card(both.clone())]);
+        host.put("Project", "p1", json!({}), status, 1);
+        host.put("Task", "t1", own.clone(), "failed", 2);
+        let left = changed(host.change("Task", "t1", entered(&own, "doing", "failed")));
+        assert!(left.rows.is_empty(), "{status}");
+        // The same as two rules sets the field alone.
+        let two = rules([
+            (
+                json!({"enters": "failed"}),
+                json!({"link": "project", "set": {"stage": "broken"}}),
+            ),
+            (
+                json!({"enters": "failed"}),
+                json!({"link": "project", "transition": "failed"}),
+            ),
+        ]);
+        let mut host = Host::new([board(project_rules()), card(two)]);
+        host.put("Project", "p1", json!({}), status, 1);
+        host.put("Task", "t1", own.clone(), "failed", 2);
+        changed(host.change("Task", "t1", entered(&own, "doing", "failed")));
+        assert_eq!(host.own("Project", "p1"), apart, "{status}");
+        assert_eq!(host.status("Project", "p1"), status);
+    }
+    let mut host = Host::new([board(project_rules()), card(both)]);
+    host.put("Task", "t1", own.clone(), "failed", 2);
+    let gone = changed(host.change("Task", "t1", entered(&own, "doing", "failed")));
+    assert!(gone.rows.is_empty());
+
+    // The row itself, moved on from the state it entered.
+    let started = rules([(
+        json!({"enters": "doing"}),
+        json!({"transition": "done", "set": {"note": "done"}}),
+    )]);
+    let mut host = Host::new([project(project_rules()), card(started)]);
+    host.put("Task", "t1", json!({}), "failed", 3);
+    let left = changed(host.change("Task", "t1", entered(&json!({}), "todo", "doing")));
+    assert!(left.rows.is_empty());
+
+    // The linking row a `{ field }` reads, gone.
+    let closing = rules([(
+        json!({"allTerminal": {"schema": "Task", "link": "project"}}),
+        json!({"transition": "done", "set": {"headline": {"field": "title"}}}),
+    )]);
+    let mut host = Host::new([board(closing), card(task_rules())]);
+    host.put("Project", "p1", json!({}), "active", 1);
+    host.put("Task", "t2", json!({"projectId": "p1"}), "done", 2);
+    let deleted = write(
+        WriteKind::Delete,
+        Some(image(own.clone(), Some(("doing", 1)))),
+        None,
+    );
+    let left = changed(host.change("Task", "t1", deleted));
+    assert!(written(&left).is_empty(), "{:?}", left.rows);
+    assert_eq!(host.own("Project", "p1"), json!({}));
+    assert_eq!(host.status("Project", "p1"), "active");
+}
+
+/// A guard's veto of the set or of the move undoes both and leaves the
+/// rule's other effects standing (#1253); an update the target's validation
+/// refuses, and a move the worker may not make, refuse the change.
+#[test]
+fn a_veto_of_either_half_of_a_then_undoes_both() {
+    let started = rules([
+        (
+            json!({"enters": "doing"}),
+            json!({"link": "project", "set": {"stage": "seen"}}),
+        ),
+        (
+            json!({"enters": "doing"}),
+            json!({"link": "project", "transition": "active", "set": {
+                "headline": {"field": "title"}, "stage": "started"
+            }}),
+        ),
+    ]);
+    let run = |spec: TypeSpec, project: Value, title: &str| {
+        let own = json!({"title": title, "projectId": "p1"});
+        let mut host = Host::new([spec, card(started.clone())]);
+        host.put("Project", "p1", project, "planned", 1);
+        host.put("Task", "t1", own.clone(), "doing", 2);
+        let outcome = host.change("Task", "t1", entered(&own, "todo", "doing"));
+        (host, outcome)
+    };
+    // Nothing vetoes: both, with the other rule's set.
+    let (host, outcome) = run(board(project_rules()), json!({}), "Fix");
+    assert_eq!(written(&changed(outcome)), ["Project p1"]);
+    assert_eq!(
+        host.own("Project", "p1"),
+        json!({"headline": "Fix", "stage": "started"})
+    );
+    assert_eq!(host.status("Project", "p1"), "active");
+    // Seal vetoes the set, and Freeze the move after it: neither happens,
+    // and the other rule's set stands.
+    for held in ["sealed", "frozen"] {
+        let (host, outcome) = run(board(project_rules()), json!({ held: true }), "Fix");
+        assert_eq!(written(&changed(outcome)), ["Project p1"], "{held}");
+        assert_eq!(
+            host.own("Project", "p1"),
+            json!({ held: true, "stage": "seen" })
+        );
+        assert_eq!(host.status("Project", "p1"), "planned", "{held}");
+    }
+    // The target's validation refuses the fields.
+    let (host, outcome) = run(board(project_rules()), json!({}), "");
+    let refusal = outcome.into_result().expect_err("refused");
+    assert_eq!(refusal.code, Code::InvalidInstance);
+    assert_eq!(host.own("Project", "p1"), json!({}));
+    // The worker lacks the transition's permission.
+    let mut flow = project_flow();
+    flow["transitions"][0]["permission"] = json!("project:start");
+    let (host, outcome) = run(with_flow(board(project_rules()), flow), json!({}), "Fix");
+    let refusal = outcome.into_result().expect_err("refused");
+    assert_eq!(refusal.code, Code::Forbidden);
+    assert_eq!(host.own("Project", "p1"), json!({}));
+}
+
+/// A then that sets and moves is judged in the state its target leaves
+/// (#1253): a field StateRules freezes there, and one whose change spends the
+/// sign-offs Approvals counts for the move, leave the target as it is, where
+/// two rules, the move first, do both. So does a null for a field StateRules
+/// requires in the state entered, where two rules make the move alone. The
+/// build refuses such a then (reactionsOneStep).
+#[test]
+fn a_then_whose_set_vetoes_its_move_leaves_the_target() {
+    let when = json!({"enters": "doing"});
+    let apart_and_as_one = |to: &str, headline: Value| {
+        let moves = json!({"link": "project", "transition": to});
+        let sets = json!({"link": "project", "set": {"headline": headline}});
+        let both = json!({"link": "project", "transition": to, "set": {"headline": headline}});
+        [
+            rules([(when.clone(), moves), (when.clone(), sets)]),
+            rules([(when.clone(), both)]),
+        ]
+    };
+    let run = |spec: &TypeSpec, reactions: Value, from: &str| {
+        let own = json!({"title": "Fix", "projectId": "p1"});
+        let mut host = Host::new([spec.clone(), card(reactions)]);
+        host.put("Project", "p1", json!({"headline": "Broke"}), from, 1);
+        host.put("Task", "t1", own.clone(), "doing", 2);
+        host.memory.sub_rows.insert(
+            ("Project".to_owned(), "p1".to_owned()),
+            vec![SubRow::new(
+                "0000000001",
+                object(json!({"state": "done", "subject": "ann", "at": 1})),
+            )],
+        );
+        changed(host.change("Task", "t1", entered(&own, "todo", "doing")));
+        (host.status("Project", "p1"), host.own("Project", "p1"))
+    };
+
+    // failed freezes the headline, which reopening clears.
+    let mut flow = project_flow();
+    flow["transitions"][1] = json!({"from": "failed", "to": "active"});
+    flow["outcomes"] = json!({"done": "success", "cancelled": "neutral"});
+    let frozen = with_flow(ruled(project_rules()), flow.clone());
+    let [apart, one] = apart_and_as_one("active", Value::Null);
+    assert_eq!(
+        run(&frozen, apart, "failed"),
+        ("active".to_owned(), json!({}))
+    );
+    assert_eq!(
+        run(&frozen, one, "failed"),
+        ("failed".to_owned(), json!({"headline": "Broke"}))
+    );
+
+    // active requires the headline, which the set has cleared as it moves.
+    let required = with_flow(board(project_rules()), flow).with(UseSpec::on_type(
+        "StateRules",
+        json!({"states": {"active": {"required": ["headline"]}}}),
+    ));
+    let [apart, one] = apart_and_as_one("active", Value::Null);
+    assert_eq!(
+        run(&required, apart, "failed"),
+        ("active".to_owned(), json!({"headline": "Broke"}))
+    );
+    assert_eq!(
+        run(&required, one, "failed"),
+        ("failed".to_owned(), json!({"headline": "Broke"}))
+    );
+
+    // done is gated, and any change spends its sign-offs.
+    let gate = json!({"count": 1, "permission": "project:sign", "excludeCreator": false});
+    let gated = board(project_rules()).with(UseSpec::on_type(
+        "Approvals",
+        json!({"gates": {"done": gate}}),
+    ));
+    let [apart, one] = apart_and_as_one("done", json!({"field": "title"}));
+    assert_eq!(
+        run(&gated, apart, "active"),
+        ("done".to_owned(), json!({"headline": "Fix"}))
+    );
+    assert_eq!(
+        run(&gated, one, "active"),
+        ("active".to_owned(), json!({"headline": "Broke"}))
+    );
+}
+
+/// Both halves of a then count among the rules on the row itself (#1253):
+/// its move among the states they go round, and its set among the sets that
+/// set one another off. A circle that leaves the rule by its move alone is
+/// the states' to judge.
+#[test]
+fn both_halves_of_a_then_count_in_the_circles() {
+    let flow = json!({
+        "states": ["open", "held"],
+        "transitions": [{"from": "open", "to": "held"}, {"from": "held", "to": "open"}]
+    });
+    assert_eq!(
+        rule(&with_flow(
+            card(rules([
+                (
+                    json!({"enters": "open"}),
+                    json!({"transition": "held", "set": {"flagged": true}})
+                ),
+                (json!({"enters": "held"}), json!({"transition": "open"}))
+            ])),
+            flow
+        )),
+        "its rules on the instance itself move it round the states open, held, open for ever"
+    );
+    assert_eq!(
+        rule(&card(rules([
+            (
+                json!({"enters": "doing"}),
+                json!({"transition": "done", "set": {"note": "x"}})
+            ),
+            (
+                json!({"changes": {"field": "note"}}),
+                json!({"transition": "doing"})
+            )
+        ]))),
+        "its rules on the instance itself set one another off for ever: rule 1, rule 2, rule 1"
+    );
+    // A rule with no to hears its own move, which leaves it in the state.
+    let any = rules([(
+        json!({"changes": {"field": "status"}}),
+        json!({"transition": "dropped", "set": {"flagged": true}}),
+    )]);
+    assert!(define(&card(any)).is_ok());
+    // A then with each still sets alone.
+    assert_eq!(
+        rule(&board(rules([(
+            json!({"enters": "done"}),
+            json!({"each": {"schema": "Task", "link": "project"}, "transition": "done", "set": {"note": "x"}})
+        )]))),
+        "rule 1: then.each names the rows a set writes, and the then moves: a then with each sets their fields"
+    );
 }
 
 /// The write a set makes is an update of its target's own fields, which

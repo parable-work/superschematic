@@ -69,7 +69,18 @@ struct Scenario {
         deserialize_with = "import_permission"
     )]
     import_permission: Option<String>,
+    /// The columns the scenario's descriptor declares beside the fixture's,
+    /// by kind, each with its value class.
+    #[serde(default)]
+    columns: BTreeMap<String, BTreeMap<String, String>>,
     steps: Vec<Step>,
+}
+
+impl Scenario {
+    /// The descriptor of the scenario's graph.
+    fn descriptor(&self) -> String {
+        support::descriptor_with(&self.columns)
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -446,15 +457,15 @@ fn fixture_options() -> Options {
     }
 }
 
-/// The fixed layout's adapter, graph `recipe`, in `dialect`.
-fn fixed_adapter(dialect: Dialect) -> Arc<FixedLayout> {
+/// The fixed layout's adapter of the graph `descriptor` describes, `recipe`,
+/// in `dialect`.
+fn fixed_adapter(dialect: Dialect, descriptor: &str) -> Arc<FixedLayout> {
     let options = fixed::Options {
         graph: "recipe".to_owned(),
         ..fixed::Options::default()
     };
     Arc::new(
-        FixedLayout::with_dialect(dialect, &support::descriptor(), options)
-            .expect("the fixture's adapter"),
+        FixedLayout::with_dialect(dialect, descriptor, options).expect("the descriptor's adapter"),
     )
 }
 
@@ -485,8 +496,12 @@ macro_rules! fail {
 }
 
 impl Runner {
-    fn with(backend: &'static str, storage: Arc<dyn Storage>, database: Database) -> Runner {
-        let descriptor = support::descriptor();
+    fn with(
+        backend: &'static str,
+        storage: Arc<dyn Storage>,
+        database: Database,
+        descriptor: String,
+    ) -> Runner {
         Runner {
             backend,
             engine: fixture_engine(&descriptor, storage.clone()),
@@ -506,8 +521,7 @@ impl Runner {
     /// A runner inside a host's transaction: an engine with no storage of
     /// its own, over the host's database. It runs the steps a runner on
     /// `sqlite` runs, since its backend is the fixed layout.
-    fn inside(host: Host) -> Runner {
-        let descriptor = support::descriptor();
+    fn inside(host: Host, descriptor: String) -> Runner {
         Runner {
             backend: SQLITE,
             engine: Engine::unbound(&descriptor, fixture_options()).expect("the fixture's engine"),
@@ -527,7 +541,7 @@ impl Runner {
     /// A runner on the fixed layout on SQLite, in an in-memory database of
     /// its own, inside a host's transaction over plain rusqlite.
     #[cfg(feature = "rusqlite")]
-    fn sqlite_inside_a_host() -> Runner {
+    fn sqlite_inside_a_host(descriptor: String) -> Runner {
         let connection =
             rusqlite::Connection::open_in_memory().expect("open an in-memory database");
         connection
@@ -546,16 +560,20 @@ impl Runner {
                 .execute_batch(&statement)
                 .expect("create the layout");
         }
-        Runner::inside(Host::Sqlite {
-            connection,
-            adapter: fixed_adapter(Dialect::Sqlite),
-        })
+        let adapter = fixed_adapter(Dialect::Sqlite, &descriptor);
+        Runner::inside(
+            Host::Sqlite {
+                connection,
+                adapter,
+            },
+            descriptor,
+        )
     }
 
     /// A runner on the fixed layout on Postgres, in a schema of its own of
     /// the database `dsn` names, inside a host's transaction over the
     /// synchronous `postgres` client.
-    fn postgres_inside_a_host(dsn: &str) -> Runner {
+    fn postgres_inside_a_host(dsn: &str, descriptor: String) -> Runner {
         let schema = PostgresSchema::create(dsn, "vg_rust_fixed_scenario");
         let mut client = schema.connect();
         let mut tx = client.transaction().expect("begin");
@@ -570,18 +588,22 @@ impl Runner {
             tx.batch_execute(&statement).expect("create the layout");
         }
         tx.commit().expect("commit the layout");
-        Runner::inside(Host::Postgres {
-            client: Box::new(client),
-            adapter: fixed_adapter(Dialect::Postgres),
-            _schema: schema,
-        })
+        let adapter = fixed_adapter(Dialect::Postgres, &descriptor);
+        Runner::inside(
+            Host::Postgres {
+                client: Box::new(client),
+                adapter,
+                _schema: schema,
+            },
+            descriptor,
+        )
     }
 
     /// A runner on Postgres, in a schema of its own of the database `dsn`
     /// names.
-    async fn new(dsn: &str) -> Runner {
+    async fn new(dsn: &str, descriptor: String) -> Runner {
         let schema = support::Schema::create(dsn, "vg_rust_scenario").await;
-        let adapter = support::adapter();
+        let adapter = support::adapter_of(&descriptor);
         let store = schema.storage(&adapter).await;
         let storage: Arc<dyn Storage> = store.clone();
         let database = Database::Postgres {
@@ -589,12 +611,12 @@ impl Runner {
             store,
             schema,
         };
-        Runner::with(POSTGRES, storage, database)
+        Runner::with(POSTGRES, storage, database, descriptor)
     }
 
     /// A runner on SQLite, in an in-memory database of its own.
     #[cfg(feature = "rusqlite")]
-    async fn sqlite() -> Runner {
+    async fn sqlite(descriptor: String) -> Runner {
         let connection =
             rusqlite::Connection::open_in_memory().expect("open an in-memory database");
         let client = Rusqlite::new(connection);
@@ -602,16 +624,15 @@ impl Runner {
             graph: "recipe".to_owned(),
             ..sqlite::Options::default()
         };
-        let adapter = Arc::new(
-            sqlite::Adapter::new(&support::descriptor(), options).expect("the fixture's adapter"),
-        );
+        let adapter =
+            Arc::new(sqlite::Adapter::new(&descriptor, options).expect("the descriptor's adapter"));
         adapter
             .create_tables(&client)
             .await
             .expect("create the layout");
         let store = Arc::new(adapter.storage(client).await.expect("bind the client"));
         let storage: Arc<dyn Storage> = store.clone();
-        Runner::with(SQLITE, storage, Database::Sqlite { store })
+        Runner::with(SQLITE, storage, Database::Sqlite { store }, descriptor)
     }
 
     /// Gives the scenario's import permission to the runner's engine and to
@@ -1900,12 +1921,12 @@ fn scenarios_read() {
     }
 }
 
-/// Runs every scenario on one backend, each on a runner `open` gives it and
-/// in a task of its own, so one that fails reports its step and the rest
+/// Runs every scenario on one backend, each on a runner `open` gives its
+/// descriptor and in a task of its own, so one that fails reports its step and the rest
 /// still run; each database is dropped whatever happened.
 async fn every_scenario<F, Opening>(backend: &'static str, open: F)
 where
-    F: Fn() -> Opening,
+    F: Fn(String) -> Opening,
     Opening: std::future::Future<Output = Runner> + Send + 'static,
 {
     let mut failures = Vec::new();
@@ -1913,7 +1934,7 @@ where
     for path in &files {
         let scenario = read_scenario(path, backend);
         let name = scenario.name.clone();
-        let opening = open();
+        let opening = open(scenario.descriptor());
         let outcome = tokio::spawn(async move {
             let mut runner = opening.await;
             run_scenario(&mut runner, &scenario).await;
@@ -1955,9 +1976,9 @@ async fn scenarios() {
     let Some(dsn) = support::database("scenarios") else {
         return;
     };
-    every_scenario(POSTGRES, || {
+    every_scenario(POSTGRES, |descriptor| {
         let dsn = dsn.clone();
-        async move { Runner::new(&dsn).await }
+        async move { Runner::new(&dsn, descriptor).await }
     })
     .await;
 }
@@ -1980,17 +2001,17 @@ fn panic_message(panic: &(dyn std::any::Any + Send)) -> String {
 }
 
 /// Runs every scenario inside a host's transaction, each on a runner `open`
-/// gives it, synchronously: no executor, each scenario polled once to its
+/// gives its descriptor, synchronously: no executor, each scenario polled once to its
 /// end, each operation through `Engine::run_on`. One that fails reports its
 /// step and the rest still run; each database is dropped whatever
 /// happened. It returns how many scenarios ran.
-fn every_scenario_inside(label: &str, open: impl Fn() -> Runner) -> usize {
+fn every_scenario_inside(label: &str, open: impl Fn(String) -> Runner) -> usize {
     let mut failures = Vec::new();
     let files = scenario_files();
     for path in &files {
         let scenario = read_scenario(path, SQLITE);
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let mut runner = open();
+            let mut runner = open(scenario.descriptor());
             ready(run_scenario(&mut runner, &scenario))
                 .expect("a scenario inside a host's transaction is ready at its first poll");
             scenario.steps.len()
@@ -2039,7 +2060,7 @@ fn scenarios_on_the_fixed_layout_on_postgres_inside_a_hosts_transaction() {
     };
     let ran = every_scenario_inside(
         "the fixed layout on postgres inside a host's transaction",
-        || Runner::postgres_inside_a_host(&dsn),
+        |descriptor| Runner::postgres_inside_a_host(&dsn, descriptor),
     );
     assert_eq!(ran, scenario_files().len());
 }
@@ -2412,13 +2433,13 @@ async fn scenario_backends() {
     let Some(dsn) = support::database("scenario_backends") else {
         return;
     };
-    backends_scenario(Runner::new(&dsn).await).await;
+    backends_scenario(Runner::new(&dsn, support::descriptor()).await).await;
 }
 
 #[cfg(feature = "rusqlite")]
 #[tokio::test(flavor = "multi_thread")]
 async fn scenario_backends_on_sqlite() {
-    backends_scenario(Runner::sqlite().await).await;
+    backends_scenario(Runner::sqlite(support::descriptor()).await).await;
 }
 
 /// Inside a host's transaction the runner runs the steps for `sqlite`, the
@@ -2426,10 +2447,16 @@ async fn scenario_backends_on_sqlite() {
 #[test]
 fn scenario_backends_inside_a_hosts_transaction() {
     #[cfg(feature = "rusqlite")]
-    ready(backends_scenario(Runner::sqlite_inside_a_host())).expect("ready at its first poll");
+    ready(backends_scenario(Runner::sqlite_inside_a_host(
+        support::descriptor(),
+    )))
+    .expect("ready at its first poll");
     if let Some(dsn) = support::database("scenario_backends_inside_a_hosts_transaction") {
-        ready(backends_scenario(Runner::postgres_inside_a_host(&dsn)))
-            .expect("ready at its first poll");
+        ready(backends_scenario(Runner::postgres_inside_a_host(
+            &dsn,
+            support::descriptor(),
+        )))
+        .expect("ready at its first poll");
     }
 }
 
@@ -2453,7 +2480,7 @@ async fn scenario_roots_and_sql_on_sqlite() {
         SQLITE,
     )
     .expect("the scenario reads");
-    let mut runner = Runner::sqlite().await;
+    let mut runner = Runner::sqlite(support::descriptor()).await;
     run_scenario(&mut runner, &scenario).await;
     // A column that is not text or NULL is refused.
     let refused = parse_scenario(
@@ -2465,7 +2492,7 @@ async fn scenario_roots_and_sql_on_sqlite() {
     )
     .expect("the scenario reads");
     let outcome = tokio::spawn(async move {
-        let mut runner = Runner::sqlite().await;
+        let mut runner = Runner::sqlite(support::descriptor()).await;
         run_scenario(&mut runner, &refused).await;
     })
     .await;
@@ -2505,7 +2532,7 @@ async fn scenario_roots() {
         POSTGRES,
     )
     .expect("the scenario reads");
-    let mut runner = Runner::new(&dsn).await;
+    let mut runner = Runner::new(&dsn, support::descriptor()).await;
     run_scenario(&mut runner, &scenario).await;
     match runner
         .engine

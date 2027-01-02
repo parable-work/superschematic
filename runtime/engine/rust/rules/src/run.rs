@@ -84,7 +84,7 @@ use serde_json::{Map, Value};
 
 use crate::behavior::{
     Along, AlongOf, Change, ConfigError, ConfigTarget, ContractQuery, Declaration, GuardRequest,
-    Heard, Hook, Listen, OperationDecl, Stop, TableDecl, ValidationRequest, Written,
+    Heard, Hook, Listen, OperationCall, OperationDecl, Stop, TableDecl, ValidationRequest, Written,
     CONCERNED_PAGE,
 };
 use crate::changes::{
@@ -1538,17 +1538,19 @@ impl<'a> Run<'a> {
     /// An operation's write of its row's own fields ([`crate::Cx::update`]):
     /// the merge patch applied to the fields as the run has them, held to an
     /// update's validation, the core's own issue first (a field anchor's
-    /// field), then to every use's guard, handed no precondition. One that
-    /// changes nothing asks no guard and writes nothing. The row's write
-    /// carries each field the patch names at its value after it, and the
-    /// row keeps its fields from before the first such write for its
-    /// after-change hooks, and each field the patch names records where it
-    /// came from: the writing use's behavior, with the entry `attribution`
-    /// gives it (D73). Answers whether it changed the fields.
+    /// field), then to every use's guard, handed no precondition and told the
+    /// `call` the operation's handler runs for. One that changes nothing asks
+    /// no guard and writes nothing. The row's write carries each field the
+    /// patch names at its value after it, and the row keeps its fields from
+    /// before the first such write for its after-change hooks, and each field
+    /// the patch names records where it came from: the writing use's
+    /// behavior, with the entry `attribution` gives it (D73). Answers whether
+    /// it changed the fields.
     pub fn update_own(
         &self,
         frame: Frame<'_>,
         index: usize,
+        call: OperationCall<'_>,
         patch: &Map<String, Value>,
         attribution: &Map<String, Value>,
     ) -> Hook<bool> {
@@ -1563,6 +1565,7 @@ impl<'a> Run<'a> {
                 patch,
                 after: &after,
                 writer: Some(frame.uses[index].spec.id()),
+                call: Some(call),
             },
             false,
             None,
@@ -1783,8 +1786,9 @@ impl<'a> Run<'a> {
     // undoing runs a call and undoes its effects when it stops: refused, or
     // waiting on a read or a lock, so a hook that goes on past it (D104,
     // Stop::is_waiting) goes on from the state before it. The reads and
-    // locks it asked for stay asked for (missing).
-    fn undoing<T>(&self, call: impl FnOnce() -> Hook<T>) -> Hook<T> {
+    // locks it asked for stay asked for (missing). Cx::together runs several
+    // as one.
+    pub(crate) fn undoing<T>(&self, call: impl FnOnce() -> Hook<T>) -> Hook<T> {
         let saved = self.save();
         let result = call();
         if result.is_err() {
@@ -2114,6 +2118,7 @@ impl<'a> Run<'a> {
                     patch,
                     after: &after,
                     writer: None,
+                    call: None,
                 },
                 false,
                 None,
@@ -2515,6 +2520,7 @@ impl<'a> Run<'a> {
                     patch: &effective_patch,
                     after: &row.own,
                     writer: None,
+                    call: None,
                 },
             )?;
             return Ok(self.changes(Value::Null));
@@ -2543,6 +2549,7 @@ impl<'a> Run<'a> {
                 patch,
                 after: &after,
                 writer: None,
+                call: None,
             },
         )?;
         {
@@ -3650,7 +3657,7 @@ impl<'a> Run<'a> {
             writable,
             own: false,
             fired: false,
-            handler: false,
+            handler: None,
             precondition: None,
         }
     }
@@ -4109,7 +4116,7 @@ impl<'a> Run<'a> {
                 // command's own, whose unchanged() the core honors.
                 let scope = Scope {
                     own: caller.is_none(),
-                    handler: true,
+                    handler: request.call(),
                     ..self.scope(frame, index, &declared.name, declared.writes && writable)
                 };
                 let result = bound

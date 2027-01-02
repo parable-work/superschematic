@@ -135,6 +135,10 @@ func generateDefinition(reg *registry.Registry, profiled bool) ([]byte, error) {
 		return nil, err
 	}
 
+	if err := openGraphEpochValues(defs); err != nil {
+		return nil, err
+	}
+
 	if err := closeExtensionSlots(defs, reg); err != nil {
 		return nil, err
 	}
@@ -289,6 +293,27 @@ func constrainEnqueueConditionLists(defs map[string]any) error {
 				map[string]any{"type": "boolean"},
 			},
 		}
+	}
+	return nil
+}
+
+// openGraphEpochValues writes the schema of the values an epoch step fills a
+// column with and maps (@versionGraph epochs, #1254), any JSON value, as an
+// object that says nothing: the reflector emits `true` for Go's `any`, which
+// gives schemafiletypes no schema object.
+func openGraphEpochValues(defs map[string]any) error {
+	fill, err := propertiesOf(defs, "GraphEpochFill")
+	if err != nil {
+		return err
+	}
+	fill["value"] = map[string]any{}
+	replace, err := propertiesOf(defs, "GraphEpochMap")
+	if err != nil {
+		return err
+	}
+	replace["values"] = map[string]any{
+		"type":  "array",
+		"items": map[string]any{"type": "array", "items": map[string]any{}},
 	}
 	return nil
 }

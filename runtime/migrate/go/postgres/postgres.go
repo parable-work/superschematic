@@ -424,6 +424,14 @@ func (d *Driver) IsLockTimeout(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable
 }
 
+// RefusedByRows reports an integrity constraint violation (SQLSTATE class
+// 23), such as the duplicates a unique index finds, or a data exception
+// (class 22), such as a value an index's expression does not take.
+func (d *Driver) RefusedByRows(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (strings.HasPrefix(pgErr.Code, "22") || strings.HasPrefix(pgErr.Code, "23"))
+}
+
 // querier is what a pgx.Conn and a pgx.Tx share.
 type querier interface {
 	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
@@ -438,7 +446,10 @@ type conn struct {
 	schema string
 }
 
-var _ migrate.TargetSchemaConn = conn{}
+var (
+	_ migrate.TargetSchemaConn = conn{}
+	_ migrate.RowsRefuser      = (*Driver)(nil)
+)
 
 // TargetSchema is the driver's target schema, or empty for none.
 func (c conn) TargetSchema() string { return c.schema }

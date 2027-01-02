@@ -165,6 +165,11 @@ type Hazard struct {
 	// schema field where there is one ("Order.total changes from Int64 to
 	// Decimal: BIGINT to NUMERIC rewrites the table").
 	Reason string `json:"reason"`
+	// Rows is the table, by its name in the previous version, a row of
+	// which may fail the step of a data-dependent hazard; empty when none
+	// can, as where the step changes who may read them. It is no part of
+	// the plan: a caller that applies one while it plans reads it (#1256).
+	Rows string `json:"-"`
 }
 
 // HazardID is "<class>:<subject>", with "@<reader>" appended when reader

@@ -3,7 +3,7 @@
 // typecheck`, which `make ts` runs, checks it, and fails on an expected
 // error (@ts-expect-error) that no longer errors.
 import type { Assignment, Barrier, Bundle, Mailbox, Reservation, ReservationSettings } from "./index";
-import type { Seats, Workflow } from "./index";
+import type { Lease, Seats, Workflow } from "./index";
 
 // A bundle imposes no members: a table implements it with its own fields
 // alone, and the first type argument is the table itself.
@@ -27,6 +27,9 @@ export abstract class Message implements Mailbox<Message, { ttlMs: 30000 }> {
 }
 
 export abstract class Chore implements Assignment<Chore, {}> {
+  title: string;
+}
+export abstract class Errand implements Assignment<Errand, { assign: "errands.assign"; acquireOnly: true }>, Lease<Errand, {}> {
   title: string;
 }
 

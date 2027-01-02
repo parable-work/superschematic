@@ -109,8 +109,9 @@ const otelServiceName = "OTEL_SERVICE_NAME"
 //   - migrate expand: it plans each hosted DB schema's migration from the
 //     model its database recorded to the model the deploy wrote into
 //     ModelsDir, and applies it with the migration runner, expand and
-//     contract back to back, since no server of a previous version runs;
-//     migrate contract has nothing left to run;
+//     contract back to back: as an environment starts, no server of a
+//     previous version runs; as Reload applies an edit, one may, until
+//     its own restart. migrate contract has nothing left to run;
 //   - rollout: it builds each Go server's entrypoint module with `go
 //     build`, and each Rust server's crate with `cargo build --release
 //     --locked` into the program directory's RustTargetDir (D57), and
@@ -179,6 +180,11 @@ type Provisioner struct {
 	// dependencies or the repository's test installation, in that order.
 	Workerd string
 
+	// Watch keeps what Reload needs to apply an edit to the environment
+	// this provisioner applied (reload.go): stack dev --watch. It is set
+	// before the first step is applied.
+	Watch bool
+
 	mu      sync.Mutex
 	console *console
 	running map[string][]*runningServer
@@ -203,6 +209,13 @@ type Provisioner struct {
 
 	// sites are the file servers of each environment's sites (sites.go).
 	sites map[string][]*runningSite
+
+	// watched is what Watch keeps of each environment (reload.go).
+	watched map[string]*watchedEnvironment
+
+	// building holds one build of an environment's code back while another
+	// runs, with Watch: Reload's, and a job's the console asked for.
+	building sync.Mutex
 }
 
 var _ registry.Provisioner = (*Provisioner)(nil)
@@ -212,6 +225,13 @@ type runningServer struct {
 	server *Server
 	proc   Process
 	output []*prefixWriter
+
+	// fingerprint is what the process runs, ready whether it was ready
+	// once, and stopping whether the provisioner stops it: what Reload
+	// reads, and what tells an exit from a stop (reload.go).
+	fingerprint string
+	ready       bool
+	stopping    bool
 }
 
 // SetOutput replaces Out: where the provisioner registered with the target
@@ -481,6 +501,12 @@ func (p *Provisioner) Apply(ctx context.Context, req registry.ProvisionRequest, 
 	if err != nil {
 		return err
 	}
+	return p.apply(ctx, req, prog, step)
+}
+
+// apply is Apply of a step of prog, the request's program.
+func (p *Provisioner) apply(ctx context.Context, req registry.ProvisionRequest, prog *Program, step ir.DeployStep) error {
+	p.noteApplied(req, prog)
 	rt, err := p.effectiveRuntime(req.Environment)
 	if err != nil {
 		return err
@@ -684,7 +710,9 @@ func (p *Provisioner) destroy(ctx context.Context, req registry.ProvisionRequest
 	if err != nil {
 		return err
 	}
+	prog = p.withDropped(req, prog)
 	errs := []error{p.stopSites(key(req.Environment)), p.stopWorkerd(key(req.Environment)), p.stopServers(key(req.Environment))}
+	p.pruneSites(req)
 	if purge {
 		if dir, err := stateDirOf(req.Backend); err == nil {
 			workDir := filepath.Join(dir, WorkerdDir)
@@ -1250,98 +1278,159 @@ func (p *Provisioner) startNativeServers(ctx context.Context, req registry.Provi
 			}
 		}
 	}
-	type built struct {
-		server *Server
-		cmd    Command
-	}
-	var builds []built
+	var builds []builtServer
 	outputs, err := p.runOutputs(req, prog)
 	if err != nil {
 		return err
 	}
 	var binaries map[string]string
 	for _, s := range servers {
-		module := filepath.Join(req.OutputRoot, filepath.FromSlash(s.Module))
-		if info, err := os.Stat(module); err != nil || !info.IsDir() {
-			return fmt.Errorf("local: %s %s: no entrypoint module at %s; the stack's build writes it (docs/stack-model.md, section 8.1)", s.what(), s.Deployable, module)
+		module, err := serverModule(req, s)
+		if err != nil {
+			return err
 		}
 		env, err := serverEnv(s, secrets, req.Parameters, outputs)
 		if err != nil {
 			return fmt.Errorf("local: %s %s: %w", s.what(), s.Deployable, err)
 		}
-		if s.Language == LanguageTypeScript {
-			if err := p.InstallWorkspace(ctx, req.OutputRoot, tools[s.Language]); err != nil {
+		if s.Language == LanguageRust && binaries == nil {
+			if binaries, err = rustBinaries(req.OutputRoot, prog); err != nil {
 				return err
 			}
-			builds = append(builds, built{server: s, cmd: Command{Path: tools[s.Language], Args: []string{TypeScriptEntrypoint}, Dir: module, Env: env}})
-			continue
 		}
-		if s.Language == LanguageRust {
-			if binaries == nil {
-				if binaries, err = rustBinaries(req.OutputRoot, prog); err != nil {
-					return err
-				}
-			}
-			binary, err := p.buildRust(ctx, req, s.crate(), tools[s.Language], binaries[s.ID])
-			if err != nil {
-				return err
-			}
-			if s.Kind == "app" {
-				if binary, err = p.bundleAppAssets(ctx, req, s, binary); err != nil {
-					return err
-				}
-			}
-			builds = append(builds, built{server: s, cmd: Command{Path: binary, Dir: module, Env: env}})
-			continue
-		}
-		binary, err := filepath.Abs(filepath.Join(req.Dir, filepath.FromSlash(s.Binary)))
+		b, err := p.buildServer(ctx, req, s, module, tools[s.Language], binaries[s.ID], false)
 		if err != nil {
 			return err
 		}
-		p.printf("build %s: go build %s", s.Deployable, s.Module)
-		if err := p.runBuild(ctx, Command{Path: tools[s.Language], Args: []string{"build", "-o", binary, "."}, Dir: module}, goBuildEnv(req)); err != nil {
-			return fmt.Errorf("local: build %s %s: %w", s.what(), s.Deployable, err)
-		}
-		builds = append(builds, built{server: s, cmd: Command{Path: binary, Dir: module, Env: env}})
+		b.cmd.Env = env
+		builds = append(builds, b)
 	}
 	k := key(req.Environment)
 	for _, b := range builds {
-		if err := p.stopServer(k, b.server.ID); err != nil {
+		if err := p.startServer(k, req, b); err != nil {
 			return err
 		}
-		if b.server.Port != 0 && p.runner().PortInUse(b.server.Port) {
-			return fmt.Errorf("local: %s %s: port %d is in use, by another program or a server an earlier run left behind; stop it, or give %s another port with its port setting", b.server.what(), b.server.Deployable, b.server.Port, b.server.Deployable)
-		}
-		c := p.out()
-		stdout, stderr := c.writer(b.server.Deployable), c.writer(b.server.Deployable)
-		cmd := b.cmd
-		cmd.Stdout, cmd.Stderr = stdout, stderr
-		proc, err := p.runner().Start(cmd)
-		if err != nil {
-			return fmt.Errorf("local: start %s %s: %w", b.server.what(), b.server.Deployable, err)
-		}
-		p.mu.Lock()
-		if p.running == nil {
-			p.running = map[string][]*runningServer{}
-		}
-		p.running[k] = append(p.running[k], &runningServer{server: b.server, proc: proc, output: []*prefixWriter{stdout, stderr}})
-		p.mu.Unlock()
-		if b.server.URL == "" {
-			p.printf("start %s %s", b.server.what(), b.server.Deployable)
-			continue
-		}
-		p.printf("start %s on %s", b.server.Deployable, b.server.URL)
 	}
 	for _, b := range builds {
-		if err := p.waitReady(ctx, k, b.server); err != nil {
+		if err := p.awaitServer(ctx, k, b.server); err != nil {
 			return err
 		}
-		if b.server.URL == "" {
-			p.printf("%s %s is running", b.server.what(), b.server.Deployable)
-			continue
-		}
-		p.printf("%s is ready at %s", b.server.Deployable, b.server.URL)
 	}
+	return nil
+}
+
+// builtServer is a server whose code is built: the command that runs it.
+type builtServer struct {
+	server *Server
+	cmd    Command
+
+	// staged, when set, is the directory that holds a Topcoat app's binary
+	// and its asset bundle until the app starts from it, moved to where
+	// cmd.Path names it (Reload).
+	staged string
+
+	// fingerprint is what the command runs, which Watch keeps.
+	fingerprint string
+}
+
+// serverModule is the directory of the server's entrypoint module.
+func serverModule(req registry.ProvisionRequest, s *Server) (string, error) {
+	module := filepath.Join(req.OutputRoot, filepath.FromSlash(s.Module))
+	if info, err := os.Stat(module); err != nil || !info.IsDir() {
+		return "", fmt.Errorf("local: %s %s: no entrypoint module at %s; the stack's build writes it (docs/stack-model.md, section 8.1)", s.what(), s.Deployable, module)
+	}
+	return module, nil
+}
+
+// buildServer builds the server whose entrypoint module is at module with
+// tool, its language's, and returns it with the command that runs it, its
+// environment left out. binary is the name a Rust server's crate gives its
+// binary. With stage, a Topcoat app's asset bundle is staged, and the one
+// the app runs with stays as it is.
+func (p *Provisioner) buildServer(ctx context.Context, req registry.ProvisionRequest, s *Server, module, tool, binary string, stage bool) (builtServer, error) {
+	b := builtServer{server: s, cmd: Command{Dir: module}}
+	var err error
+	switch s.Language {
+	case LanguageTypeScript:
+		if err := p.InstallWorkspace(ctx, req.OutputRoot, tool); err != nil {
+			return b, err
+		}
+		b.cmd.Path, b.cmd.Args = tool, []string{TypeScriptEntrypoint}
+		return b, nil
+	case LanguageRust:
+		if b.cmd.Path, err = p.buildRust(ctx, req, s.crate(), tool, binary); err != nil {
+			return b, err
+		}
+		if s.Kind == "app" {
+			if b.cmd.Path, b.staged, err = p.bundleAppAssets(ctx, req, s, b.cmd.Path, stage); err != nil {
+				return b, err
+			}
+		}
+		return b, nil
+	}
+	if b.cmd.Path, err = filepath.Abs(filepath.Join(req.Dir, filepath.FromSlash(s.Binary))); err != nil {
+		return b, err
+	}
+	p.printf("build %s: go build %s", s.Deployable, s.Module)
+	if err := p.runBuild(ctx, Command{Path: tool, Args: []string{"build", "-o", b.cmd.Path, "."}, Dir: module}, p.goBuildEnv(req)); err != nil {
+		return b, fmt.Errorf("local: build %s %s: %w", s.what(), s.Deployable, err)
+	}
+	return b, nil
+}
+
+// startServer starts a built server, stopping first the one this
+// provisioner runs in its place.
+func (p *Provisioner) startServer(k string, req registry.ProvisionRequest, b builtServer) error {
+	if p.Watch && b.fingerprint == "" {
+		var err error
+		if b.fingerprint, err = p.serverFingerprint(req, b); err != nil {
+			return err
+		}
+	}
+	if err := p.stopServer(k, b.server.ID); err != nil {
+		return err
+	}
+	if b.server.Port != 0 && p.runner().PortInUse(b.server.Port) {
+		return fmt.Errorf("local: %s %s: port %d is in use, by another program or a server an earlier run left behind; stop it, or give %s another port with its port setting", b.server.what(), b.server.Deployable, b.server.Port, b.server.Deployable)
+	}
+	if b.staged != "" {
+		if err := placeStaged(b.staged, filepath.Dir(b.cmd.Path)); err != nil {
+			return fmt.Errorf("local: app %s: %w", b.server.Deployable, err)
+		}
+	}
+	c := p.out()
+	stdout, stderr := c.writer(b.server.Deployable), c.writer(b.server.Deployable)
+	cmd := b.cmd
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	proc, err := p.runner().Start(cmd)
+	if err != nil {
+		return fmt.Errorf("local: start %s %s: %w", b.server.what(), b.server.Deployable, err)
+	}
+	p.mu.Lock()
+	if p.running == nil {
+		p.running = map[string][]*runningServer{}
+	}
+	p.running[k] = append(p.running[k], &runningServer{server: b.server, proc: proc, output: []*prefixWriter{stdout, stderr}, fingerprint: b.fingerprint})
+	p.mu.Unlock()
+	if b.server.URL == "" {
+		p.printf("start %s %s", b.server.what(), b.server.Deployable)
+		return nil
+	}
+	p.printf("start %s on %s", b.server.Deployable, b.server.URL)
+	return nil
+}
+
+// awaitServer waits until a started server is ready, and says so.
+func (p *Provisioner) awaitServer(ctx context.Context, k string, s *Server) error {
+	if err := p.waitReady(ctx, k, s); err != nil {
+		return err
+	}
+	p.serverIsReady(k, s)
+	if s.URL == "" {
+		p.printf("%s %s is running", s.what(), s.Deployable)
+		return nil
+	}
+	p.printf("%s is ready at %s", s.Deployable, s.URL)
 	return nil
 }
 
@@ -1720,7 +1809,10 @@ func (p *Provisioner) runOutputs(req registry.ProvisionRequest, prog *Program) (
 // server module's files change, never the implementation packages it
 // requires. The request's BuildEnv comes last, so it wins: the CGO_LDFLAGS
 // that point cgo's linker at the release's static archives (D47, amended).
-func goBuildEnv(req registry.ProvisionRequest) func([]string) []string {
+// With Watch the binary holds no version control stamp, so a commit, or
+// the work tree's first edit, changes no binary whose code it leaves as it
+// was, and Reload keeps its process.
+func (p *Provisioner) goBuildEnv(req registry.ProvisionRequest) func([]string) []string {
 	return func(env []string) []string {
 		var flags []string
 		for _, flag := range strings.Fields(getEnvVar(env, "GOFLAGS")) {
@@ -1729,6 +1821,9 @@ func goBuildEnv(req registry.ProvisionRequest) func([]string) []string {
 			}
 		}
 		flags = append(flags, "-mod=mod")
+		if p.Watch {
+			flags = append(flags, "-buildvcs=false")
+		}
 		env = append(env, "GOWORK=off", "GOFLAGS="+strings.Join(flags, " "))
 		for _, name := range slices.Sorted(maps.Keys(req.BuildEnv)) {
 			env = append(env, name+"="+req.BuildEnv[name])
@@ -1753,6 +1848,7 @@ func (p *Provisioner) runBuild(ctx context.Context, cmd Command, with func([]str
 		env = with(env)
 	}
 	cmd.Env = env
+	cmd.Group = p.Watch
 	_, err = p.runner().Run(ctx, cmd)
 	return err
 }
@@ -1861,6 +1957,9 @@ func (p *Provisioner) stopServers(k string) error {
 }
 
 func (p *Provisioner) stop(rs *runningServer) error {
+	p.mu.Lock()
+	rs.stopping = true
+	p.mu.Unlock()
 	select {
 	case <-rs.proc.Done():
 	default:

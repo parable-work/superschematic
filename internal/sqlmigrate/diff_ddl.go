@@ -50,7 +50,7 @@ func (d *differ) diffChecks(ft, tt *Table) {
 				c.phase = Expand
 				continue
 			}
-			c.addHazard(HazardDataDependent, "", checkAddReason(tt, tc))
+			c.mayFail(ft.Name, checkAddReason(tt, tc))
 		case sameRule(d.renamedCheck(ft.Name, fc, fc.Name), tc):
 			switch {
 			case fc.Name == tc.Name:
@@ -89,7 +89,7 @@ func (d *differ) diffChecks(ft, tt *Table) {
 						d.add(&change{
 							op: opReplaceCheck, phase: Contract, subject: subject,
 							table: tt.Name, check: tc, oldCheck: between, tableDef: tt,
-						}).addHazard(HazardDataDependent, "", checkAddReason(tt, tc))
+						}).mayFail(ft.Name, checkAddReason(tt, tc))
 					}
 					continue
 				}
@@ -100,14 +100,14 @@ func (d *differ) diffChecks(ft, tt *Table) {
 				d.add(c)
 			case len(fc.In) > 0 && len(tc.In) > 0 && subsetOf(tc.In, fc.In):
 				c.phase, c.oldCheck = Contract, d.renamedCheck(ft.Name, fc, tc.Name)
-				d.add(c).addHazard(HazardDataDependent, "", fmt.Sprintf(
+				d.add(c).mayFail(ft.Name, fmt.Sprintf(
 					"%s takes fewer values: validating %s fails when a row of %s holds %s.", what, tc.Name, tt.Name, strings.Join(quoted(missing(fc.In, tc.In)), " or ")))
 			case sameListBounds(fc, tc) && len(fc.ElementsIn) > 0 && len(tc.ElementsIn) > 0 && subsetOf(fc.ElementsIn, tc.ElementsIn):
 				// Every enum list the previous check took, the new one takes.
 				d.add(c)
 			case sameListBounds(fc, tc) && len(fc.ElementsIn) > 0 && len(tc.ElementsIn) > 0 && subsetOf(tc.ElementsIn, fc.ElementsIn):
 				c.phase, c.oldCheck = Contract, d.renamedCheck(ft.Name, fc, tc.Name)
-				d.add(c).addHazard(HazardDataDependent, "", fmt.Sprintf(
+				d.add(c).mayFail(ft.Name, fmt.Sprintf(
 					"%s takes fewer values: validating %s fails when a row of %s holds %s.", what, tc.Name, tt.Name, strings.Join(quoted(missing(fc.ElementsIn, tc.ElementsIn)), " or ")))
 			default:
 				d.add(&change{
@@ -117,7 +117,7 @@ func (d *differ) diffChecks(ft, tt *Table) {
 				d.add(&change{
 					op: opAddCheck, phase: Contract, subject: subject,
 					table: tt.Name, check: tc, oldCheck: fc, tableDef: tt,
-				}).addHazard(HazardDataDependent, "", checkAddReason(tt, tc))
+				}).mayFail(ft.Name, checkAddReason(tt, tc))
 			}
 		}
 	}

@@ -71,6 +71,17 @@
 //! reads whether a lease is active through Lease's; their config checks
 //! resolve the seat through [`seat_of`].
 //!
+//! A seat with `acquireOnly` holds Lease's acquire too (#1260): while it
+//! seats anyone, only a subject seated in it takes the row's lease, and
+//! every other acquire is the veto `seated_by_another` (details
+//! `{ seat }`), whoever asks: a caller with `assign` seats another first. An
+//! empty seat lets anyone acquire. Each such seat is its own rule, so of two
+//! that are both taken a caller passes both. It is asked as Lease asks who
+//! holds the lease: of a caller's request, of a call made as the caller's
+//! own, and of one a deadline makes, never of another behavior's own call.
+//! The lease a row has is left as it is, so a holder who leaves the seat
+//! renews and releases it.
+//!
 //! Seats' operations are writes of the row, which Lease's guard holds for a
 //! caller who does not hold an active lease unless its `exempt` lists them;
 //! a seat's operation is no update, so Approvals consumes no sign-off for
@@ -84,11 +95,11 @@
 //! the declaration's configSchema holds it, each issue at its path in the
 //! schema loader's words ([`ConfigError::Schema`]), then each seat by code
 //! point against the rules ([`ConfigError::Rule`]): an `onFull` needs a
-//! `max`, and a `fromField` names an own field that holds a subject. The
-//! operations' parameters are held to their closed paramsSchemas in the
-//! behavior registry's words. The core runs no JSON Schema, so the schemas'
-//! checks are written here, held to the declaration file by this crate's
-//! tests.
+//! `max`, an `acquireOnly` needs Lease on the type, and a `fromField` names an
+//! own field that holds a subject. The operations' parameters are held to
+//! their closed paramsSchemas in the behavior registry's words. The core runs
+//! no JSON Schema, so the schemas' checks are written here, held to the
+//! declaration file by this crate's tests.
 //!
 //! configChange: any change is allowed, and Seats joins and leaves a type
 //! with rows: it keeps no owned field. A seat the config drops keeps its
@@ -103,6 +114,7 @@ use superschematic_rules::{
 };
 
 use crate::declared;
+use crate::lease;
 use crate::schema::{self, Issues};
 use crate::subjects::{canonical_subject, holds_subject, names_subject};
 
@@ -130,7 +142,14 @@ pub const SEAT_PREFIX: &str = "seat:";
 
 // The members the configSchema's closed objects take.
 const CONFIG_KEYS: [&str; 1] = ["seats"];
-const SEAT_KEYS: [&str; 5] = ["assign", "fromField", "max", "onFull", "take"];
+const SEAT_KEYS: [&str; 6] = [
+    "acquireOnly",
+    "assign",
+    "fromField",
+    "max",
+    "onFull",
+    "take",
+];
 
 // The values of onFull the configSchema's enum takes, in its order.
 const ON_FULL: [&str; 2] = ["refuse", "displace"];
@@ -164,6 +183,9 @@ pub struct SeatsSeat {
     pub assign: Option<String>,
     /// The own field whose subject the seat holds, with its IR type.
     pub from_field: Option<(String, String)>,
+    /// Whether only a subject seated in it takes the row's lease while it
+    /// seats anyone (#1260).
+    pub acquire_only: bool,
 }
 
 /// Seats' config: the seats by code point, as the IR's canonical config
@@ -203,6 +225,18 @@ impl SeatsConfig {
                 )
                 .into());
             }
+            let acquire_only = seat.get("acquireOnly") == Some(&Value::Bool(true));
+            if acquire_only
+                && !target
+                    .uses()
+                    .iter()
+                    .any(|entry| entry.behavior == lease::NAME)
+            {
+                return Err(format!(
+                    "seats.{name}.acquireOnly says who takes the row's lease, and {type_name} implements no Lease"
+                )
+                .into());
+            }
             let from_field = match text("fromField") {
                 None => None,
                 Some(field) => {
@@ -239,6 +273,7 @@ impl SeatsConfig {
                 take: text("take"),
                 assign: text("assign"),
                 from_field,
+                acquire_only,
             });
         }
         Ok(SeatsConfig { seats })
@@ -423,7 +458,7 @@ impl Behavior for Seats {
     type Config = SeatsConfig;
 
     // The declaration file names its occupants sub-table, its three
-    // operations and its two vetoes.
+    // operations and its three vetoes.
     fn declaration(&self) -> Declaration {
         declared::declaration(DECLARATION)
     }
@@ -522,8 +557,9 @@ impl Behavior for Seats {
 
     // guard holds its own takeSeat and leaveSeat, whoever calls them, to
     // the permissions the seat names, then to the seat's state: a full
-    // seat, and the subject a fromField holds leaving; and an update that
-    // gives a fromField a subject not seated to the seat's max.
+    // seat, and the subject a fromField holds leaving; an update that
+    // gives a fromField a subject not seated to the seat's max; and Lease's
+    // acquire to the seats that are acquireOnly.
     fn guard(
         &self,
         view: &View<'_, SeatsConfig>,
@@ -534,6 +570,19 @@ impl Behavior for Seats {
             request
         {
             return update_guard(view, patch, after);
+        }
+        if let GuardRequest::Operation {
+            behavior: lease::NAME,
+            operation: lease::ACQUIRE,
+            caller,
+            caller_type,
+            fired,
+            as_caller,
+            ..
+        } = request
+        {
+            let asked = caller.is_none() || ((*fired || *as_caller) && caller_type.is_none());
+            return if asked { acquire_guard(view) } else { Ok(None) };
         }
         let (operation, params) = match (
             request.operation_of(view.use_id(), TAKE_SEAT),
@@ -715,6 +764,34 @@ fn update_guard(
             &seated(seat, before.as_ref(), &rows),
             Some((field, &subject)),
         )));
+    }
+    Ok(None)
+}
+
+// acquire_guard holds the caller's take of the row's lease to each seat that
+// is acquireOnly (#1260): one that seats anyone lets a subject seated in it
+// through alone.
+fn acquire_guard(view: &View<'_, SeatsConfig>) -> Hook<Option<Veto>> {
+    let caller = canonical_subject(&view.caller().subject);
+    for seat in view.config().seats.iter().filter(|seat| seat.acquire_only) {
+        let rows = view.sub_rows(OCCUPANTS)?;
+        let value = field_value(view, seat);
+        if seated(seat, value.as_ref(), &rows).is_empty()
+            || (!caller.is_empty() && is_seated(seat, value.as_ref(), &rows, &caller))
+        {
+            continue;
+        }
+        let mut details = Map::new();
+        details.insert("seat".into(), Value::from(seat.name.as_str()));
+        return Ok(Some(
+            Veto::new(format!(
+                "{}'s {} is taken, and only a subject seated in it acquires the lease",
+                row(view),
+                seat.name
+            ))
+            .with_code("seated_by_another")
+            .with_details(details),
+        ));
     }
     Ok(None)
 }
@@ -1106,6 +1183,9 @@ fn seat_issues(at: &str, seat: &Value, issues: &mut Issues) {
         if let Some(value) = members.get(key) {
             schema::text_issues(&schema::member(at, key), value, issues);
         }
+    }
+    if let Some(flag) = members.get("acquireOnly") {
+        schema::boolean_issues(&schema::member(at, "acquireOnly"), flag, issues);
     }
 }
 

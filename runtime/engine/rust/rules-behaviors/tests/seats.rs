@@ -9,8 +9,9 @@
 //! subject seated, counted once, unable to leave, in either UUID form, and
 //! an update of the field held to the seat's max; a hyphenated subject
 //! kept in base62; a caller with no subject; listSeats' order; a dropped
-//! seat's rows and a lowered max; a take on a leased row; and `by` naming a
-//! seat on a Workflow transition, read through Seats' own rule.
+//! seat's rows and a lowered max; a take on a leased row; an acquireOnly
+//! seat and Lease's acquire; and `by` naming a seat on a Workflow
+//! transition, read through Seats' own rule.
 
 #[path = "support/soft.rs"]
 mod soft;
@@ -19,7 +20,7 @@ mod support;
 use serde_json::{json, Value};
 use soft::Soft;
 use superschematic_rules::{
-    Behavior, Caller, ConfigError, ConfigTarget, Declaration, FieldSpec, GuardRequest, Hook,
+    Behavior, Caller, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, GuardRequest, Hook,
     Outcome, TableDecl, TypeSpec, UseSpec, Veto, View,
 };
 use superschematic_rules_behaviors::{core, seats, Seats};
@@ -119,6 +120,7 @@ fn the_declaration_is_the_files() {
             .operation("listSeats", false)
             .veto("seat_full")
             .veto("held_by_field")
+            .veto("seated_by_another")
     );
     let file: Value = serde_json::from_str(seats::DECLARATION).expect("it parses");
     assert_eq!(file.get("fields"), None);
@@ -143,6 +145,7 @@ fn the_config_checks_are_the_config_schema() {
                     "additionalProperties": {
                         "additionalProperties": false,
                         "properties": {
+                            "acquireOnly": {"type": "boolean"},
                             "assign": text,
                             "fromField": text,
                             "max": {"minimum": 1, "type": "integer"},
@@ -187,10 +190,11 @@ fn the_config_checks_are_the_config_schema() {
     );
     assert_eq!(
         shaped(
-            json!({"seats": {"lead": {"max": 1.5, "onFull": "evict", "take": "", "assign": 5, "fromField": "", "x": 1}}})
+            json!({"seats": {"lead": {"max": 1.5, "onFull": "evict", "take": "", "assign": 5, "fromField": "", "acquireOnly": "yes", "x": 1}}})
         ),
         [
             "/config/seats/lead: unknown key \"x\"",
+            "/config/seats/lead/acquireOnly: must be boolean",
             "/config/seats/lead/assign: must be string",
             "/config/seats/lead/fromField: must NOT have fewer than 1 characters",
             "/config/seats/lead/max: must be integer",
@@ -326,7 +330,8 @@ fn the_operations_parameters_are_held_to_their_params_schemas() {
 }
 
 /// Each seat's rules, by code point, the first refused: an onFull needs a
-/// max, and a fromField names an own field that holds a subject.
+/// max, an acquireOnly needs Lease on the type, and a fromField names an own
+/// field that holds a subject.
 #[test]
 fn the_config_rules_refuse_an_on_full_with_no_max_and_a_from_field_that_is_no_subject() {
     let ruled = |config: Value| rule(&core(), &problem(config), "Seats");
@@ -342,6 +347,20 @@ fn the_config_rules_refuse_an_on_full_with_no_max_and_a_from_field_that_is_no_su
         ruled(json!({"seats": {"responsible": {"fromField": "count"}}})),
         "seats.responsible.fromField names count, a number field of Problem: fromField names a field that holds a subject (string, Identity.UUID or Identity.UserID)"
     );
+    assert_eq!(
+        ruled(json!({"seats": {"lead": {"acquireOnly": true}}})),
+        "seats.lead.acquireOnly says who takes the row's lease, and Problem implements no Lease"
+    );
+    assert!(define(
+        &core(),
+        &problem(json!({"seats": {"lead": {"acquireOnly": false}}}))
+    )
+    .is_ok());
+    assert!(define(
+        &core(),
+        &leasable(json!({"seats": {"lead": {"acquireOnly": true}}}))
+    )
+    .is_ok());
     // By code point: b's rule before z's.
     assert_eq!(
         ruled(json!({"seats": {"z": {"onFull": "displace"}, "b": {"fromField": "count"}}})),
@@ -1066,6 +1085,176 @@ fn list_seats_lists_by_seat_the_fields_subject_first_then_by_key() {
         Vec::new()
     );
     assert_eq!(host.row("p1").version, version);
+}
+
+// leasable is a problem with Lease on the type too.
+fn leasable(config: Value) -> TypeSpec {
+    problem(config).with(UseSpec::on_type("Lease", json!({})))
+}
+
+// Grab acquires the row's lease from its own code: as its own call, as the
+// caller's request, and from its deadline.
+struct Grab;
+
+impl Behavior for Grab {
+    type Config = ();
+
+    fn declaration(&self) -> Declaration {
+        Declaration::new("Grab")
+            .arms_deadlines()
+            .operation("own", true)
+            .operation("asCaller", true)
+            .operation("later", true)
+    }
+
+    fn parse_config(&self, _raw: &Value, _target: &ConfigTarget<'_>) -> Result<(), ConfigError> {
+        Ok(())
+    }
+
+    fn operation(&self, cx: &Cx<'_, ()>, name: &str, _params: &Value) -> Hook<Value> {
+        match name {
+            "own" => cx.call("Lease", "acquire", &json!({})),
+            "asCaller" => cx.call_as_caller("Lease", "acquire", &json!({})),
+            _ => {
+                cx.arm("grab", cx.now() + 1000, Value::Null)?;
+                Ok(Value::Null)
+            }
+        }
+    }
+
+    fn deadline(&self, cx: &Cx<'_, ()>, _name: &str, _payload: &Value) -> Hook<()> {
+        cx.call("Lease", "acquire", &json!({}))?;
+        Ok(())
+    }
+}
+
+/// While an acquireOnly seat seats anyone, only a subject seated in it takes
+/// the row's lease, through an occupant row or the seat's fromField in
+/// either UUID form; an empty seat lets anyone, a seat that is not
+/// acquireOnly says nothing of it, and a holder who leaves the seat keeps
+/// its lease.
+#[test]
+fn an_acquire_only_seat_keeps_the_lease_for_the_subjects_seated() {
+    let config = json!({"seats": {
+        "assignee": {"max": 1, "assign": "problems.assign", "acquireOnly": true},
+        "owners": {"fromField": "owner", "acquireOnly": true},
+        "watchers": {"assign": "problems.assign"}
+    }});
+    let mut host = Host::new(core(), leasable(config));
+    changed(host.create(&alice(), "p1", json!({"title": "Flaky"})));
+    let lease = |host: &mut Host, who: &Caller, operation: &str| {
+        host.invoke(who, "p1", "Lease", operation, json!({}))
+    };
+    let held = |host: &mut Host, who: &Caller, seat: &str| {
+        let token = host.row("p1").owned["Lease"]["token"].clone();
+        assert_eq!(
+            veto_of(lease(host, who, "acquire")),
+            ("seated_by_another".to_owned(), json!({ "seat": seat }))
+        );
+        assert_eq!(host.row("p1").owned["Lease"]["token"], token);
+    };
+    let present = |host: &mut Host, who: &Caller, operation: &str| {
+        let token = host.row("p1").owned["Lease"]["token"].clone();
+        let presented = serde_json::Map::from_iter([("Lease".into(), json!({ "token": token }))]);
+        let action = superschematic_rules::Action::Operation {
+            key: "p1".into(),
+            use_id: "Lease".into(),
+            operation: operation.into(),
+            params: json!({}),
+        };
+        host.run_presenting(who, support::START, action, presented)
+    };
+    // No one is assigned, and a watcher is no assignee: carol takes it.
+    changed(take(
+        &mut host,
+        &alice(),
+        1_000_000,
+        json!({"seat": "watchers", "subject": "ivy"}),
+    ));
+    result(lease(&mut host, &carol(), "acquire"));
+    result(present(&mut host, &carol(), "release"));
+    // ada is assigned: no one else takes it, a caller who may assign it
+    // among them, and one with no subject.
+    changed(take(
+        &mut host,
+        &alice(),
+        1_000_000,
+        json!({"seat": "assignee", "subject": "ada"}),
+    ));
+    for who in [carol(), alice(), caller("ivy", &[]), caller("", &[])] {
+        held(&mut host, &who, "assignee");
+    }
+    assert_eq!(
+        refused(lease(&mut host, &carol(), "acquire"))["details"]["reason"],
+        "Problem p1's assignee is taken, and only a subject seated in it acquires the lease"
+    );
+    result(lease(&mut host, &caller("ada", &[]), "acquire"));
+    // ada is unassigned for bo and keeps the lease she holds.
+    changed(host.invoke(
+        &caller("ada", &[]),
+        "p1",
+        "Seats",
+        "leaveSeat",
+        json!({"seat": "assignee"}),
+    ));
+    result(present(&mut host, &caller("ada", &[]), "heartbeat"));
+    result(present(&mut host, &caller("ada", &[]), "release"));
+    // The owner the field holds takes it, in either form of its UUID. Each
+    // such seat is its own rule, so with both taken bo and the owner each
+    // pass one and not the other.
+    changed(host.update(&alice(), "p1", json!({"owner": DANA_HYPHENATED})));
+    held(&mut host, &carol(), "owners");
+    changed(take(
+        &mut host,
+        &alice(),
+        1_000_000,
+        json!({"seat": "assignee", "subject": "bo"}),
+    ));
+    held(&mut host, &caller("bo", &[]), "owners");
+    held(&mut host, &caller(DANA, &[]), "assignee");
+    changed(host.invoke(
+        &caller("bo", &[]),
+        "p1",
+        "Seats",
+        "leaveSeat",
+        json!({"seat": "assignee"}),
+    ));
+    result(lease(&mut host, &caller(DANA, &[]), "acquire"));
+}
+
+/// An acquireOnly seat holds the calls that Lease's own guard holds, a call
+/// made as the caller's request and one a deadline makes, and not another
+/// behavior's own call.
+#[test]
+fn an_acquire_only_seat_lets_a_behaviors_own_acquire_through() {
+    let config = json!({"seats": {"assignee": {"assign": "problems.assign", "acquireOnly": true}}});
+    let hosting = || {
+        let spec = leasable(config.clone()).with(UseSpec::on_type("Grab", None));
+        let mut host = Host::new(core().with(Grab), spec);
+        changed(host.create(&alice(), "p1", json!({"title": "Flaky"})));
+        changed(take(
+            &mut host,
+            &alice(),
+            1_000_000,
+            json!({"seat": "assignee", "subject": "ada"}),
+        ));
+        host
+    };
+    let grab = |host: &mut Host, operation: &str| {
+        host.invoke(&carol(), "p1", "Grab", operation, json!({}))
+    };
+    let mut host = hosting();
+    assert_eq!(veto_of(grab(&mut host, "asCaller")).0, "seated_by_another");
+    result(grab(&mut host, "own"));
+    assert_eq!(host.row("p1").owned["Lease"]["holder"], "carol");
+    let mut host = hosting();
+    changed(grab(&mut host, "later"));
+    let fired: Vec<String> = host
+        .fall_due(support::START + 1000, &carol())
+        .into_iter()
+        .map(|(_, outcome)| veto_of(outcome).0)
+        .collect();
+    assert_eq!(fired, ["seated_by_another"]);
 }
 
 /// A seat the config drops keeps its occupants, which no rule reads and

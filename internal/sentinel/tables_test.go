@@ -3,6 +3,7 @@ package sentinel
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
@@ -80,5 +81,53 @@ func TestEmitTables(t *testing.T) {
 	}
 	if kept, err := os.ReadFile(index); err != nil || string(kept) != withExport {
 		t.Errorf("index.ts is\n%s\nwant its re-export kept (%v)", kept, err)
+	}
+}
+
+// TestOwnIndexLeavesOutTheManagedLines: what OwnIndex returns is what the
+// project wrote of an index, whether the re-exports are there yet or not,
+// and nothing for an index superschematic created.
+func TestOwnIndexLeavesOutTheManagedLines(t *testing.T) {
+	for _, tc := range []struct{ name, index, own string }{
+		{"no index", "", ""},
+		{"a file with no final newline", "export const one = 1;", "export const one = 1;"},
+		{"a file with both lines", "export * from './service.generated';\nexport const one = 1;\n  export * from \"./tables.generated\";\n", "export const one = 1;"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, filepath.FromSlash(IndexFile))
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if tc.index != "" {
+				if err := os.WriteFile(path, []byte(tc.index), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if own := string(OwnIndex([]byte(tc.index))); own != tc.own {
+					t.Errorf("before the lines are there, OwnIndex = %q, want %q", own, tc.own)
+				}
+			}
+			if _, err := ensureIndexExport(dir); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := EmitTables(dir, []byte(TablesMarker+"\nexport {};\n")); err != nil {
+				t.Fatal(err)
+			}
+			written, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(written), "./service.generated") || !strings.Contains(string(written), "./tables.generated") {
+				t.Errorf("index.ts lacks a managed line:\n%s", written)
+			}
+			if own := string(OwnIndex(written)); own != tc.own {
+				t.Errorf("once the lines are there, OwnIndex = %q, want %q", own, tc.own)
+			}
+			for _, file := range []string{GeneratedFile, TablesFile} {
+				if Lists([]byte(tc.own), file) || !Lists(written, file) {
+					t.Errorf("Lists(%s) tells no index with the line from one without", file)
+				}
+			}
+		})
 	}
 }

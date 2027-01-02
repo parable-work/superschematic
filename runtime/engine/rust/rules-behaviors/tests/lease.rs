@@ -24,7 +24,7 @@ use serde_json::{json, Map, Value};
 use soft::Soft;
 use superschematic_rules::{
     Action, Behavior, Caller, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, GuardRequest,
-    Hook, Outcome, Row, TableDecl, TypeSpec, UseSpec, Veto, View,
+    Hook, Outcome, Row, RowChange, RowImage, TableDecl, TypeSpec, UseSpec, Veto, View, WriteKind,
 };
 use superschematic_rules_behaviors::{lease, Lease, HOLD_TYPES};
 use support::{
@@ -184,8 +184,9 @@ fn active(host: &Host, now: i64) -> Value {
 
 // ---- test behaviors ----
 
-// Tick: a count its deadline moves through its own operation, and a nudge
-// that moves the row's Workflow through a call, which presents nothing.
+// Tick: a count its deadline moves through its own operation, a nudge that
+// moves the row's Workflow through a call, which presents nothing, and a
+// step that calls its tick, or the transition as the caller's own request.
 struct Tick;
 
 impl Behavior for Tick {
@@ -198,6 +199,7 @@ impl Behavior for Tick {
             .operation("tick", true)
             .operation("schedule", true)
             .operation("nudge", true)
+            .operation("step", true)
             .operation("peek", false)
     }
 
@@ -217,6 +219,8 @@ impl Behavior for Tick {
                 Ok(Value::Null)
             }
             "nudge" => cx.call("status", "transition", &json!({ "to": params["to"] })),
+            "step" if params["to"].is_null() => cx.call(cx.use_id(), "tick", &json!({})),
+            "step" => cx.call_as_caller("status", "transition", &json!({ "to": params["to"] })),
             _ => Ok(json!({})),
         }
     }
@@ -351,6 +355,7 @@ fn the_config_checks_are_the_config_schema() {
                     "type": "array",
                     "uniqueItems": true
                 },
+                "exemptCallers": {"items": text, "minItems": 1, "type": "array", "uniqueItems": true},
                 "heartbeatMs": {"minimum": 1, "type": "integer"},
                 "maxExpiries": {"minimum": 1, "type": "integer"},
                 "maxHoldField": text,
@@ -379,6 +384,7 @@ fn the_config_checks_are_the_config_schema() {
             "onExpiry": {"transition": "", "from": [], "y": 2},
             "escalate": {"from": ["a", "a", ""]},
             "exempt": ["Comments.addComment", "comments.add", "Comments.addComment", 3],
+            "exemptCallers": ["Retries", "", "Retries"],
             "directOn": [{"revised": {"link": "Spec", "z": 1}, "name": "1st", "data": [], "q": 0}, {}, 5]
         })),
         [
@@ -399,6 +405,8 @@ fn the_config_checks_are_the_config_schema() {
             "/config/exempt: must NOT have duplicate items (items ## 2 and 0 are identical)",
             "/config/exempt/1: must match pattern \"^([A-Za-z][A-Za-z0-9_-]*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9]*$\"",
             "/config/exempt/3: must be string",
+            "/config/exemptCallers: must NOT have duplicate items (items ## 2 and 0 are identical)",
+            "/config/exemptCallers/1: must NOT have fewer than 1 characters",
             "/config/heartbeatMs: must be >= 1",
             "/config/maxExpiries: must be integer",
             "/config/maxHoldMs: must be >= 1000",
@@ -415,10 +423,11 @@ fn the_config_checks_are_the_config_schema() {
         ["/config/directOn: must NOT have fewer than 1 items"]
     );
     assert_eq!(
-        shaped(json!({"directOn": "x", "exempt": "y", "onExpiry": 1})),
+        shaped(json!({"directOn": "x", "exempt": "y", "exemptCallers": [], "onExpiry": 1})),
         [
             "/config/directOn: must be array",
             "/config/exempt: must be array",
+            "/config/exemptCallers: must NOT have fewer than 1 items",
             "/config/onExpiry: must be object"
         ]
     );
@@ -677,6 +686,15 @@ fn the_config_is_held_to_the_type() {
     assert_eq!(
         refused(json!({"exempt": ["Revisions.approve"]})),
         "exempt names Revisions.approve, but the type does not list Revisions (it lists Lease, Workflow)"
+    );
+    assert_eq!(
+        refused(json!({"exemptCallers": ["Lease"]})),
+        "exemptCallers names Lease: Lease's own operations check their callers themselves"
+    );
+    // A use is named by its id: a field's is its name.
+    assert_eq!(
+        refused(json!({"exemptCallers": ["status", "Workflow"]})),
+        "exemptCallers names Workflow, which is not a use of Job (its uses: Lease, status)"
     );
     assert_eq!(
         refused(json!({"status": "phase"})),
@@ -1783,6 +1801,379 @@ fn a_uses_call_of_its_own_operation_is_the_callers() {
     );
     result(host.run(&wren(), START + 2000, nudge("running")));
     assert_eq!(status(&host), "running");
+}
+
+/// exemptCallers lets a use's own deadline through another principal's
+/// active lease, and requireToken with it, for what it calls on the row; a
+/// caller's request for the same operations is held as before, and so is
+/// the deadline of a use it does not name.
+#[test]
+fn a_named_uses_deadline_passes_an_active_lease() {
+    let scheduled = |config: Value| {
+        let spec = job(config).with(UseSpec::on_type("Tick", None));
+        let mut host = Host::new(core(), spec);
+        changed(host.create(&alice(), "j1", json!({"title": "Build"})));
+        let schedule = Action::Operation {
+            key: "j1".into(),
+            use_id: "Tick".into(),
+            operation: "schedule".into(),
+            params: json!({}),
+        };
+        changed(host.run(&alice(), START, schedule));
+        result(invoke(
+            &mut host,
+            &wren(),
+            START,
+            "acquire",
+            json!({}),
+            None,
+        ));
+        host
+    };
+    let tick = |host: &mut Host| -> Outcome {
+        let fired: Vec<Outcome> = host
+            .fall_due(START + 1000, &runner())
+            .into_iter()
+            .filter(|(name, _)| name == "tick")
+            .map(|(_, outcome)| outcome)
+            .collect();
+        fired.into_iter().next().expect("a tick fell due")
+    };
+    let config = json!({"requireToken": true, "exempt": ["Tick.step"], "exemptCallers": ["Tick"]});
+    let mut host = scheduled(config.clone());
+    changed(tick(&mut host));
+    assert_eq!(owned(&host, "Tick")["ticks"], 1);
+    assert_eq!(owned(&host, "Lease")["holder"], "wren");
+    // otto's own tick, nudge, transition, update and delete are held, and so
+    // is what Tick's step, which exempt lets him run, calls as his request.
+    let request = |operation: &str, params: Value| Action::Operation {
+        key: "j1".into(),
+        use_id: "Tick".into(),
+        operation: operation.into(),
+        params,
+    };
+    for action in [
+        request("tick", json!({})),
+        request("nudge", json!({"to": "running"})),
+        request("step", json!({})),
+        request("step", json!({"to": "running"})),
+        Action::Delete { key: "j1".into() },
+    ] {
+        assert_eq!(
+            veto_of(host.run(&otto(), START + 1000, action)).0,
+            "held_by_another"
+        );
+    }
+    assert_eq!(
+        veto_of(transition(
+            &mut host,
+            &otto(),
+            START + 1000,
+            "running",
+            Some(1)
+        ))
+        .0,
+        "held_by_another"
+    );
+    assert_eq!(
+        veto_of(update(
+            &mut host,
+            &otto(),
+            START + 1000,
+            json!({"title": "x"}),
+            Some(1)
+        ))
+        .0,
+        "held_by_another"
+    );
+    // The holder's own writes present the token still.
+    assert_eq!(
+        veto_of(host.run(&wren(), START + 1000, request("tick", json!({})))).0,
+        "token_required"
+    );
+    // Naming another use leaves Tick's deadline held.
+    let mut host = scheduled(json!({"exemptCallers": ["status"]}));
+    assert_eq!(veto_of(tick(&mut host)).0, "held_by_another");
+    let mut host = scheduled(json!({"requireToken": true}));
+    assert_eq!(veto_of(tick(&mut host)).0, "held_by_another");
+}
+
+// staged is Job with a Workflow that names its states in JobState's rows
+// (#817), whose transition writes the relation stateId beside the status,
+// and the uses that move a waiting row through it: Retries' then and its
+// exhaustedState, Timers' then, Presence's onMissed and Reactions; on a
+// host where wren holds the lease of j1, which waits out a failure of hers.
+fn staged(config: Value) -> Host {
+    let flow = json!({
+        "states": ["queued", "running", "waiting", "failed", "lost"],
+        "transitions": [
+            {"from": "queued", "to": "running"},
+            {"from": "running", "to": "waiting"},
+            {"from": "waiting", "to": "queued"},
+            {"from": "waiting", "to": "failed"},
+            {"from": "waiting", "to": "lost"}
+        ],
+        "named": {"field": "state", "category": "category"}
+    });
+    let retries = json!({
+        "classes": {
+            "timeout": {"attempts": 5, "backoff": {"firstMs": 1000, "maxMs": 1000}},
+            "broken": "terminal"
+        },
+        "totalAttempts": 9,
+        "exhaustedState": "failed",
+        "from": ["waiting"],
+        "resultField": "timeLimitMs",
+        "then": {"transition": "queued", "from": ["waiting"]}
+    });
+    let timers = json!({"deadlines": {"respond": {
+        "start": {"create": true},
+        "afterMs": 5000,
+        "then": {"transition": "queued", "from": ["waiting"]}
+    }}});
+    let presence = json!({
+        "principalField": "agent",
+        "ttlMs": 10_000,
+        "onMissed": {"transition": "lost", "from": ["waiting"]}
+    });
+    let reactions = json!({"rules": [
+        {"when": {"changes": {"field": "title", "to": "Stop"}}, "then": {"transition": "failed"}}
+    ]});
+    let spec = TypeSpec::new("Job")
+        .with(UseSpec::on_type("Lease", config))
+        .with(UseSpec::on_type("Retries", retries))
+        .with(UseSpec::on_type("Timers", timers))
+        .with(UseSpec::on_type("Presence", presence))
+        .with(UseSpec::on_type("Reactions", reactions))
+        .with(UseSpec::on_field("status", "Workflow", flow))
+        .with_field(FieldSpec::new("title", "string"))
+        .with_field(FieldSpec::new("agent", "string"))
+        .with_field(FieldSpec::new("timeLimitMs", "Generic.Int64"))
+        .with_field(FieldSpec::relation(
+            "stateId", "string", "state", "JobState",
+        ));
+    let mut host = Host::new(core(), spec);
+    host.memory.specs.insert(
+        "JobState".to_owned(),
+        TypeSpec::new("JobState")
+            .with_field(FieldSpec::new("name", "string"))
+            .with_field(FieldSpec::new("category", "string")),
+    );
+    for (key, category) in [
+        ("q", "queued"),
+        ("r", "running"),
+        ("w", "waiting"),
+        ("w2", "waiting"),
+        ("f", "failed"),
+        ("l", "lost"),
+    ] {
+        host.memory.others.insert(
+            ("JobState".to_owned(), key.to_owned()),
+            Row {
+                own: object(json!({"name": key, "category": category})),
+                owned: Default::default(),
+                version: 1,
+            },
+        );
+    }
+    changed(host.create(&alice(), "j1", json!({"title": "Build"})));
+    let acquired = invoke(&mut host, &wren(), START, "acquire", json!({}), None);
+    assert_eq!(result(acquired)["token"], 1);
+    changed(transition(&mut host, &wren(), START, "running", Some(1)));
+    let failed = operation("Retries", "recordAttempt", json!({"failure": "timeout"}));
+    changed(host.run_presenting(&wren(), START, failed, token(1)));
+    changed(transition(&mut host, &wren(), START, "waiting", Some(1)));
+    assert_eq!(place(&host), json!(["waiting", "w"]));
+    host
+}
+
+fn operation(use_id: &str, operation: &str, params: Value) -> Action {
+    Action::Operation {
+        key: "j1".into(),
+        use_id: use_id.into(),
+        operation: operation.into(),
+        params,
+    }
+}
+
+// place is j1's status and the key of its named state.
+fn place(host: &Host) -> Value {
+    json!([status(host), host.row("j1").own.get("stateId")])
+}
+
+/// An operation the config exempts is exempt for the row's own fields its
+/// handler writes: Workflow's transition sets its named state (#817) for
+/// Retries' deadline under exemptCallers and for any caller under exempt,
+/// each past requireToken, and the lease stays its holder's (#1260). A
+/// caller's own request and update are held as before.
+#[test]
+fn an_exempt_operation_writes_the_rows_fields_past_the_lease() {
+    let config = json!({"requireToken": true, "exemptCallers": ["Retries"]});
+    let mut host = staged(config);
+    assert_eq!(
+        veto_of(transition(&mut host, &otto(), START, "queued", Some(1))).0,
+        "held_by_another"
+    );
+    let moved = operation("status", "transition", json!({"state": "w2"}));
+    assert_eq!(
+        veto_of(host.run_presenting(&otto(), START, moved, token(1))).0,
+        "held_by_another"
+    );
+    for (name, outcome) in host.fall_due(START + 1000, &runner()) {
+        assert_eq!(name, "retry");
+        changed(outcome);
+    }
+    assert_eq!(place(&host), json!(["queued", "q"]));
+    assert_eq!(owned(&host, "Lease")["holder"], "wren");
+    assert_eq!(
+        veto_of(update(
+            &mut host,
+            &otto(),
+            START,
+            json!({"title": "x"}),
+            Some(1)
+        ))
+        .0,
+        "held_by_another"
+    );
+    assert_eq!(
+        veto_of(transition(&mut host, &wren(), START, "running", None)).0,
+        "token_required"
+    );
+
+    // Without it the deadline is held, and the row waits.
+    let mut host = staged(json!({"requireToken": true}));
+    for (_, outcome) in host.fall_due(START + 1000, &runner()) {
+        assert_eq!(veto_of(outcome).0, "held_by_another");
+    }
+    assert_eq!(place(&host), json!(["waiting", "w"]));
+
+    // exempt lets any caller's through, with its write, and not one that
+    // presents a stale token.
+    let mut host = staged(json!({"requireToken": true, "exempt": ["Workflow.transition"]}));
+    assert_eq!(
+        veto_of(transition(&mut host, &otto(), START, "queued", Some(0))).0,
+        "token_stale"
+    );
+    changed(transition(&mut host, &otto(), START, "queued", None));
+    assert_eq!(place(&host), json!(["queued", "q"]));
+    assert_eq!(
+        veto_of(update(
+            &mut host,
+            &otto(),
+            START,
+            json!({"title": "x"}),
+            None
+        ))
+        .0,
+        "held_by_another"
+    );
+}
+
+/// An operation that passes the lease writes the row's own fields past it
+/// through the calls its handler makes as well (#1260, #817): the move that
+/// Timers' fireTimer, Presence's miss and Retries' recordAttempt each make
+/// sets its named state under exempt, and a deadline's under exemptCallers.
+/// Without either, the deadlines are held and fall due again, so the move is
+/// late and not lost.
+#[test]
+fn what_an_exempt_operation_calls_writes_the_rows_fields_past_the_lease() {
+    let fell_due = |config: Value, use_id: &str, after: i64| {
+        let mut host = staged(config);
+        host.memory.armed.retain(|(_, armed, _), _| armed == use_id);
+        for (_, outcome) in host.fall_due(START + after, &runner()) {
+            changed(outcome);
+        }
+        assert_eq!(owned(&host, "Lease")["holder"], "wren", "{use_id}");
+        let edit = update(&mut host, &otto(), START, json!({"title": "x"}), None);
+        assert_eq!(veto_of(edit).0, "held_by_another", "{use_id}");
+        assert!(host.memory.armed.is_empty(), "{use_id}");
+        place(&host)
+    };
+    for config in [
+        json!({"requireToken": true, "exemptCallers": ["Timers", "Presence"]}),
+        json!({"requireToken": true, "exempt": ["Timers.fireTimer", "Presence.miss"]}),
+    ] {
+        assert_eq!(
+            fell_due(config.clone(), "Timers", 5_000),
+            json!(["queued", "q"]),
+            "{config}"
+        );
+        assert_eq!(
+            fell_due(config.clone(), "Presence", 10_000),
+            json!(["lost", "l"]),
+            "{config}"
+        );
+    }
+
+    let broken = || operation("Retries", "recordAttempt", json!({"failure": "broken"}));
+    let mut host = staged(json!({"exempt": ["Retries.recordAttempt"]}));
+    let answer = result(host.run(&otto(), START, broken()));
+    assert_eq!(answer["exhausted"], true);
+    assert_eq!(place(&host), json!(["failed", "f"]));
+
+    let mut host = staged(json!({}));
+    assert_eq!(
+        veto_of(host.run(&otto(), START, broken())).0,
+        "held_by_another"
+    );
+    for (_, outcome) in host.fall_due(START + 10_000, &runner()) {
+        assert_eq!(veto_of(outcome).0, "held_by_another");
+    }
+    assert_eq!(place(&host), json!(["waiting", "w"]));
+    let lapsed = START + owned(&host, "Lease")["ttlMs"].as_i64().unwrap_or(60_000);
+    for (_, outcome) in host.fall_due(lapsed, &runner()) {
+        if let Outcome::Refused(refusal) = outcome {
+            panic!("{refusal:?}");
+        }
+    }
+    assert_eq!(owned(&host, "Lease")["holder"], Value::Null);
+    assert_ne!(place(&host), json!(["waiting", "w"]));
+}
+
+/// A move another use makes on a leased row is the use's own call, which
+/// passes, and its named state passes with it (#1260, #817): a Reactions
+/// rule the worker runs moves the row as it does on a Workflow without
+/// named. The holder keeps its lease.
+#[test]
+fn a_reactions_move_of_a_leased_row_sets_its_named_state() {
+    let mut host = staged(json!({"requireToken": true}));
+    let image = |title: &str| RowImage {
+        own: object(json!({ "title": title })),
+        owned: Default::default(),
+    };
+    let stop = update(&mut host, &wren(), START, json!({"title": "Stop"}), Some(1));
+    changed(stop);
+    let change = RowChange {
+        write: WriteKind::Update,
+        at: START,
+        before: Some(image("Build")),
+        after: Some(image("Stop")),
+        resume: None,
+    };
+    let heard = Action::Change {
+        key: "j1".into(),
+        change,
+    };
+    changed(host.run(&runner(), START, heard));
+    assert_eq!(place(&host), json!(["failed", "f"]));
+    assert_eq!(owned(&host, "Lease")["holder"], "wren");
+}
+
+/// An exempt operation writes its own fields past the lease, and nothing but
+/// an override changes the field that limits the hold (#1260).
+#[test]
+fn no_exemption_reaches_the_field_that_limits_the_hold() {
+    let succeeded = || operation("Retries", "recordAttempt", json!({"result": 5}));
+    let mut host = staged(json!({"exempt": ["Retries.recordAttempt"]}));
+    changed(host.run(&otto(), START, succeeded()));
+    assert_eq!(host.row("j1").own["timeLimitMs"], 5);
+    let mut host =
+        staged(json!({"exempt": ["Retries.recordAttempt"], "maxHoldField": "timeLimitMs"}));
+    assert_eq!(
+        veto_of(host.run(&otto(), START, succeeded())).0,
+        "hold_limit_fixed"
+    );
 }
 
 /// A row that predates its use, whose Lease columns are NULL, reads as a

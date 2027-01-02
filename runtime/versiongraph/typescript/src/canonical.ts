@@ -145,29 +145,50 @@ export function canonicalValue(valueClass: string, json: string): string {
  * runtime's JSON into a canonical row with it too.
  */
 export function canonicalRow(columns: Readonly<Record<string, string>>, json: string): string {
-  let decoded: JsonValue;
+  return canonicalRowValue(columns, parseRow(json));
+}
+
+/**
+ * A row as history recorded it, for epoch steps to bring to its kind's
+ * shape. columns are the classes to read its columns by, each the class of
+ * the column the steps leave its value in. It is canonicalRow, except that
+ * a column columns lacks, and a value its class refuses, keep the JSON the
+ * row holds, in the json class's canonical form.
+ */
+export function canonicalRecordedRow(columns: Readonly<Record<string, string>>, json: string): string {
+  return rowText(columns, parseRow(json), true);
+}
+
+function parseRow(json: string): JsonValue {
   try {
-    decoded = parseJson(json);
+    return parseJson(json);
   } catch (err) {
     if (err instanceof JsonSyntaxError) {
       throw new Error(`canonical: row: ${err.message}`);
     }
     throw err;
   }
-  return canonicalRowValue(columns, decoded);
 }
 
 /** canonicalRow of a row already parsed. */
 export function canonicalRowValue(columns: Readonly<Record<string, string>>, row: JsonValue): string {
+  return rowText(columns, row, false);
+}
+
+/** canonicalRowValue, or with recorded set canonicalRecordedRow of a row already parsed. */
+function rowText(columns: Readonly<Record<string, string>>, row: JsonValue, recorded: boolean): string {
   if (!isJsonObject(row)) {
     throw new Error("canonical: a row is a JSON object");
   }
   const names = [...row.keys()].sort(compareCodePoints);
   const out: string[] = [];
   for (const name of names) {
-    const valueClass = Object.prototype.hasOwnProperty.call(columns, name) ? columns[name] : undefined;
+    let valueClass = Object.prototype.hasOwnProperty.call(columns, name) ? columns[name] : undefined;
     if (valueClass === undefined) {
-      throw new CanonicalError(name, "", "the row has a column its descriptor does not declare");
+      if (!recorded) {
+        throw new CanonicalError(name, "", "the row has a column its descriptor does not declare");
+      }
+      valueClass = "json";
     }
     let parsed: { rule: Rule; depth: number };
     try {
@@ -182,10 +203,13 @@ export function canonicalRowValue(columns: Readonly<Record<string, string>>, row
     try {
       value = apply(parsed.rule, parsed.depth, row.get(name)!);
     } catch (err) {
-      if (err instanceof RuleError) {
+      if (!(err instanceof RuleError)) {
+        throw err;
+      }
+      if (!recorded) {
         throw new CanonicalError(name, valueClass, err.message);
       }
-      throw err;
+      value = canonicalOf("json", row.get(name)!);
     }
     out.push(writeJsonString(name) + ":" + value);
   }
@@ -372,32 +396,64 @@ function numberRule(value: JsonValue): string {
 }
 
 /**
+ * Bounds the exponent of a number the decimal rule writes out: the digits a
+ * NUMERIC holds before its point, more than it holds after.
+ */
+const maxDecimalExponent = 131072;
+
+/**
  * Writes an exact decimal in plain notation as a JSON string: an optional `-`
  * (never `+`, never `-0`), no leading zeros except a single `0`, and no
- * trailing fraction zeros. Reads a JSON string (the schema runtime's form) or
- * a plain JSON number (`to_jsonb` of `NUMERIC`).
+ * trailing fraction zeros. Reads a JSON string (the schema runtime's form) in
+ * plain notation, or a JSON number: `to_jsonb` of `NUMERIC`, which has no
+ * exponent, or the constant of an epoch step, which may have one (#1254).
  */
 function decimalRule(value: JsonValue): string {
   let text: string;
+  let m: RegExpExecArray | null;
   if (typeof value === "string") {
     text = value;
+    m = decimalPattern.exec(text);
   } else if (value instanceof JsonNumber) {
     text = value.text;
+    m = numberPattern.exec(text);
   } else {
     throw new RuleError(`${describe(value)} is not a decimal`);
   }
-  const m = decimalPattern.exec(text);
   if (m === null) {
     throw new RuleError(`${JSON.stringify(text)} is not a decimal`);
   }
   const negative = m[1] === "-";
-  const whole = m[2]!.replace(/^0+/, "") || "0";
-  const frac = (m[3] ?? "").replace(/0+$/, "");
+  let whole = m[2]!;
+  let frac = m[3] ?? "";
+  if (m[4] !== undefined) {
+    const exponent = Number(m[4]);
+    if (exponent < -maxDecimalExponent || exponent > maxDecimalExponent) {
+      throw new RuleError(`the exponent of ${text} is out of range`);
+    }
+    [whole, frac] = movePoint(whole, frac, exponent);
+  }
+  whole = whole.replace(/^0+/, "") || "0";
+  frac = frac.replace(/0+$/, "");
   if (whole === "0" && frac === "") {
     return '"0"';
   }
   const sign = negative ? "-" : "";
   return frac === "" ? `"${sign}${whole}"` : `"${sign}${whole}.${frac}"`;
+}
+
+/**
+ * Moves the point of whole.frac by places digits, to the right when places is
+ * positive, writing a 0 where the digits run out.
+ */
+function movePoint(whole: string, frac: string, places: number): [string, string] {
+  if (places >= 0) {
+    frac = frac.padEnd(places, "0");
+    return [whole + frac.slice(0, places), frac.slice(places)];
+  }
+  whole = whole.padStart(-places, "0");
+  const point = whole.length + places;
+  return [whole.slice(0, point), whole.slice(point) + frac];
 }
 
 /**

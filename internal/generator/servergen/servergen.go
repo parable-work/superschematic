@@ -1952,21 +1952,21 @@ func MissingImplementationReplaces(moduleDir, implModule string, modules []Modul
 	if err != nil {
 		return nil, err
 	}
-	replaced := parseGoModReplaces(data)
+	replaced := GoModReplaces(data)
 	var missing []Replace
 	for _, rep := range want {
-		if !replaced[rep.Path] {
+		if _, ok := replaced[rep.Path]; !ok {
 			missing = append(missing, rep)
 		}
 	}
 	return missing, nil
 }
 
-// parseGoModReplaces returns the set of module paths that have a replace
-// directive in a go.mod file's bytes, covering both single-line replace
-// directives and replace ( ... ) blocks.
-func parseGoModReplaces(data []byte) map[string]bool {
-	replaced := map[string]bool{}
+// GoModReplaces returns what each module path that has a replace directive
+// in a go.mod file's bytes is replaced with, a module path or a directory,
+// covering both single-line replace directives and replace ( ... ) blocks.
+func GoModReplaces(data []byte) map[string]string {
+	replaced := map[string]string{}
 	record := func(tokens []string) {
 		arrow := slices.Index(tokens, "=>")
 		if arrow != 1 && arrow != 2 {
@@ -1977,7 +1977,7 @@ func parseGoModReplaces(data []byte) map[string]bool {
 			return
 		}
 		if tokens[0] != "" {
-			replaced[tokens[0]] = true
+			replaced[tokens[0]] = tokens[arrow+1]
 		}
 	}
 	inReplace := false

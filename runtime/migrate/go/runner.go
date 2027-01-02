@@ -87,6 +87,9 @@ type Result struct {
 	// Superseded is the plan whose pending contract this plan superseded,
 	// or empty.
 	Superseded string
+	// Replaced is the plan in progress this plan took the place of, none
+	// of whose steps had run, or empty.
+	Replaced string
 }
 
 // Apply runs the steps of plan in phase (Expand, Contract or All) that have
@@ -155,8 +158,14 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 			return err
 		}
 		started := false
-		if st.planHash != "" && st.planHash != plan.Hash && st.planPhase == PlanPhaseExpanded {
-			if started, err = contractStarted(ctx, conn, st.planHash); err != nil {
+		if st.planHash != "" && st.planHash != plan.Hash {
+			switch st.planPhase {
+			case PlanPhaseExpanded:
+				started, err = contractStarted(ctx, conn, st.planHash)
+			case "":
+				started, err = stepStarted(ctx, conn, st.planHash)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -165,9 +174,12 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 			return err
 		}
 		result.AlreadyApplied, resume = d == alreadyApplied, d == resumePlan
-		result.Superseded = ""
-		if d == supersede {
+		result.Superseded, result.Replaced = "", ""
+		switch d {
+		case supersede:
 			result.Superseded = st.planHash
+		case replace:
+			result.Replaced = st.planHash
 		}
 		if result.AlreadyApplied {
 			return nil
@@ -211,6 +223,10 @@ func (r *Runner) Apply(ctx context.Context, plan *Plan, phase Phase) (*Result, e
 	if result.Superseded != "" {
 		r.logf("plan %s supersedes plan %s, whose contract was pending: service %s is at that plan's expanded model %s, and its contract will not run",
 			plan.Hash, result.Superseded, plan.Service, plan.From)
+	}
+	if result.Replaced != "" {
+		r.logf("plan %s replaces plan %s, none of whose steps ran: service %s is still at the start of both, %s",
+			plan.Hash, result.Replaced, plan.Service, describeModel(plan.From))
 	}
 	if resume {
 		r.logf("resuming plan %s for service %s", plan.Hash, plan.Service)
@@ -294,23 +310,30 @@ const (
 	// none of it started, and the database is at that plan's expanded
 	// model, the plan's from.
 	supersede
+	// replace: another plan is in progress, none of its steps has started,
+	// and the database is at the plan's from.
+	replace
 )
 
 // decide is step 4 of apply: resume the plan, report it applied, start it,
-// start it in place of a pending contract, or refuse. contractStarted is
-// whether a contract step of the plan in progress has started; decide reads
-// it only when that plan recorded its expanded model.
-func decide(st state, plan *Plan, contractStarted bool) (decision, error) {
+// start it in place of a pending contract or of a plan that never began, or
+// refuse. started is whether the plan in progress has started a step: of its
+// contract once it recorded its expanded model, of any phase while it has
+// recorded none. A step writes its log row before it changes anything, or
+// with what it changes, and loses it again only as backOut takes the step
+// back, so a plan with no row left the database at its from.
+func decide(st state, plan *Plan, started bool) (decision, error) {
 	pending := st.planHash != "" && st.planPhase == PlanPhaseExpanded && st.modelHash == plan.From
+	unstarted := st.planHash != "" && st.planPhase == "" && !started && st.modelHash == plan.From
 	switch {
 	case st.planHash == plan.Hash:
 		return resumePlan, nil
 	case st.planHash == "" && st.modelHash == plan.To && plan.To != plan.From:
 		return alreadyApplied, nil
-	case pending && contractStarted:
+	case pending && started:
 		return 0, refusef("service %s has plan %s in progress, and its contract has started; finish it before applying plan %s",
 			plan.Service, st.planHash, plan.Hash)
-	case st.planHash != "" && !pending:
+	case st.planHash != "" && !pending && !unstarted:
 		return 0, refusef("service %s has plan %s in progress (%s); finish it before applying plan %s",
 			plan.Service, st.planHash, describePhase(st.planPhase), plan.Hash)
 	case st.modelHash != plan.From && st.modelHash == "":
@@ -325,6 +348,8 @@ func decide(st state, plan *Plan, contractStarted bool) (decision, error) {
 		return 0, refusef("service %s's state records dialect %s; the plan is for %s", plan.Service, st.dialect, plan.Dialect)
 	case pending:
 		return supersede, nil
+	case unstarted:
+		return replace, nil
 	}
 	return start, nil
 }
@@ -409,6 +434,9 @@ func (r *Runner) runStep(ctx context.Context, sql dialectSQL, plan *Plan, borrow
 		waits = DefaultWaits
 	}
 	label := fmt.Sprintf("step %d/%d %s %s", step.Index, len(plan.Steps), step.Phase, step.Subject)
+	// changed is whether a statement of a step outside a transaction has
+	// run to its end.
+	changed := false
 	for attempt := 0; ; attempt++ {
 		began := time.Now()
 		var outcome stepOutcome
@@ -416,7 +444,7 @@ func (r *Runner) runStep(ctx context.Context, sql dialectSQL, plan *Plan, borrow
 		if step.Transactional {
 			outcome, err = r.transactionalStep(ctx, sql, plan, borrows, step)
 		} else {
-			outcome, err = r.sessionStep(ctx, plan, step)
+			outcome, err = r.sessionStep(ctx, plan, step, attempt, &changed)
 		}
 		if err == nil {
 			switch outcome {
@@ -428,6 +456,9 @@ func (r *Runner) runStep(ctx context.Context, sql dialectSQL, plan *Plan, borrow
 			return outcome, nil
 		}
 		if !r.Driver.IsLockTimeout(err) {
+			if !changed {
+				r.backOut(ctx, plan, step, err)
+			}
 			return 0, err
 		}
 		if attempt == len(waits) {
@@ -495,8 +526,10 @@ func (r *Runner) transactionalStep(ctx context.Context, sql dialectSQL, plan *Pl
 
 // sessionStep runs a step that is not transactional (Postgres): it logs the
 // step's start, runs its recovery first when an earlier start did not
-// finish, runs each statement on its own, then logs its end.
-func (r *Runner) sessionStep(ctx context.Context, plan *Plan, step *Step) (stepOutcome, error) {
+// finish, runs each statement on its own, then logs its end. It sets changed
+// once a statement has run to its end, and when an earlier run started the
+// step, since nothing says how far that one came.
+func (r *Runner) sessionStep(ctx context.Context, plan *Plan, step *Step, attempt int, changed *bool) (stepOutcome, error) {
 	outcome := ran
 	err := r.Driver.Session(ctx, func(ctx context.Context, conn Conn) error {
 		exists, finished, err := logStep(ctx, conn, plan.Hash, step.Index)
@@ -508,6 +541,7 @@ func (r *Runner) sessionStep(ctx context.Context, plan *Plan, step *Step) (stepO
 			outcome = alreadyRan
 			return nil
 		case exists:
+			*changed = *changed || attempt == 0
 			r.logf("step %d %s: an earlier run started it and did not finish; running its recovery", step.Index, step.Subject)
 			for _, statement := range step.Recovery {
 				if err := conn.Exec(ctx, statement); err != nil {
@@ -523,6 +557,7 @@ func (r *Runner) sessionStep(ctx context.Context, plan *Plan, step *Step) (stepO
 			if err := conn.Exec(ctx, statement); err != nil {
 				return &StepError{Index: step.Index, Subject: step.Subject, Statement: statement, Err: err}
 			}
+			*changed = true
 		}
 		return nil
 	})
@@ -545,6 +580,43 @@ func (r *Runner) sessionStep(ctx context.Context, plan *Plan, step *Step) (stepO
 		return r.advance(ctx, conn, plan, st, finished, result)
 	})
 	return outcome, asStepError(step, err)
+}
+
+// backOut takes back a step outside a transaction whose first statement the
+// rows refused, such as the concurrent build of a unique index over
+// duplicates, when no other step of its phase has started: it runs the
+// step's recovery, which drops the invalid index the build left, and takes
+// the step's log row away. The database is then as the phase found it, and
+// another plan may take this one's place, as after a transactional step the
+// rows refuse (#1256). A step whose recovery fails keeps its row, and the
+// next Apply of the plan runs the recovery.
+func (r *Runner) backOut(ctx context.Context, plan *Plan, step *Step, failure error) {
+	refuser, ok := r.Driver.(RowsRefuser)
+	if !ok || step.Transactional || len(step.Recovery) == 0 || !refuser.RefusedByRows(failure) {
+		return
+	}
+	others := false
+	err := r.Driver.Session(ctx, func(ctx context.Context, conn Conn) (err error) {
+		others, err = logged(ctx, conn, plan.Hash, fmt.Sprintf(" AND phase = '%s' AND step <> %d", step.Phase, step.Index))
+		if err != nil || others {
+			return err
+		}
+		for _, statement := range step.Recovery {
+			if err := conn.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err == nil && !others {
+		err = r.transact(ctx, func(ctx context.Context, conn Conn) error { return deleteLog(ctx, conn, plan, step) })
+	}
+	switch {
+	case err != nil:
+		r.logf("step %d %s: the rows refused it and its recovery did not run; the next apply of the plan runs it: %v", step.Index, step.Subject, err)
+	case !others:
+		r.logf("step %d %s: the rows refused it; its recovery left the database as it was", step.Index, step.Subject)
+	}
 }
 
 // asStepError names the step in an error that does not name it yet, and the

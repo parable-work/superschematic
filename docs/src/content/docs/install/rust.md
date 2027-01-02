@@ -125,6 +125,9 @@ crate in the build that uses serde_json. An optional one is an
 reads as `Some(Value::Null)` and is written back as `null`, and an absent
 key is `None`, which is left out
 ([null in an optional Generic.JSON](/superschematic/reference/json-scalars/#null-in-an-optional-genericjson)).
+Any other member whose null says something, as an update's clears a column,
+is an `Option<Option<T>>`, `Some(None)` for the null
+([Null and a member left out](/superschematic/guides/client-sdks/#null-and-a-member-left-out)).
 
 A union is an enum with one variant per member. Its `Deserialize` picks
 the member every language picks, by one structural predicate

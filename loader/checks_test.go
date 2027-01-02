@@ -2,6 +2,7 @@ package loader
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -60,7 +61,8 @@ func TestChecksOfATable(t *testing.T) {
 		"days: validFrom=day validTill=day",
 		"within_budget: budget=whole spent=whole",
 		"seat_count: seats=whole",
-		"proof: createdFor=time extra=json tags=presence token=presence",
+		// A null in extra, a column that may be null, is stored as no value.
+		"proof: createdFor=time extra=presence tags=presence token=presence",
 	)
 	wantCheckLines(t, schema.Types["GrantNote"], "said_or_linked: link=text text=text")
 	for _, check := range schema.Types["Grant"].Checks {
@@ -84,6 +86,95 @@ func TestChecksOfAnInput(t *testing.T) {
 		"personal: memberId=id scope=text from "+table,
 		"shared: memberId=id scope=text from "+table,
 	)
+	wantCheckLines(t, schema.Types["ProveGrantInput"], "proof: createdFor=time extra=presence tags=presence token=presence from "+table)
+}
+
+// A document and any JSON in a column that may be null have no value when
+// they are null, in the table, in a view of it and in the body of an update,
+// which clears the column with one (#1260).
+func TestChecksReadANullAsTheColumnStoresIt(t *testing.T) {
+	wantCheckLines(t, loadChecksFixture(t, "fixture-nulls-db").Types["Memo"],
+		"coded_body: body=presence code=text", "linked_data: data=presence link=text")
+	api := loadChecksFixture(t, "fixture-nulls-api")
+	taken := []string{"coded_body: body=presence code=text from fixture-nulls-db.Memo", "linked_data: data=presence link=text from fixture-nulls-db.Memo"}
+	wantCheckLines(t, api.Types["MemoView"], taken...)
+	wantCheckLines(t, api.Types["MemoInput"], append([]string{"whole: body=presence code=text data=presence link=text"}, taken...)...)
+}
+
+// A table that declares no key has the class of a JSON shape, so an API that
+// writes every operation by hand reads the database to tell which holds the
+// null of a view's Generic.JSON: a column stores no value, and a shape does
+// (#1260).
+func TestChecksOfAViewOfATableWithNoKey(t *testing.T) {
+	root := writeService(t, map[string]string{
+		"links-db/schema.config.json": `{"name": "links-db", "kind": "DB", "outputs": {}}`,
+		"links-db/src/index.ts":       `export * from "./links.schema";`,
+		"links-db/src/links.schema.ts": `import { Generic } from "superscalar";
+import { Nullable, check, jsonField } from "@superschematic/schema";
+
+@check<Link>({ name: "linked_data", require: { hasValue: { allOrNone: ["url", "data"] } }, message: "Give both." })
+export abstract class Link {
+  url: Nullable<string>;
+  data: Nullable<Generic.JSON>;
+  shape: Nullable<Shape>;
+}
+
+@check<Shape>({ name: "shaped_data", require: { hasValue: { allOrNone: ["url", "data"] } }, message: "Give both." })
+@jsonField
+export abstract class Shape {
+  url: Nullable<string>;
+  data: Nullable<Generic.JSON>;
+}
+`,
+		"links-api/schema.config.json": `{"name": "links-api", "kind": "API", "dependencies": [{"name": "links-db", "kind": "DB"}], "outputs": {}}`,
+		"links-api/src/links.schema.ts": `import { Generic } from "superscalar";
+import { Nullable, source } from "@superschematic/schema";
+import { Authenticated, HttpMethod, rest } from "@superschematic/api";
+import { Link, Shape } from "@schemas/links-db";
+
+@source(Link)
+export abstract class LinkInput {
+  url: Nullable<string>;
+  data: Nullable<Generic.JSON>;
+}
+
+@source(Shape)
+export abstract class ShapeInput {
+  url: Nullable<string>;
+  data: Nullable<Generic.JSON>;
+}
+
+export class Links extends Authenticated {
+  @rest(HttpMethod.POST, "links")
+  addLink(input: LinkInput): boolean {
+    throw new Error("schema declaration only");
+  }
+
+  @rest(HttpMethod.POST, "shapes")
+  addShape(input: ShapeInput): boolean {
+    throw new Error("schema declaration only");
+  }
+}
+`,
+	})
+	fixtures, err := filepath.Abs("../internal/loader/tsreader/testdata/services")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := strings.ReplaceAll(viewTSConfig(t), filepath.ToSlash(fixtures), filepath.ToSlash(root))
+	for _, service := range []string{"links-db", "links-api"} {
+		for name, text := range map[string]string{"tsconfig.json": config, "package.json": `{"name": "@schemas/` + service + `"}`} {
+			if err := os.WriteFile(filepath.Join(root, service, name), []byte(text), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	api, err := LoadService(filepath.Join(root, "links-api"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCheckLines(t, api.Types["LinkInput"], "linked_data: data=presence url=text from links-db.Link")
+	wantCheckLines(t, api.Types["ShapeInput"], "shaped_data: data=json url=text from links-db.Shape")
 }
 
 // loadChecks loads a table in the JSON form, with checks as given.
@@ -263,8 +354,8 @@ func TestChecksInTheDataForm(t *testing.T) {
 	wantCheckLines(t, schema.Types["Grant"], "second_person: approver=id requester=id", "open_for_a_team: open=bool team=id wait=whole",
 		// The key of a region is a text, so what names one compares with a text.
 		"away: home=text region=text",
-		// JSON's null in data is a value, whether or not JsonField is said too.
-		"one_of_both: data=json ends=time")
+		// JSON's null in data is no value, whether or not JsonField is said too.
+		"one_of_both: data=presence ends=time")
 	raw, err := json.Marshal(schema.Types["Grant"].Checks[1].When)
 	if err != nil || string(raw) != `{"open":{"eq":true}}` {
 		t.Errorf("a value alone is %s, %v", raw, err)

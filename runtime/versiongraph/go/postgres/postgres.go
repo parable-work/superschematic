@@ -345,13 +345,26 @@ func uuidArgs(ids ...string) ([]any, error) {
 // rows runs a statement whose one column is a row's JSON as text, and
 // returns each as the canonical row of kind.
 func (t *tx) rows(ctx context.Context, k *kind, sql string, args ...any) ([]json.RawMessage, error) {
+	return t.readRows(ctx, k, currentRow, sql, args...)
+}
+
+// rowRule reads a row of a kind, as to_jsonb renders it.
+type rowRule func(k *kind, row json.RawMessage) (json.RawMessage, error)
+
+// currentRow reads a row by the kind's columns.
+func currentRow(k *kind, row json.RawMessage) (json.RawMessage, error) {
+	return canonical.PostgresRow(k.columns, row)
+}
+
+// readRows is rows, with the rule that reads each row.
+func (t *tx) readRows(ctx context.Context, k *kind, rule rowRule, sql string, args ...any) ([]json.RawMessage, error) {
 	var out []json.RawMessage
 	err := t.conn.Query(ctx, sql, args, func(scan func(dest ...any) error) error {
 		var text string
 		if err := scan(&text); err != nil {
 			return err
 		}
-		row, err := canonical.PostgresRow(k.columns, json.RawMessage(text))
+		row, err := rule(k, json.RawMessage(text))
 		if err != nil {
 			return fmt.Errorf("%s row: %w", k.name, err)
 		}
@@ -517,6 +530,17 @@ func (t *tx) RemoveRow(ctx context.Context, kindName, ref, entityKey, actor stri
 }
 
 func (t *tx) Images(ctx context.Context, kindName string, pins []storage.Pin) ([]json.RawMessage, error) {
+	return t.images(ctx, kindName, pins, currentRow)
+}
+
+func (t *tx) RecordedImages(ctx context.Context, kindName string, columns map[string]string, pins []storage.Pin) ([]json.RawMessage, error) {
+	return t.images(ctx, kindName, pins, func(_ *kind, row json.RawMessage) (json.RawMessage, error) {
+		return canonical.RecordedRow(columns, row)
+	})
+}
+
+// images reads each pinned image by the rule that reads a row.
+func (t *tx) images(ctx context.Context, kindName string, pins []storage.Pin, rule rowRule) ([]json.RawMessage, error) {
 	k, err := t.kind(kindName)
 	if err != nil {
 		return nil, err
@@ -534,7 +558,7 @@ func (t *tx) Images(ctx context.Context, kindName string, pins []storage.Pin) ([
 	}
 	sql := `SELECT h.data::text FROM ` + quote(k.historyTable) + ` AS h ` +
 		`JOIN unnest($1::text[]::uuid[], $2::bigint[]) AS p(id, version) ON h.` + quote(k.id) + ` = p.id AND h.` + quote(k.version) + ` = p.version`
-	rows, err := t.rows(ctx, k, sql, ids, versions)
+	rows, err := t.readRows(ctx, k, rule, sql, ids, versions)
 	if err != nil {
 		return nil, fmt.Errorf("postgres: read %s history: %w", k.name, err)
 	}

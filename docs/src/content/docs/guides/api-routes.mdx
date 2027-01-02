@@ -1685,7 +1685,24 @@ Issues.createIssue: its body CreateIssueInput leaves out title, which Issue requ
 ```
 
 A member of a create's body that the request leaves out, or sends as
-null, is left unset, so its column takes the table's default, or null.
+null, is left unset, so its column takes the table's default, or null. When
+the column needs a value and has no default, the request is a 400 that names
+the member, and no row is stored. A key that the table does not generate is
+such a member. An upsert states the whole row, so the same 400 answers one
+of a row that is there, which stays as it was.
+
+A member may declare a default of its own, as
+`title: Nullable<Default<string, "Untitled">>` does. Over a column that needs a
+value, a Go and a TypeScript server write it before the table's. A Rust server
+takes the table's alone, and answers the 400 when there is none. So does a Go
+server for a default that it cannot write, such as a date and time, or a list
+that is not empty.
+
+The Go SDK leaves out an optional string or number that is empty
+([go.optional_zero](/superschematic/reference/naming/#gooptional_zero)), so
+through it `""` or `0` for such a member is a member left out: the 400, or the
+default. Declare the member required, as `title: string`, when a caller may
+give a new row an empty value.
 
 ### The state a row starts in
 
@@ -1773,6 +1790,9 @@ refuses a required one. The request's own JSON says what to write:
 | sends the member as null, and the column may be null | is set to null |
 | sends the member as null, and the column may not be null | is not written: a 400 at that member |
 | sets no member at all, `{}` | nothing is written, and neither `updatedAt` nor `updatedBy` moves; the answer is the row |
+
+Every SDK sends a null apart from a member left out
+([Null and a member left out](/superschematic/guides/client-sdks/#null-and-a-member-left-out)).
 
 On a table with `_version`, the TypeScript server fences updates and
 deletes when the request sends an expected version (such as via
@@ -2023,6 +2043,7 @@ back, and none carries a statement's or the driver's words:
 | a write that breaks a unique key | 409 `conflict` |
 | a delete of a row another table's row still references | 409 `conflict` |
 | a create, an update or a restore whose relation's key names no row | 400 `bad_request`, at the body's member |
+| a create or an upsert with no value for a member whose column needs one and has no default | 400 `bad_request`, at the body's member; a Rust server names it in the detail |
 | an update or a restore that sends null for a column that may not be null | 400 `bad_request`, at the body's member |
 | a create, an update or a restore that leaves a row a [`@check`](/superschematic/guides/modeling-types/#a-rule-over-several-fields) of the table does not allow | 400 `bad_request`, with the check's message at the members it requires something of; 409 `conflict` with the message for a delete |
 | an `add` that would grow an id-list column past `max` | 422 `unprocessable_entity` |
@@ -3110,14 +3131,14 @@ It repoints and deletes the rows of every table that references the row
 merged away, and refuses (`out_of_reach`, which a route answers 403) when
 one of them is a row its caller may not write
 ([A merge and who may write the rows](/superschematic/guides/database-tables/#a-merge-and-who-may-write-the-rows)).
-And the behaviors' core reads every row, so a behavior's answer that names
-a row is held to the caller where the repositories, and a Rust server's
-behavior routes, hand it back. Aliased's `resolve` answers `{ row: null }`
-for a name a row the caller does not see holds, and the `name_taken` that
-refuses a name another row holds names nothing of that row
+Aliased's `resolve` and Pool's `pick`, operations of a table as a whole
+that answer one of its rows, keep that answer to the caller. `resolve`
+answers `{ row: null }` for a name a row the caller does not see holds, and
+the `name_taken` that refuses a name another row holds names nothing of
+that row
 ([A row's names](/superschematic/guides/database-tables/#a-rows-names)).
-Pool's `pick` answers `{ member: null }` when the member it picks is one
-the caller does not see
+`pick` chooses among the members the caller sees, and answers
+`{ member: null }` to one who sees none
 ([A pool of members](/superschematic/guides/database-tables/#a-pool-of-members)).
 Each holds in TypeScript, Go and Rust.
 
@@ -4634,10 +4655,10 @@ tries again after the queue's backoff.
 
 `then: { set }` sets own fields of the row, and `then: { link, set }` own
 fields of the row its to-one relation `link` points at (#818). A `then`
-holds a `transition` or a `set`, never both: two rules with the same
-`when` do both, in the order the config lists them. Each field is named
-as a `changes` rule names one, a to-one relation by its name, and takes
-one of:
+may hold both a `transition` and a `set`, which are then one step
+([A move and a set as one step](#a-move-and-a-set-as-one-step)). Each
+field is named as a `changes` rule names one, a to-one relation by its
+name, and takes one of:
 
 | Value | Sets the field to |
 | --- | --- |
@@ -4670,11 +4691,114 @@ its `updatedBy` is left as it was. The build refuses a set of a
 field its target lacks, the key, an audit field (`createdAt`), a field a
 behavior owns (a Workflow's status, its named state, any column a behavior
 adds) and a field encrypted at rest, on the table and on the table `link`
-points at, and a value that does not fit. It also refuses rules on the row
-itself that set one another off in a circle: a set of a field sets off
-each `changes` rule on it whose `to` is absent or the value set, or any
-when the value is a `{ field }`, and a move sets off the `enters` rule of
-its state.
+points at, and a value that does not fit. It also refuses rules that set
+one another off in a circle
+([Rules that set one another off](#rules-that-set-one-another-off)).
+
+### A move and a set as one step
+
+A `then` with a `transition` and a `set` moves its target and sets its
+fields as one step (#1253). A task that fails fails its project, which says
+why:
+
+```ts
+{
+  when: { enters: "failed" };
+  then: { link: "project"; transition: "failed"; set: { headline: { field: "title" }; failedBy: { key: true } } };
+}
+```
+
+Both happen or neither does. A target that the move leaves as it is, one
+already in the state among them, keeps its fields too, and a guard that
+vetoes the move or the update undoes both. The fields are set first, so a
+state that a StateRules `required` holds to a field finds it set, and one
+whose `frozen` names it is entered with the new value. The target gets one
+write and one change-queue message.
+
+So the set is judged in the state the row leaves, not the one it enters. A
+field that StateRules freezes there keeps the row from moving, and so does a
+`null` for one it requires there. A `null` for a field it requires in the
+state entered does too, since the move then finds no value. With Approvals,
+the set is an update like any other, which spends the gate's sign-offs before
+the move is asked for them: every set does by default, and with a `resetOn` a
+set of a field it names. The build refuses a `then` when a field it sets does
+one of these whatever state the row leaves:
+
+```text
+type Task: behavior Reactions config: rule 1: then sets headline before it moves to active, and a change of headline undoes the move, since StateRules freezes it in failed: set it in a second rule, after one that moves
+```
+
+Write it as two rules, the one that moves first, so the field is set in the
+state the row has entered, or give the gate a `resetOn` without the field. A
+field the state entered requires has to keep a value, so leave its `null` out
+of the set. The `then` loads when one of these may let the move through:
+another state the row may leave, a StateRules `by` or `permission` for a
+frozen field, or a gate with a `when` or whose requirements are all rows.
+Where none does, both are undone. The build looks at StateRules and Approvals
+alone here, and not at what another behavior's guard vetoes. Development
+mode's `schemas.publish` does not make this check.
+
+Two rules with the same `when`, one that moves and one that sets, run in
+the order the config lists them, and each does what it can alone: a project
+that has already failed still gets its headline. An `enters` rule on the
+row itself that sets goes before the one that moves the row on, since it
+acts only while the row is in the state.
+
+### Rules that set one another off
+
+What a rule writes is heard as any write is, so rules set one another off.
+A set of a field sets off each `changes` rule on it whose `to` is absent or
+the value set (any, when the value is a `{ field }`, a `{ key }` or a
+`{ next }`), a move sets off the `enters` rule of its state, and a write of
+a row sets off the `allTerminal` and `anyTerminal` rules of the row it
+points at. No limit at run time stops a chain of them. Instead the build
+refuses a circle it cannot show to end, among the rules on the row itself
+and across tables and rows (#1253):
+
+```text
+type Project: behavior Reactions config: its rules and other tables' can set one another off for ever: Project rule 1, Task rule 1, Project rule 1
+```
+
+Here Project rule 1 copies `headline` to each task's `note`, and Task rule
+1 sets its project's `headline` to its own `title` when its `note`
+changes. Two tasks with different titles would go on for ever. Where the
+rules of the circle alone would end, the message also names the rule
+outside it that keeps them going, and the field or status it keeps
+changing: `these alone would end, but Task rule 2 keeps Project.status
+changing`.
+
+A circle through other rows or tables loads when each time round leaves
+less to do:
+
+- its moves take a row through states that do not lead back to one
+  another: a project done when its tasks are, or a cycle that completes
+  and hands its issues on;
+- every rule that sets a field gives it the same literal;
+- every rule that sets a relation gives it a `{ next }` with the same `by`,
+  or `null`, and nothing changes that `by` as they run: no rule of the circle
+  or that it sets off writes it, and it is not a field Formulas or Derived
+  works out. Each set then moves the relation on in one order, to the end. A
+  cycle may hand its issues to the next one and that one open again as they
+  come;
+- a field of a row and one of the rows that point at it are kept the same,
+  copied each way by a `changes` rule with no `to` or `from`: down by an
+  `each` with no `unfinished`, and up by a `link` through the same
+  relation (on a relation of a table to itself, two fields, not one);
+- it goes one way along a relation of a table to itself, up to parents or
+  down to children, and does one of these or copies a field on: a parent
+  done when its children are, or a field copied down a tree.
+
+A circle may also end for a reason the build does not see, a guard among
+them, and is refused all the same. To break one, set a literal in place of
+a `{ field }`: the same one in each rule that sets the field, or one that
+is not the `to` of the `changes` rule that hears it.
+
+The build does not see every circle: not one through a field another
+behavior works out (Formulas, Derived), a Timers deadline,
+`@enqueueOnChange` or code of your own, nor one along a relation of a table
+to itself whose rows point round at one another (A's parent is B, and B's
+is A). Development mode's `schemas.publish` checks the rules on the row
+itself alone.
 
 ### Each row that points here
 
@@ -4742,25 +4866,20 @@ whose `link` is not a to-one relation of it to this table, with
 table lacks or of a value that does not fit. It refuses a `{ next }` on a
 field that is not a to-one relation, on a required relation (no row may
 follow), with a `by` or `within` the related table lacks, and with a `by`
-that is not a number, a string, a date or a date-time. A `then` that
-moves and sets in one, and rules of several tables that set one another
-off in a circle, are not built yet.
+that is not a number, a string, a date or a date-time.
 
 `status` names the Workflow field the rules read and move when the table
-has several (`status: "payment"`);
-with one, it is implied. A table may hold any number of rules; the build
-checks each against the table, its relations and the tables they name
-(`schema` a table of the same database, `link` its to-one relation to this
-one, each with one Workflow, a `then`'s state one of its target's), and
-the rest of the config (a state the Workflow lacks, a transition that
-cannot lead there, rules that move a row round its states for ever) is
-the core's to refuse at the first command on the table. `holds` and
-`revised`, which the engine's Reactions takes, are refused on a table until
-Rollups, Revisions and Branches come to it, and so are a dotted field
-name, a binary, vector or geometric field (a `Geo.Location`, which a
-write's image leaves out), and Workflow's `statusEnteredAt`, which every
-move of the status moves. Reactions has no operations: no route, SDK
-method or tool comes from it.
+has several (`status: "payment"`); with one, it is implied. A table may
+hold any number of rules; the build checks each against the table, its
+relations and the tables they name (`schema` a table of the same database,
+`link` its to-one relation to this one, each with one Workflow, a `then`'s
+state one of its target's), and refuses a state the Workflow lacks and a
+transition that cannot lead there. `holds` and `revised`, which the
+engine's Reactions takes, are refused on a table until Rollups, Revisions
+and Branches come to it, and so are a dotted field name, a binary, vector
+or geometric field (a `Geo.Location`, which a write's image leaves out),
+and Workflow's `statusEnteredAt`, which every move of the status moves.
+Reactions has no operations: no route, SDK method or tool comes from it.
 
 ### The change queue
 
@@ -4951,7 +5070,10 @@ and the build warns of one that does not. A fire that another
 principal's active lease vetoes (a Timers fire, a Presence miss on a table
 that also implements Lease) is released and falls due a minute later, as
 every vetoed fire is; list the operation in Lease's `exempt`
-(`"Timers.fireTimer"`, `"Presence.miss"`) to let it through. Budget arms nothing and needs no worker.
+(`"Timers.fireTimer"`, `"Presence.miss"`) to let every caller's through,
+or the use in its `exemptCallers` (`"Timers"`, `"Retries"`) to let its own
+deadline through alone. Either lets the fire's own move of the row
+through, named state and all. Budget arms nothing and needs no worker.
 
 ## A table's seats and observations
 
@@ -5005,6 +5127,7 @@ operation and `observePermission` under `observe`.
 | a take without the seat's `take`, or another's seat without `assign` | 403 `forbidden` |
 | a sixth `handles` | 409 `vetoed`, `seat_full`, `details.vetoDetails` `{ "seat": "handles", "max": 5, "seated": [...] }` |
 | a leave of `responsible` by the row's `agent` | 409 `vetoed`, `held_by_field`, `{ "seat": "responsible", "subject": "<agent>", "field": "agent" }` |
+| `lease.acquire`, on a table with Lease, of a row whose `acquireOnly` seat holds others | 409 `vetoed`, `seated_by_another`, `{ "seat": "assignee" }` |
 | a `seat` the table's Seats lacks | 400: the route's `bad_request`, since the input types `seat` by the table's seats; the core's own `invalid_argument` answers a repository's or the adapter's call |
 | `{ "to": "working" }` by a caller seated in no seat the transition's `by` names | 409 `vetoed`, `not_principal`, `{ "from": "open", "to": "working", "by": ["seat:responsible"] }` |
 | an observation of `running` on a pending sandbox | 200, `moves` `[{ "from": "pending", "to": "starting" }, { "from": "starting", "to": "running" }]`, the stale deadline armed five minutes after `at` |
@@ -5187,12 +5310,8 @@ its states or null. The core tells a null member from an absent one: it
 names the members whose field holds no value, so
 `{ "match": { "owner": "...", "rank": null } }` keeps the owner's
 accounts that have no rank, and leaving `rank` out keeps them whatever
-their rank. A Go and a TypeScript server hand the core a body's null; a
-Rust server's input types hold a member of `match` as an `Option`, which
-reads a null as absent, so it answers as if the member were left out. A
-parameter of the operation itself that takes null, such as the `parent` of
-[Tree](/superschematic/guides/tree/#move-a-row)'s `moveTo`, reaches the
-core as null on every server.
+their rank. Every server hands the core a body's null, and every SDK sends
+it ([Null and a member left out](/superschematic/guides/client-sdks/#null-and-a-member-left-out)).
 `pick`'s `key` is the
 member's key as its routes take it, a UUID in base62. The SDK methods
 and MCP tools follow the use: `sdk.account.pool.pick({ match: { owner }

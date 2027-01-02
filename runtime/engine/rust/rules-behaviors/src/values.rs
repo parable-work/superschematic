@@ -2,9 +2,10 @@
 //! (D16, D104): two values as the engine's `jsonEqual` compares them, with
 //! absent and null one value, none, since a merge patch removes a member
 //! with null, and two whole numbers by their digits; whether a field holds
-//! a value; the order a field that moves one way is held to, in which no
-//! value is below every value; and a date-time's epoch milliseconds as the
-//! ISO 8601 text a refusal names it by.
+//! a value; the object or the list a text is the JSON of, which a store with
+//! no type for either gives (#1314, #1260); the order a field that moves one
+//! way is held to, in which no value is below every value; and a date-time's
+//! epoch milliseconds as the ISO 8601 text a refusal names it by.
 
 use std::cmp::Ordering;
 
@@ -50,6 +51,17 @@ pub(crate) fn equal(a: Option<&Value>, b: Option<&Value>) -> bool {
 /// `[]` are held.
 pub(crate) fn held(own: &Map<String, Value>, field: &str) -> bool {
     own.get(field).is_some_and(|value| !value.is_null())
+}
+
+/// The object or the list a text is the JSON of; None for any other value.
+/// Only a field whose every value is one ([`superschematic_rules::FieldSpec`]'s
+/// `structured`) is read by it, since a text elsewhere is a text.
+pub(crate) fn structure_of(value: &Value) -> Option<Value> {
+    let text = value.as_str()?;
+    if !text.trim_start().starts_with(['{', '[']) {
+        return None;
+    }
+    serde_json::from_str(text).ok()
 }
 
 /// How two values of a one-way field compare: Less, Equal or Greater, no

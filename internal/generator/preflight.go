@@ -28,7 +28,9 @@ import (
 //     service imports;
 //   - API server dependencies (when outputs.api is enabled): Go, TypeScript,
 //     and Rust server requirements on their database's outputs.types.<lang>
-//     and each called API's outputs.sdk.<lang>;
+//     and each called API's outputs.sdk.<lang>, and what a Go server loads
+//     of a called API or a memory store the build has no config of
+//     (checkUnknownDependencies);
 //   - the keys of Encrypted<T> fields (D85): a DB service's config names
 //     one, and each API server that opens the DB's ORM holds that secret in
 //     its @envVars (checkEncryptionKeys);
@@ -94,6 +96,9 @@ func CheckPreflight(schema *ir.Schema, cfg *schemaconfig.SchemaConfig, opts Opti
 		problems = append(problems, err)
 	}
 	if err := r.checkAPIDependencyOutputs(); err != nil {
+		problems = append(problems, err)
+	}
+	if err := r.checkUnknownDependencies(); err != nil {
 		problems = append(problems, err)
 	}
 	if err := r.checkEncryptionKeys(enabled); err != nil {
@@ -169,6 +174,43 @@ func (r run) checkShareServed() error {
 			return refuse(where, "keeps who a row is shared with")
 		case td.TenantMembers != nil && td.TenantMembers.Guests, td.User != nil && td.User.Guest != "":
 			return refuse(where, "marks guests")
+		}
+	}
+	return nil
+}
+
+// checkUnknownDependencies loads each API a Go server calls and each memory
+// store it holds whose config the build does not have, as the build loads
+// them for the server's Deps: a service no import exports, or one that
+// several do, is refused. The server of another language names their packages
+// and loads none of them.
+func (r run) checkUnknownDependencies() error {
+	if r.Schema.Kind != ir.SchemaKindAPI || !r.Outputs.APIEnabled() || r.Options.LoadDependency == nil {
+		return nil
+	}
+	if language := r.Outputs.API.Language; language == registry.APILanguageTypeScript || language == registry.APILanguageRust {
+		return nil
+	}
+	unknown := func(service string) bool {
+		_, known, err := r.dependencyOutputs(service)
+		return err == nil && !known
+	}
+	for _, ref := range r.Schema.Calls {
+		if unknown(ref.Name) {
+			if _, err := r.loadCalled(ref.Name); err != nil {
+				return err
+			}
+		}
+	}
+	stores := r.Schema.MemoryStores
+	if ref := r.Schema.RateLimitStore; ref != nil {
+		stores = append(slices.Clone(stores), *ref)
+	}
+	for _, ref := range stores {
+		if unknown(ref.Name) {
+			if _, err := r.loadMemoryStore(ref.Name); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

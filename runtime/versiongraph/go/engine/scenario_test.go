@@ -67,7 +67,10 @@ type scenario struct {
 	Description      string          `json:"description"`
 	Roots            json.RawMessage `json:"roots"`
 	ImportPermission json.RawMessage `json:"importPermission"`
-	Steps            []step          `json:"steps"`
+	// Columns are columns the scenario's descriptor declares beside the
+	// fixture's, by kind, each with its value class.
+	Columns map[string]map[string]string `json:"columns"`
+	Steps   []step                       `json:"steps"`
 	// roots are the names Roots lists, once parseScenario has read them.
 	roots []string
 	// importPermission is the import permission of every engine the runner
@@ -313,7 +316,7 @@ func TestScenarios(t *testing.T) {
 			t.Fatalf("%s: scenario name %q, want the file's name %q", file, s.Name, want)
 		}
 		t.Run(s.Name, func(t *testing.T) {
-			runScenario(t, newRunner(t, dsn, descriptor, createSQL), s)
+			runScenario(t, newRunner(t, dsn, s.descriptor(t, descriptor), createSQL), s)
 		})
 	}
 }
@@ -350,11 +353,41 @@ func TestScenariosOnSQLite(t *testing.T) {
 					t.Fatalf("%s: scenario name %q, want the file's name %q", file, s.Name, want)
 				}
 				t.Run(s.Name, func(t *testing.T) {
-					runScenario(t, newSQLiteRunner(t, descriptor, pass), s)
+					runScenario(t, newSQLiteRunner(t, s.descriptor(t, descriptor), pass), s)
 				})
 			}
 		})
 	}
+}
+
+// descriptor is the fixture's descriptor with the scenario's columns.
+func (s scenario) descriptor(t *testing.T, fixture []byte) []byte {
+	t.Helper()
+	if len(s.Columns) == 0 {
+		return fixture
+	}
+	var members map[string]json.RawMessage
+	var kinds []map[string]json.RawMessage
+	if err := json.Unmarshal(fixture, &members); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(members["kinds"], &kinds); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range slices.Sorted(maps.Keys(s.Columns)) {
+		i := slices.IndexFunc(kinds, func(k map[string]json.RawMessage) bool { return sameJSON(t, k["kind"], mustJSON(t, kind)) })
+		if i < 0 {
+			t.Fatalf("the scenario has columns of an unknown kind %q", kind)
+		}
+		columns := map[string]string{}
+		if err := json.Unmarshal(kinds[i]["columns"], &columns); err != nil {
+			t.Fatal(err)
+		}
+		maps.Copy(columns, s.Columns[kind])
+		kinds[i]["columns"] = mustJSON(t, columns)
+	}
+	members["kinds"] = mustJSON(t, kinds)
+	return mustJSON(t, members)
 }
 
 // scenarioFiles are the files of runtime/versiongraph/testdata/scenarios.

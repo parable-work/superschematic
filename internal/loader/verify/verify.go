@@ -265,8 +265,9 @@ type Input struct {
 	// a target and its options from, and checkSorts and checkFilters an
 	// item, when the schema does not declare it. The loader reads a
 	// dependency only for a reference or a sorted or filtered list that
-	// names a type the schema imports from it, and leaves the map nil
-	// otherwise.
+	// names a type the schema imports from it, and for a @source class
+	// with no key whose null a check reads, which is a table's or a JSON
+	// shape's (#1260). It leaves the map nil otherwise.
 	DependencySchemas map[string]*ir.Schema
 }
 

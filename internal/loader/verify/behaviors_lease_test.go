@@ -23,11 +23,12 @@ const jobFields = "title, revision, holdMs, caps, note"
 // at most half of its ttlMs; its maxHoldField is an own integer field; the
 // Workflow onExpiry and escalate move is the one its status names, or the
 // table's one, each move held to it; escalate needs maxExpiries; each
-// exempt entry names another behavior the table lists; and directOn and
-// sweepMs are refused: the core's words for these, the build's for a
-// maxHoldField a behavior owns, an audit field, a
-// list and a field encrypted at rest. The first problem alone is reported,
-// in the core's order.
+// exempt entry names another behavior the table lists; each exemptCallers
+// entry names another of its uses; and directOn and sweepMs are refused: the
+// core's words for these, the build's for a maxHoldField a behavior owns, an
+// audit field, a list and a field encrypted at rest, and for an
+// exemptCallers use that arms no deadline, by its behavior or by its config.
+// The first problem alone is reported, in the core's order.
 func TestLeaseConfigIsHeldToTheTable(t *testing.T) {
 	const prefix = "type Job: behavior Lease config: "
 	lease := func(members map[string]any) func(doc map[string]any) {
@@ -88,6 +89,16 @@ func TestLeaseConfigIsHeldToTheTable(t *testing.T) {
 			prefix + "exempt names Lease.heartbeat: Lease's own operations check their callers themselves"},
 		{"an exempt behavior the table lacks", lease(map[string]any{"exempt": []any{"Timers.fireTimer"}}),
 			prefix + "exempt names Timers.fireTimer, but the type does not list Timers (it lists Lease, Retries, Workflow)"},
+		{"an exemptCallers of Lease itself", lease(map[string]any{"exemptCallers": []any{"Lease"}}),
+			prefix + "exemptCallers names Lease: Lease's own operations check their callers themselves"},
+		{"an exemptCallers use the table lacks", lease(map[string]any{"exemptCallers": []any{"Retries", "Timers"}}),
+			prefix + "exemptCallers names Timers, which is not a use of Job (its uses: Lease, Retries, status)"},
+		{"an exemptCallers use that arms no deadline", lease(map[string]any{"exemptCallers": []any{"status"}}),
+			prefix + "exemptCallers names status, which arms no deadline: it lets through the calls a use's own deadline makes"},
+		{"an exemptCallers Retries with no then, which alone arms its deadline", func(doc map[string]any) {
+			delete(agentsConfig(doc, "Job", "Retries"), "then")
+			lease(map[string]any{"exemptCallers": []any{"Retries"}})(doc)
+		}, prefix + "exemptCallers names Retries, which arms no deadline without then: it lets through the calls a use's own deadline makes"},
 		{"directOn", lease(map[string]any{"directOn": []any{map[string]any{"revised": map[string]any{"link": "spec"}, "name": "rebase"}}}),
 			prefix + "directOn sends a directive when a link's target gains a revision or a release, which the core does not hear on a table: a release is a @versioned table's since Branches folded into @versioned (D103), and the core reads no version graph"},
 		{"sweepMs", lease(map[string]any{"sweepMs": 1000}),
@@ -97,6 +108,7 @@ func TestLeaseConfigIsHeldToTheTable(t *testing.T) {
 	})
 	holdAgentsAccepted(t, map[string]func(doc map[string]any){
 		"an integer maxHoldField, a status and an exempt operation": lease(map[string]any{"maxHoldField": "holdMs", "status": "status", "exempt": []any{"Retries.recordAttempt"}, "ttlMs": 10000, "heartbeatMs": 5000}),
+		"an exemptCallers use whose deadline moves the row":         lease(map[string]any{"exemptCallers": []any{"Retries"}}),
 		"no move on a table with no Workflow": func(doc map[string]any) {
 			table := job(doc)
 			table["behaviors"] = table["behaviors"].([]any)[:1]

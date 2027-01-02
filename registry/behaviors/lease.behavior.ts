@@ -66,6 +66,15 @@ interface LeaseConfig {
    */
   exempt?: JsonSchema<JsonSchema<string, { pattern: "^([A-Za-z][A-Za-z0-9_-]*\\.)?[A-Z][A-Za-z0-9]*\\.[a-z][A-Za-z0-9]*$" }>[], { uniqueItems: true }>;
   /**
+   * Uses of the type other than Lease whose own deadlines pass an active
+   * lease, each by its id: the behavior's name for one the type implements,
+   * the field's for one on a field. An operation such a deadline calls on the
+   * row, Retries' then among them, passes the holder's lease and
+   * requireToken; a caller's own request for the same operation does not. A
+   * table's alone: an engine type refuses it.
+   */
+  exemptCallers?: JsonSchema<Named[], { minItems: 1; uniqueItems: true }>;
+  /**
    * When true, a write to an instance with an active lease that does not
    * present the current token as Lease's precondition is refused, the
    * holder's own included, so every process of a principal fences its writes.

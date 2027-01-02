@@ -60,7 +60,7 @@ import (
 // Postgres. tx begins IMMEDIATE (SQLiteDSN), so two commands on one file
 // run one after the other.
 func sqliteRulesHost(tx *sql.Tx) rules.Host {
-	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx), Wake: wakeQueue, ReadFilter: sqliteRulesReadFilter, WriteFilter: sqliteRulesWriteFilter, Signals: signalsIn(tx)}
+	return rules.Host{Layout: RulesLayout, Store: rulessqlite.NewStore(tx), Wake: wakeQueue, ReadFilter: sqliteRulesReadFilter, RowsFilter: sqliteRulesRowsFilter, WriteFilter: sqliteRulesWriteFilter, Signals: signalsIn(tx)}
 }
 
 // sqliteRulesReadFilter restricts caller-scoped linked reads (such as Rollups'
@@ -68,6 +68,12 @@ func sqliteRulesHost(tx *sql.Tx) rules.Host {
 // @audience and row access grants (D156, D182).
 func sqliteRulesReadFilter(ctx context.Context, typeName string, args *[]any, _ int) ([]string, error) {
 	return sqliteAccessConditions(ctx, typeName, args, false), nil
+}
+
+// sqliteRulesRowsFilter restricts a read across a table as its command's
+// caller (#1260) on SQLite, as rulesRowsFilter does on Postgres.
+func sqliteRulesRowsFilter(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error) {
+	return sqliteRulesReadFilter(rulesRowsContext(ctx, typeName), typeName, args, offset)
 }
 
 // sqliteRulesWriteFilter restricts a read of what ctx's caller may write

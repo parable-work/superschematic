@@ -19,7 +19,7 @@ from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 import pytest
-from support import DESCRIPTOR, TESTDATA, create_scratch, drop_scratch, hyphenated, requires_database
+from support import DESCRIPTOR, TESTDATA, create_scratch, descriptor_with, drop_scratch, hyphenated, requires_database
 
 from superschematic_versiongraph.engine import (
     CommitOptions,
@@ -63,7 +63,7 @@ FILES = sorted(SCENARIOS.glob("*.json"))
 # The members each object of a scenario may have; any other is refused, as
 # the Go runner's decoder refuses it.
 MEMBERS = {
-    "scenario": {"name", "description", "roots", "importPermission", "steps"},
+    "scenario": {"name", "description", "roots", "importPermission", "columns", "steps"},
     "step": {
         "op",
         "backends",
@@ -191,10 +191,19 @@ def to_json(value: Any, json_members: Sequence[str] = ()) -> Any:
 
 class Scenario:
     """A scenario as the format says: its name, its roots, its engine's
-    import permission ("" for none), and its steps, each checked."""
+    import permission ("" for none), the descriptor its graph has, and its
+    steps, each checked."""
 
-    def __init__(self, name: str, roots: List[str], steps: List[Dict[str, Any]], import_permission: str = "") -> None:
+    def __init__(
+        self,
+        name: str,
+        roots: List[str],
+        steps: List[Dict[str, Any]],
+        import_permission: str = "",
+        descriptor: str = DESCRIPTOR,
+    ) -> None:
         self.name = name
+        self.descriptor = descriptor
         self.roots = roots
         self.steps = steps
         self.import_permission = import_permission
@@ -248,7 +257,8 @@ def read_scenario(source: str, where: str, backend: str) -> Scenario:
         except AssertionError as refused:
             raise AssertionError(f"{where} step {i} ({text(step.get('op'))}): {refused}") from None
         checked.append(step)
-    return Scenario(text(scenario.get("name")), roots, checked, import_permission or "")
+    descriptor = descriptor_with(scenario.get("columns") or {})
+    return Scenario(text(scenario.get("name")), roots, checked, import_permission or "", descriptor)
 
 
 def check_step(step: Dict[str, Any], backend: str) -> None:
@@ -290,11 +300,12 @@ def runs_on(step: Dict[str, Any], backend: str) -> bool:
 
 
 def run_scenario(scenario: Scenario, backend: str, then: Optional[Callable[["Runner"], None]] = None) -> None:
-    """Opens a runner on the backend, whose engines take the scenario's
-    import permission, seeds the scenario's roots, and runs each step that
+    """Opens a runner on the backend, whose adapter and engines take the
+    scenario's descriptor and import permission, seeds the scenario's roots, and runs each step that
     runs on the backend, in order; then runs on the runner before it
     closes."""
-    runner = Runner(PostgresBackend() if backend == "postgres" else SqliteBackend(), scenario.import_permission)
+    opened = PostgresBackend(scenario.descriptor) if backend == "postgres" else SqliteBackend(scenario.descriptor)
+    runner = Runner(opened, scenario.import_permission)
     try:
         runner.backend.seed(scenario.roots)
         for i, step in enumerate(scenario.steps):
@@ -686,10 +697,11 @@ class PostgresBackend:
 
     name = "postgres"
 
-    def __init__(self) -> None:
+    def __init__(self, descriptor: str) -> None:
+        self.descriptor = descriptor
         self.scratch = create_scratch("vg_scenario_py")
         self.connection = self.scratch.connect()
-        self.adapter = PostgresAdapter(DESCRIPTOR)
+        self.adapter = PostgresAdapter(descriptor)
         self.storage: Storage = self.adapter.storage(psycopg_client(self.connection))
         # The connection whose transaction holds the graph's sweep lock,
         # between holdSweepLock and releaseSweepLock.
@@ -763,10 +775,11 @@ class SqliteBackend:
 
     name = "sqlite"
 
-    def __init__(self) -> None:
+    def __init__(self, descriptor: str) -> None:
+        self.descriptor = descriptor
         self.connection = sqlite3.connect(":memory:", isolation_level=None)
         client = sqlite_client(self.connection)
-        adapter = SqliteAdapter(DESCRIPTOR, graph=SQLITE_GRAPH)
+        adapter = SqliteAdapter(descriptor, graph=SQLITE_GRAPH)
         adapter.create_tables(client)
         self.storage: Storage = adapter.storage(client)
 
@@ -822,7 +835,7 @@ class Runner:
         self.where = ""
         self.import_permission = import_permission
         self.engine = Engine(
-            DESCRIPTOR,
+            backend.descriptor,
             backend.storage,
             schema_epoch=FIXTURE_SCHEMA_EPOCH,
             snapshot_every=FIXTURE_SNAPSHOT_EVERY,
@@ -877,7 +890,7 @@ class Runner:
         epochs = step.get("epochs")
         if schema_epoch is not None or snapshot_every != 0 or epochs is not None:
             engine = Engine(
-                DESCRIPTOR,
+                self.backend.descriptor,
                 self.backend.storage,
                 schema_epoch=schema_epoch if schema_epoch is not None else FIXTURE_SCHEMA_EPOCH,
                 snapshot_every=snapshot_every or FIXTURE_SNAPSHOT_EVERY,

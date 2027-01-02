@@ -80,16 +80,32 @@
 //! update, a delete and every writing operation of another behavior by any
 //! caller but the holder, except an operation the config exempts and a
 //! caller with `overridePermission`; with `requireToken`, it refuses the
-//! holder's too unless they present the token. A read-only operation
-//! passes, and so does a request a behavior's own code makes (`call()`,
-//! `call_on()`), but for a use's call of its own operation on its row, any
-//! call a deadline's handler makes on its row (the core's `fired`) and a
-//! call a behavior makes as the caller's own request (`as_caller`, D104): a
-//! deadline's handler calls its own operation (Timers' `fireTimer`, Lease's
-//! `expire`, Presence's `miss`) as the engine's runner invoked it, or
-//! moves the row itself (Retries' `then`, Workflow's `transition`), as the
-//! command's caller, so the worker's fire meets an active lease as the
-//! runner's did, and a table that wants it through lists it in `exempt`.
+//! holder's too unless they present the token. The token a command presents
+//! covers the own fields its operation writes too (Retries' `resultField`),
+//! while it is still the lease's. A read-only operation passes, and so does
+//! a request a behavior's own code makes (`call()`, `call_on()`), but for a
+//! use's call of its own operation on its row, any call a deadline's
+//! handler makes on its row (the core's `fired`) and a call a behavior
+//! makes as the caller's own request (`as_caller`, D104): a deadline's
+//! handler calls its own operation (Timers' `fireTimer`, Lease's `expire`,
+//! Presence's `miss`) as the engine's runner invoked it, or moves the row
+//! itself (Retries' `then`, Workflow's `transition`), as the command's
+//! caller, so the worker's fire meets an active lease as the runner's did,
+//! and a table that wants it through lists it in `exempt`. `exempt` lets
+//! every caller run the operation it lists; `exemptCallers` names a use
+//! instead (#1260), and lets through the operations that use's own deadline
+//! calls on the row and no one else's request for them, so Retries' `then`
+//! moves a leased row past its holder while a person's transition is still
+//! held. Like an exempt operation, such a call presents no token under
+//! `requireToken`, since the worker holds none. A call that passes, by an
+//! exemption or as another use's, passes with the row's own fields its
+//! handler writes, so a use that moves the row through Workflow's
+//! transition sets its named state too (#817): Timers' `fireTimer`,
+//! Presence's `miss` and Retries' `recordAttempt`, each once it is let
+//! through, and a Reactions rule. What a use's own operation writes for a
+//! command on the table or another row (Derived's settled values) is held
+//! as a caller's update is, and no exemption reaches the field that limits
+//! the hold.
 //! Reconcile's steps toward an observed state are each the observer's own
 //! (`Cx::call_as_caller`), held as its request whatever `exempt` says of
 //! `observe`, and presented the observer's token, so an observation that
@@ -144,7 +160,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     Behavior, Change, Code, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest,
-    Hook, Refusal, Row, SchemaIssue, Stop, SubRow, Veto, View,
+    Hook, OperationCall, Refusal, Row, SchemaIssue, Stop, SubRow, UseSpec, Veto, View,
 };
 
 use crate::declared;
@@ -188,12 +204,13 @@ pub const HOLD_TYPES: [&str; 1] = ["Generic.Int64"];
 pub const DECLARATION: &str = include_str!("../declarations/Lease.behavior.json");
 
 // The members the configSchema's closed objects take.
-const CONFIG_KEYS: [&str; 15] = [
+const CONFIG_KEYS: [&str; 16] = [
     "acquirePermission",
     "directOn",
     "directPermission",
     "escalate",
     "exempt",
+    "exemptCallers",
     "heartbeatMs",
     "maxExpiries",
     "maxHoldField",
@@ -235,6 +252,8 @@ pub struct LeaseConfig {
     /// The writing operations others may run under an active lease, as
     /// `<Behavior>.<operation>`.
     pub exempt: Vec<String>,
+    /// The uses whose own deadlines' calls pass an active lease (#1260).
+    pub exempt_callers: Vec<String>,
     pub require_token: bool,
     pub acquire_permission: Option<String>,
     pub override_permission: Option<String>,
@@ -312,6 +331,24 @@ impl LeaseConfig {
                 .into());
             }
         }
+        let exempt_callers = moves::strings(raw.get("exemptCallers"));
+        for caller in &exempt_callers {
+            if caller == NAME {
+                return Err(
+                    "exemptCallers names Lease: Lease's own operations check their callers themselves"
+                        .into(),
+                );
+            }
+            if !target.uses().iter().any(|entry| entry.id() == caller) {
+                let uses: Vec<&str> = target.uses().iter().map(UseSpec::id).collect();
+                return Err(format!(
+                    "exemptCallers names {caller}, which is not a use of {} (its uses: {})",
+                    target.type_name(),
+                    uses.join(", ")
+                )
+                .into());
+            }
+        }
         // What a table's Lease refuses, after every check the engine made.
         if raw.get("directOn").is_some() {
             return Err(
@@ -344,6 +381,7 @@ impl LeaseConfig {
             max_expiries,
             escalate,
             exempt,
+            exempt_callers,
             require_token: raw.get("requireToken") == Some(&Value::Bool(true)),
             acquire_permission: text("acquirePermission"),
             override_permission: text("overridePermission"),
@@ -469,7 +507,12 @@ fn said(reason: impl Into<String>, code: &str, details: Option<Value>) -> Veto {
 // presented is the token the command presents as the use's precondition,
 // to a guard asked about its own write.
 fn presented(view: &View<'_, LeaseConfig>) -> Option<i64> {
-    view.precondition()?.get("token").and_then(whole)
+    view.precondition().and_then(token_in)
+}
+
+// token_in is the token a precondition entry holds.
+fn token_in(entry: &Value) -> Option<i64> {
+    entry.get("token").and_then(whole)
 }
 
 fn stale(token: i64, lease: &Held) -> Veto {
@@ -601,6 +644,26 @@ fn holding(view: &View<'_, LeaseConfig>, lease: &Held, token: Option<i64>) -> Op
         }));
     }
     None
+}
+
+// exempted reports whether the config lets a call through an active lease:
+// one of an operation `exempt` lists, or one the deadline of a use
+// `exemptCallers` names makes on its own row (#1260).
+fn exempted(config: &LeaseConfig, call: &OperationCall<'_>) -> bool {
+    let named = format!("{}.{}", call.behavior, call.operation);
+    config.exempt.contains(&named)
+        || (call.fired
+            && call.caller_type.is_none()
+            && call
+                .caller
+                .is_some_and(|caller| config.exempt_callers.iter().any(|named| named == caller)))
+}
+
+// made_by_another_use reports whether another use's code made a call, as its
+// own step: not a use's call of its own operation, nor one made as the
+// caller's request, by a deadline's handler or by call_as_caller.
+fn made_by_another_use(call: &OperationCall<'_>) -> bool {
+    !call.fired && !call.as_caller && call.caller.is_some_and(|caller| caller != call.use_id)
 }
 
 // releasing holds release to the holder of an active lease, presenting its
@@ -964,16 +1027,18 @@ impl Behavior for Lease {
                 return Ok(None);
             }
         }
-        if let GuardRequest::Operation {
-            behavior,
-            operation,
-            ..
-        } = request
+        // An exempt operation passes. The core asks about the row's own
+        // fields a handler writes (Workflow's named state, #817) as an update
+        // that names the handler's call, and they pass where the call did:
+        // exempt, or another use's (#1260). Holding them alone would veto a
+        // move the call was let through to make, which its caller takes as
+        // the move not made (moves::apply): a deadline is spent by then, and
+        // tries no second time.
+        if request
+            .call()
+            .is_some_and(|call| exempted(config, &call) || made_by_another_use(&call))
         {
-            let named = format!("{behavior}.{operation}");
-            if config.exempt.contains(&named) {
-                return Ok(None);
-            }
+            return Ok(None);
         }
         let mine = canonical_subject(holder) == canonical_subject(&view.caller().subject);
         let limit = limit_of(view);
@@ -986,7 +1051,17 @@ impl Behavior for Lease {
                     Some(json!({ "expiresAt": until })),
                 )));
             }
-            return Ok((config.require_token && token.is_none()).then(|| {
+            // The core hands the guard of an operation's own write of the
+            // row's fields (Retries' resultField) no precondition, since the
+            // command's are the operation's. The token the command presented
+            // covers the write while it is still the lease's (#1260).
+            let fenced = match request {
+                GuardRequest::Update {
+                    writer: Some(_), ..
+                } => view.command_precondition().and_then(token_in) == Some(lease.token),
+                _ => token.is_some(),
+            };
+            return Ok((config.require_token && !fenced).then(|| {
                 said(
                     "its config requires every write under the lease to present the lease's token as Lease's precondition",
                     "token_required",
@@ -1526,6 +1601,9 @@ fn config_issues(raw: &Value) -> Issues {
             move_issues(&schema::member("", key), rule, &mut issues);
         }
     }
+    if let Some(callers) = config.get("exemptCallers") {
+        state_list_issues("/exemptCallers", callers, &mut issues);
+    }
     if let Some(exempt) = config.get("exempt") {
         exempt_issues(exempt, &mut issues);
     }
@@ -1559,8 +1637,9 @@ pub(crate) fn move_issues(at: &str, rule: &Value, issues: &mut Issues) {
     }
 }
 
-// state_list_issues lists what a list of states breaks of `{ type: array,
-// minItems: 1, uniqueItems: true, items: { type: string, minLength: 1 } }`.
+// state_list_issues lists what a list of states, or of uses, breaks of
+// `{ type: array, minItems: 1, uniqueItems: true, items: { type: string,
+// minLength: 1 } }`.
 pub(crate) fn state_list_issues(at: &str, value: &Value, issues: &mut Issues) {
     let Some(items) = value.as_array() else {
         issues.push(at, "type", "must be array");

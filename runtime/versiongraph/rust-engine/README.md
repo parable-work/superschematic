@@ -135,8 +135,10 @@ version history no longer holds. It reads the line's commits, the entity's
 patches among them and the row versions those pin (`Tx::primary_refs`,
 `Tx::entity_patches`, `Tx::images`) and no tree, takes no actor, and walks
 at most the engine's ceiling of commits a line. A row of a commit from an
-older schema epoch is read through the graph's epoch steps, and a commit
-from a newer epoch than the engine's is `schema_epoch`.
+older schema epoch is read as recorded (`Tx::recorded_images`), each column
+by the class of the one the graph's epoch steps leave its value in, and
+then through those steps; a commit from a newer epoch than the engine's is
+`schema_epoch`.
 
 `engine.on(&storage)` runs the same operations over a storage the caller
 lends, which need not be `'static`: it may borrow a transaction the

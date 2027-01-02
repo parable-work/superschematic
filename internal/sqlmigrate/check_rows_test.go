@@ -212,8 +212,9 @@ func TestCheckVectorsOnPostgres(t *testing.T) {
 // TestCheckPlans: a @check a table gains goes in contract, NOT VALID and
 // then validated, since the servers of the previous version write without
 // it; another condition drops the old one in expand and adds the new one in
-// contract; a check the table loses goes in expand; and another message, or
-// the same condition written another way, is no step.
+// contract; a check the table loses goes in expand; and another message, the
+// same condition written another way, or a column of any JSON value under the
+// kind an earlier build gave it (#1260), is no step.
 func TestCheckPlans(t *testing.T) {
 	change := func(edit func(td *ir.TypeDef)) func(*ir.Schema) {
 		return func(s *ir.Schema) { edit(s.Types["Grant"]) }
@@ -234,6 +235,10 @@ func TestCheckPlans(t *testing.T) {
 		// between 1 and 500 as two tests.
 		seats := find(td, "seat_count").Require.AnyOf[1].Fields["seats"]
 		seats.Gte, seats.Lte, seats.Between = seats.Between[0], seats.Between[1], nil
+	})
+	earlier := change(func(td *ir.TypeDef) { find(td, "proof").Kinds["extra"] = ir.CheckJSON })
+	sooner := change(func(td *ir.TypeDef) {
+		find(td, "proof").When.Fields["createdFor"].Gte.Literal = "2025-01-01T00:00:00Z"
 	})
 	for _, dialect := range []Dialect{Postgres, SQLite} {
 		t.Run(string(dialect), func(t *testing.T) {
@@ -290,6 +295,15 @@ func TestCheckPlans(t *testing.T) {
 			}
 			if got := steps(build(nil), build(reworded)); got != "" {
 				t.Errorf("another message, and the same condition written another way, plan\n%s", got)
+			}
+			if got := steps(build(earlier), build(nil)); got != "" {
+				t.Errorf("the model of an earlier build plans\n%s", got)
+			}
+			if dialect == Postgres {
+				// The check between the phases takes what either version takes.
+				if got := steps(build(earlier), build(sooner)); !strings.Contains(got, "expand replaceCheck table/grant/constraint/ck_grant_proof") {
+					t.Errorf("another condition beside the model of an earlier build plans\n%s", got)
+				}
 			}
 		})
 	}

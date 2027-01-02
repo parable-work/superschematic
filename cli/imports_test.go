@@ -613,6 +613,8 @@ types:
 	for _, args := range [][]string{
 		{"build", filepath.Join(root, "schemas", "services", "plain-types")},
 		{"build-all", filepath.Join(root, "schemas", "services")},
+		{"check", filepath.Join(root, "schemas", "services", "plain-types")},
+		{"check", filepath.Join(root, "schemas", "services")},
 	} {
 		cmd := New(Config{Name: "superschematic"})
 		var buf bytes.Buffer

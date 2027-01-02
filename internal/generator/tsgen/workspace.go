@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/tsutil"
 )
 
 // The Bun workspace of the generated TypeScript (D51; docs/stack-model.md,
@@ -29,7 +30,10 @@ import (
 // implementations lie outside it, which Bun 1.4 accepts as a `../` pattern.
 // Install at the output root (`bun install` there, or in any generated
 // package under it); an install in an implementation does not find the
-// root.
+// root. A site's own package.json lists the generated packages as
+// workspaces too, so that `bun add` and the shadcn CLI work in the site
+// (SiteWorkspace, #1050). That root is the site's alone and saves no
+// lockfile: an install at the output root records what was added.
 //
 // The naming file's [implementation_paths] typescript_packages lists
 // further directories of the project's packages (#1045), a one-off job or
@@ -354,26 +358,17 @@ func (w WorkspaceRoot) Manifest() (string, error) {
 		return "", fmt.Errorf("workspace root: %w", err)
 	}
 	manifest.Workspaces = append(manifest.Workspaces, providerMembers...)
-	for _, local := range []struct{ pkg, dir string }{
-		{n.ScalarNpmPackage, w.Paths.ScalarTypeScript},
-		{n.HTTPRuntimeNpmPackage, w.Paths.HTTPRuntimeTypeScript},
-		{n.VersionGraphNpmPackage, w.Paths.VersionGraphTypeScript},
-		{n.RulesNpmPackage, w.Paths.RulesTypeScript},
-		{n.FormulasNpmPackage, w.Paths.FormulasTypeScript},
-	} {
-		rel, err := naming.PhysicalRelPath(w.OutputRoot, local.dir)
-		if err != nil {
-			return "", fmt.Errorf("workspace root: %s: %w", local.pkg, err)
-		}
-		if rel == "" {
-			continue
-		}
+	overrides, err := checkoutOverrides(n, w.Paths, w.OutputRoot)
+	if err != nil {
+		return "", fmt.Errorf("workspace root: %w", err)
+	}
+	for _, o := range overrides {
 		if manifest.Overrides == nil {
 			manifest.Overrides = map[string]string{}
 		}
-		manifest.Overrides[local.pkg] = "file:" + rel
-		if local.pkg == n.ScalarNpmPackage {
-			manifest.Dependencies[local.pkg] = "file:" + rel
+		manifest.Overrides[o.Name] = o.Spec
+		if o.Name == n.ScalarNpmPackage {
+			manifest.Dependencies[o.Name] = o.Spec
 		}
 	}
 	var buf bytes.Buffer
@@ -384,6 +379,80 @@ func (w WorkspaceRoot) Manifest() (string, error) {
 		return "", err
 	}
 	return buf.String(), nil
+}
+
+// checkoutOverrides are the runtime packages paths names a checkout of,
+// sorted by name, each with a file: path from dir, the directory of the
+// root that overrides every dependency on it.
+func checkoutOverrides(n naming.Naming, paths naming.LocalPaths, dir string) ([]tsutil.Dependency, error) {
+	var overrides []tsutil.Dependency
+	for _, local := range []struct{ pkg, dir string }{
+		{n.ScalarNpmPackage, paths.ScalarTypeScript},
+		{n.HTTPRuntimeNpmPackage, paths.HTTPRuntimeTypeScript},
+		{n.VersionGraphNpmPackage, paths.VersionGraphTypeScript},
+		{n.RulesNpmPackage, paths.RulesTypeScript},
+		{n.FormulasNpmPackage, paths.FormulasTypeScript},
+	} {
+		rel, err := naming.PhysicalRelPath(dir, local.dir)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", local.pkg, err)
+		}
+		if rel != "" {
+			overrides = append(overrides, tsutil.Dependency{Name: local.pkg, Spec: "file:" + rel})
+		}
+	}
+	slices.SortFunc(overrides, func(a, b tsutil.Dependency) int { return strings.Compare(a.Name, b.Name) })
+	return overrides, nil
+}
+
+// SitePackagePatterns are the patterns, under the output root, of the
+// generated packages a site depends on: the SDKs of the APIs it calls,
+// their form and record models, and the types packages both import.
+var SitePackagePatterns = []string{
+	"types/typescript/*",
+	"sdk/typescript/*",
+	UIPackagePattern,
+}
+
+// SiteWorkspace is the workspace a site's own package.json declares, so
+// that Bun run in the site has a root (#1050). The project's root sits
+// beside the site and not above it, where Bun does not look, so without
+// this `bun add`, which the shadcn CLI runs, cannot resolve the site's
+// workspace:* dependencies. Bun reads a package.json's workspaces and
+// overrides only where that package is the root of the install. In an
+// install at the output root the site is a member, so that install and its
+// lockfile are the same with the two lists and without them.
+type SiteWorkspace struct {
+	// Root is the project's workspace root, the default output root, from
+	// the site's directory.
+	Root string
+
+	// Packages are SitePackagePatterns under Root. Bun accepts a pattern
+	// no package matches.
+	Packages []string
+
+	// Overrides are the runtime packages [paths] names a checkout of, as
+	// the project's root overrides them, with file: paths from the site's
+	// directory.
+	Overrides []tsutil.Dependency
+}
+
+// NewSiteWorkspace returns the workspace of the site whose package is at
+// siteDir, over the packages under outputRoot, the project's default
+// output root.
+func NewSiteWorkspace(siteDir, outputRoot string, n naming.Naming, paths naming.LocalPaths) (SiteWorkspace, error) {
+	root, err := naming.PhysicalRelPath(siteDir, outputRoot)
+	if err != nil {
+		return SiteWorkspace{}, fmt.Errorf("site workspace: %w", err)
+	}
+	ws := SiteWorkspace{Root: root}
+	for _, pattern := range SitePackagePatterns {
+		ws.Packages = append(ws.Packages, path.Join(root, pattern))
+	}
+	if ws.Overrides, err = checkoutOverrides(n.OrDefault(), paths, siteDir); err != nil {
+		return SiteWorkspace{}, fmt.Errorf("site workspace: %w", err)
+	}
+	return ws, nil
 }
 
 // LeftOutPattern opens a workspace pattern that leaves a package out of

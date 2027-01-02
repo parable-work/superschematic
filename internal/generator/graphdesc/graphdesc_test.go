@@ -1,6 +1,8 @@
 package graphdesc_test
 
 import (
+	"bytes"
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -851,5 +853,48 @@ func TestScalarClassIsASingleFieldsClass(t *testing.T) {
 	}
 	if _, err := graphdesc.ScalarClass(&ir.Schema{}, "Nope"); err == nil {
 		t.Error("ScalarClass of a name the schema lacks gives no error")
+	}
+}
+
+// TestEpochsJSONIsTheEnginesDocument: a graph's epoch steps are written as
+// the JSON an engine's epochs option reads, a null and a text that holds
+// markup among them, and a graph without steps writes none.
+func TestEpochsJSONIsTheEnginesDocument(t *testing.T) {
+	schema := loadFixture(t)
+	graph := func() graphdesc.Graph {
+		t.Helper()
+		graphs, err := graphdesc.Graphs(schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return graphs[0]
+	}
+	if text, err := graph().EpochsJSON(); err != nil || text != "" {
+		t.Errorf("a graph without steps writes %q (%v), want nothing", text, err)
+	}
+	schema.Types["Recipe"].VersionGraph.Epochs = []ir.GraphEpochStep{
+		{Epoch: 1, Kinds: map[string][]ir.GraphEpochTransform{
+			"step": {
+				{Rename: &ir.GraphEpochRename{From: "place", To: "position"}},
+				{Map: &ir.GraphEpochMap{Column: "instruction", Values: [][]any{{nil, "<rest> & wait"}, {1.5, 4.0}}}},
+			},
+			"part": {{Drop: &ir.GraphEpochDrop{Column: "draft"}}},
+		}},
+		{Epoch: 3, Kinds: map[string][]ir.GraphEpochTransform{"step": {{Fill: &ir.GraphEpochFill{Column: "timings", Value: map[string]any{}}}}}},
+	}
+	const want = `[{"epoch":1,"kinds":{"part":[{"drop":{"column":"draft"}}],"step":[{"rename":{"from":"place","to":"position"}},{"map":{"column":"instruction","values":[[null,"<rest> & wait"],[1.5,4]]}}]}},{"epoch":3,"kinds":{"step":[{"fill":{"column":"timings","value":{}}}]}}]`
+	text, err := graph().EpochsJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, []byte(text)); err != nil {
+		t.Fatal(err)
+	}
+	if compact.String() != want {
+		t.Errorf("EpochsJSON is\n%s\nwant\n%s", compact.String(), want)
+	}
+	if !strings.HasPrefix(text, "[\n  {\n    \"epoch\": 1,") || strings.HasSuffix(text, "\n") {
+		t.Errorf("EpochsJSON is not indented by two spaces without a trailing newline:\n%s", text)
 	}
 }

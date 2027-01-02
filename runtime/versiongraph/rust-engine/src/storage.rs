@@ -14,6 +14,7 @@
 //! [`Error::NameTaken`] where the methods say, and [`Error::Storage`] for
 //! anything its database fails with.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -93,6 +94,17 @@ pub trait Tx: Send {
     /// Reads the history images of row versions. A pin whose image history
     /// no longer holds is left out.
     async fn images(&mut self, kind: &str, pins: &[Pin]) -> Result<Vec<Value>, Error>;
+    /// Reads what [`Tx::images`] reads, for rows an epoch step brings to the
+    /// kind's shape afterwards, so an image of an older shape reads too.
+    /// `columns` are the classes to read an image's columns by, each the
+    /// class of the column the steps leave its value in. A column `columns`
+    /// lacks, and a value its class refuses, have the JSON history holds.
+    async fn recorded_images(
+        &mut self,
+        kind: &str,
+        columns: &BTreeMap<String, String>,
+        pins: &[Pin],
+    ) -> Result<Vec<Value>, Error>;
 
     /// Reads a commit, or returns [`Error::NotFound`].
     async fn read_commit(&mut self, id: &str) -> Result<Commit, Error>;

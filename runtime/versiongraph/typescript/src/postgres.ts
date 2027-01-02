@@ -23,7 +23,7 @@
 // the npm package pg; they use only the methods they call, so this module
 // imports nothing from pg and loads without it.
 
-import { canonicalOf, canonicalRow, durationNanos, uuidCanonical, uuidHyphenated } from "./canonical.js";
+import { canonicalOf, canonicalRecordedRow, canonicalRow, durationNanos, uuidCanonical, uuidHyphenated } from "./canonical.js";
 import type { Descriptor } from "./contract.js";
 import { compareCodePoints, isJsonObject, parseJson, writeJsonString, type JsonValue } from "./json.js";
 import {
@@ -470,12 +470,20 @@ class PostgresTx implements Tx {
     return this.#conn.query(sql, args);
   }
 
-  /** Runs a statement whose one column is a row's JSON as text, and returns each as the canonical row of kind. */
-  async #rows(k: Kind, sql: string, args: readonly Arg[]): Promise<string[]> {
+  /**
+   * Runs a statement whose one column is a row's JSON as text, and returns
+   * each as the canonical row of kind, or as rule reads it.
+   */
+  async #rows(
+    k: Kind,
+    sql: string,
+    args: readonly Arg[],
+    read: (row: string) => string = (row) => canonicalRow(k.columns, row),
+  ): Promise<string[]> {
     const result = await this.#query(sql, args);
     return result.rows.map((row) => {
       try {
-        return canonicalRow(k.columns, text(row[0]));
+        return read(text(row[0]));
       } catch (err) {
         if (err instanceof Error) {
           err.message = `${k.name} row: ${err.message}`;
@@ -698,7 +706,16 @@ class PostgresTx implements Tx {
     }
   }
 
-  async images(kindName: string, pins: readonly Pin[]): Promise<string[]> {
+  images(kindName: string, pins: readonly Pin[]): Promise<string[]> {
+    return this.#images(kindName, pins);
+  }
+
+  recordedImages(kindName: string, columns: Readonly<Record<string, string>>, pins: readonly Pin[]): Promise<string[]> {
+    return this.#images(kindName, pins, (row) => canonicalRecordedRow(columns, row));
+  }
+
+  /** Reads each pinned image with read, or with none as a row of its kind. */
+  async #images(kindName: string, pins: readonly Pin[], read?: (row: string) => string): Promise<string[]> {
     const k = this.#kind(kindName);
     if (pins.length === 0) {
       return [];
@@ -711,6 +728,7 @@ class PostgresTx implements Tx {
         k,
         sql,
         [pins.map((pin) => uuidHyphenated(pin.id)), pins.map((pin) => pin.version)],
+        read,
       );
     } catch (err) {
       throw withContext(`read ${k.name} history`, err);

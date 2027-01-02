@@ -42,7 +42,7 @@
 // materialize stops at the nearest snapshot. sweep and runSweeper are the
 // graph's maintenance.
 
-import { CanonicalError, dateTimeMicros, microsDateTime, uuidCanonical } from "./canonical.js";
+import { CanonicalError, canonicalRecordedRow, canonicalRow, dateTimeMicros, microsDateTime, uuidCanonical } from "./canonical.js";
 import type { Descriptor, EpochStep, Finding, OperationName, Take } from "./contract.js";
 import {
   EngineError,
@@ -63,13 +63,14 @@ import {
   WalkCeilingError,
 } from "./errors.js";
 import { VersionGraphError, type VersionGraph } from "./core.js";
-import { compareCodePoints, isJsonObject, JsonNumber, parseJson, stringifyJson, type JsonValue } from "./json.js";
+import { compareCodePoints, isJsonObject, JsonNumber, parseJson, stringifyJson, type JsonObject, type JsonValue } from "./json.js";
 import {
   NotFoundError,
   VersionConflictError,
   type Commit,
   type CommitNode,
   type Patch,
+  type Pin,
   type Ref,
   type Release,
   type SnapshotEntry,
@@ -327,6 +328,53 @@ interface KindRoles {
   version: string;
   /** True for a kind that keeps a released table (D139). */
   released: boolean;
+  /** Each declared column's value class. */
+  columns: Readonly<Record<string, string>>;
+}
+
+/** One of the graph's epoch steps, as the engine reads it. */
+interface ReadStep {
+  epoch: number;
+  /** By kind, the classes to read a history image by when this is the first step above its epoch (see stepBack). */
+  columns: ReadonlyMap<string, Readonly<Record<string, string>>>;
+}
+
+/**
+ * Gives each column of a row, before transforms, the class of the column its
+ * value is in after them: a renamed column has its new name's class, whatever
+ * column has its old name since, so an image has one form for every step above
+ * it to name (#1254). A column the transforms drop, or leave in one after
+ * lacks, has none. It reads each constant the transforms write, a fill's
+ * value or a map's new one, by the class its column has there, so a later
+ * step finds it in the form it finds an image's value in.
+ */
+function stepBack(after: Readonly<Record<string, string>>, transforms: readonly JsonObject[]): Record<string, string> {
+  const before = new Map(Object.entries(after));
+  const recorded = (column: string, value: JsonValue): JsonValue => {
+    const row = canonicalRecordedRow(Object.fromEntries(before), stringifyJson(new Map([[column, value]])));
+    return (parseJson(row) as JsonObject).get(column)!;
+  };
+  for (const t of [...transforms].reverse()) {
+    const { rename, drop, fill, map } = Object.fromEntries(t) as Record<string, JsonObject | undefined>;
+    if (drop !== undefined) {
+      before.delete(drop.get("column") as string);
+    } else if (rename !== undefined) {
+      const from = rename.get("from") as string;
+      const to = before.get(rename.get("to") as string);
+      if (to === undefined) {
+        before.delete(from);
+      } else {
+        before.set(from, to);
+      }
+    } else if (fill !== undefined) {
+      fill.set("value", recorded(fill.get("column") as string, fill.get("value")!));
+    } else if (map !== undefined) {
+      for (const pair of map.get("values") as [JsonValue, JsonValue][]) {
+        pair[1] = recorded(map.get("column") as string, pair[1]);
+      }
+    }
+  }
+  return Object.fromEntries(before);
 }
 
 /** What the engine reads of one row. */
@@ -490,6 +538,7 @@ const storageCalls: StorageCalls = {
   upsertRow: call("upsertRow"),
   removeRow: call("removeRow"),
   images: call("images"),
+  recordedImages: call("recordedImages"),
   readCommit: call("readCommit"),
   insertCommit: call("insertCommit"),
   insertPatches: call("insertPatches"),
@@ -1061,9 +1110,9 @@ class Operations {
   readonly core: VersionGraph;
   readonly descriptor: string;
   readonly schemaEpoch: number;
-  /** The epoch steps' JSON text, and each step's epoch. */
+  /** The epoch steps' JSON text, their constants in canonical form (see stepBack), and each step as the engine reads it. */
   readonly epochs: string;
-  readonly #steps: number[];
+  readonly #steps: ReadStep[];
   readonly walkCeiling: number;
   readonly snapshotEvery: number;
   /** The permission a write that names a time needs; undefined for none, and then no write takes a time. */
@@ -1079,7 +1128,15 @@ class Operations {
     const text = typeof descriptor === "string" ? descriptor : JSON.stringify(descriptor);
     core.run("validate", `{"descriptor":${text},"tree":{}}`);
     const parsed = JSON.parse(text) as {
-      kinds: { kind: string; key: string; id: string; tombstone: string; version: string; releasedTable?: string }[];
+      kinds: {
+        kind: string;
+        key: string;
+        id: string;
+        tombstone: string;
+        version: string;
+        releasedTable?: string;
+        columns: Record<string, string>;
+      }[];
     };
     this.core = core;
     this.descriptor = text;
@@ -1090,6 +1147,7 @@ class Operations {
       tombstone: k.tombstone,
       version: k.version,
       released: typeof k.releasedTable === "string" && k.releasedTable !== "",
+      columns: k.columns,
     }));
     this.#keepsReleased = this.#kinds.some((k) => k.released);
     this.#byName = new Map(this.#kinds.map((k) => [k.name, k]));
@@ -1102,8 +1160,16 @@ class Operations {
         "upgrade",
         `{"descriptor":${text},"epochs":${epochs},"from":${this.schemaEpoch},"to":${this.schemaEpoch},"tree":{}}`,
       );
-      this.epochs = epochs;
-      this.#steps = (JSON.parse(epochs) as { epoch: number }[]).map((step) => step.epoch);
+      // After the last step a row has the descriptor's columns, so the steps
+      // are read from the last to the first.
+      const steps = parseJson(epochs) as JsonObject[];
+      let columns: ReadStep["columns"] = new Map(this.#kinds.map((k) => [k.name, k.columns]));
+      for (const step of [...steps].reverse()) {
+        const kinds = step.get("kinds") as Map<string, JsonObject[]>;
+        columns = new Map([...columns].map(([kind, after]) => [kind, stepBack(after, kinds.get(kind) ?? [])]));
+        this.#steps.unshift({ epoch: Number(step.get("epoch")), columns });
+      }
+      this.epochs = stringifyJson(steps);
     }
     this.walkCeiling = options.walkCeiling !== undefined && options.walkCeiling > 0 ? options.walkCeiling : DefaultWalkCeiling;
     this.snapshotEvery =
@@ -1563,17 +1629,25 @@ class Operations {
           key,
         );
         // The row versions the patches pin, read from history: each is
-        // the entity's row in its commit's tree.
-        const pinned = patches.filter((p) => p.operation !== "DELETE");
-        const images = new Map<string, string>();
-        if (pinned.length > 0) {
-          const pins = pinned.map((p) => ({ id: p.entityId, version: p.entityVersion }));
-          for (const image of yield* tx.images(kind, pins)) {
+        // the entity's row in its commit's tree, read by that commit's
+        // epoch, those with the same step first above them together.
+        const byCommit = new Map(patches.map((p) => [p.commit, p]));
+        const steps = new Map(commits.map((c) => [c.id, this.#stepAbove(c.schemaEpoch)]));
+        const images: Map<string, string>[] = [];
+        for (let step = 0; step <= this.#steps.length; step++) {
+          const held = new Map<string, string>();
+          images.push(held);
+          const pins = patches
+            .filter((p) => p.operation !== "DELETE" && steps.get(p.commit) === step)
+            .map((p) => ({ id: p.entityId, version: p.entityVersion }));
+          if (pins.length === 0) {
+            continue;
+          }
+          for (const image of yield* this.#readImages(tx, step, kind, pins)) {
             const r = this.#readRow(roles, image);
-            images.set(`${r.id}/${r.version}`, image);
+            held.set(`${r.id}/${r.version}`, image);
           }
         }
-        const byCommit = new Map(patches.map((p) => [p.commit, p]));
         for (const commit of commits) {
           const patch = byCommit.get(commit.id);
           if (patch === undefined) {
@@ -1584,7 +1658,7 @@ class Operations {
             continue;
           }
           // A row version history no longer holds lists without its row.
-          const image = images.get(`${patch.entityId}/${patch.entityVersion}`);
+          const image = images[steps.get(commit.id)!]!.get(`${patch.entityId}/${patch.entityVersion}`);
           if (image === undefined) {
             changes.push({ commit, operation: patch.operation });
             continue;
@@ -1828,12 +1902,24 @@ class Operations {
     return { pins, distance, epoch, oldest };
   }
 
-  /** Whether an epoch step lies above from and at most to: whether a row written at from reads differently at to. */
-  #transformsBetween(from: number, to: number): boolean {
-    return this.#steps.some((step) => step > from && step <= to);
+  /** The index of the first epoch step above epoch, or how many steps there are when none is. Every step is at most the engine's epoch. */
+  #stepAbove(epoch: number): number {
+    const i = this.#steps.findIndex((step) => step.epoch > epoch);
+    return i < 0 ? this.#steps.length : i;
   }
 
-  /** A tree of rows written at epoch from, as the engine's epoch reads them, through every epoch step between. */
+  /** Whether an epoch step lies above from and at most to: whether a row written at from reads differently at to. */
+  #transformsBetween(from: number, to: number): boolean {
+    return this.#stepAbove(from) < this.#stepAbove(to);
+  }
+
+  /**
+   * A tree of rows written at epoch from, as the engine's epoch reads them,
+   * through every epoch step between. The rows it takes are as history
+   * recorded them, so each is then read by its kind's columns: a renamed
+   * column has its new column's class, and a row the steps leave in another
+   * shape is SchemaEpochError.
+   */
   #upgrade(tree: Tree, from: number): Tree {
     if (!this.#transformsBetween(from, this.schemaEpoch)) {
       return tree;
@@ -1842,7 +1928,23 @@ class Operations {
       "upgrade",
       `{"descriptor":${this.descriptor},"epochs":${this.epochs},"from":${from},"to":${this.schemaEpoch},"tree":${treeJson(tree)}}`,
     );
-    return decodeTree(output.get("tree")!);
+    const upgraded = decodeTree(output.get("tree")!);
+    for (const k of this.#kinds) {
+      const rows = upgraded[k.name];
+      if (rows === undefined) {
+        continue;
+      }
+      upgraded[k.name] = rows.map((row) => {
+        try {
+          return canonicalRow(k.columns, row);
+        } catch (err) {
+          throw new SchemaEpochError(
+            `the epoch steps above ${from} leave a ${k.name} row epoch ${this.schemaEpoch} does not read: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      });
+    }
+    return upgraded;
   }
 
   /**
@@ -1862,8 +1964,19 @@ class Operations {
     return this.#transformsBetween(c.schemaEpoch, this.schemaEpoch);
   }
 
-  /** Reads the history image of every row version a pin set holds. */
-  *#images(tx: Calls, pins: PinSet): Steps<Tree> {
+  /**
+   * Reads the history images of row versions of a kind that commits pinned
+   * with step the first above their epoch (see stepAbove): as the kind's rows
+   * when no step is, and else as history recorded them, each column by the
+   * class of the one the steps leave its value in.
+   */
+  *#readImages(tx: Calls, step: number, kind: string, pins: readonly Pin[]): Steps<string[]> {
+    const above = this.#steps[step];
+    return above === undefined ? yield* tx.images(kind, pins) : yield* tx.recordedImages(kind, above.columns.get(kind)!, pins);
+  }
+
+  /** Reads the history image of every row version a pin set of a commit of epoch holds (see readImages). */
+  *#images(tx: Calls, pins: PinSet, epoch: number): Steps<Tree> {
     const byKind = new Map<string, { id: string; version: number }[]>();
     for (const entry of pins.values()) {
       let list = byKind.get(entry.kind);
@@ -1878,7 +1991,7 @@ class Operations {
       if (want.length === 0) {
         continue;
       }
-      const images = yield* tx.images(k.name, want);
+      const images = yield* this.#readImages(tx, this.#stepAbove(epoch), k.name, want);
       if (images.length !== want.length) {
         throw new HistoryMissingError(
           `a row version a commit names is missing from history: ${want.length - images.length} of ${want.length} ${k.name} rows`,
@@ -1918,7 +2031,7 @@ class Operations {
         `the commit is from a newer schema epoch: commit ${commit}, of epoch ${resolved.epoch}, holds rows a commit of epoch ${resolved.oldest} pinned, with an epoch step between them`,
       );
     }
-    const tree = this.#upgrade(yield* this.#images(tx, resolved.pins), resolved.epoch);
+    const tree = this.#upgrade(yield* this.#images(tx, resolved.pins, resolved.epoch), resolved.epoch);
     const result = { ...resolved, tree };
     if (commit) tx.materialized.set(commit, result);
     return result;

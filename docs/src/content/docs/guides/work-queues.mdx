@@ -34,6 +34,7 @@ once had are not behaviors any more:
   `Queue`, naming `@queue`.
 - **Assignment** is a bundle on a table, `Seats` with one seat
   ([Beyond plain tables](/superschematic/guides/database-tables/#beyond-plain-tables)).
+  Its `acquireOnly: true` keeps an assigned row's lease for its assignee.
 
 `examples/engine-jobs` is a job runner on development mode, which CI
 builds and tests: workers claim jobs in priority order, hold them under
@@ -131,12 +132,12 @@ An exclusive, time-bounded lease on the row, held by one principal.
 
 | | |
 | --- | --- |
-| Config | all optional: `ttlMs` (60000), `heartbeatMs` (a third of `ttlMs`, at most half), `maxHoldMs` or `maxHoldField`, `onExpiry` and `escalate` (`{ transition, from }`), `maxExpiries`, `exempt`, `requireToken`, `acquirePermission`, `overridePermission`, `directPermission`, and on a table with several Workflows `status` |
+| Config | all optional: `ttlMs` (60000), `heartbeatMs` (a third of `ttlMs`, at most half), `maxHoldMs` or `maxHoldField`, `onExpiry` and `escalate` (`{ transition, from }`), `maxExpiries`, `exempt`, on a table `exemptCallers`, `requireToken`, `acquirePermission`, `overridePermission`, `directPermission`, and on a table with several Workflows `status` |
 | Precondition | `{ token }`: `preconditions: { Lease: { token } }`, or the `Preconditions` header over HTTP |
 | Fields | `holder`, `token`, `acquiredAt`, `renewedAt`, `expiresAt`, `ttlMs`, `active`, `expiries`, `ended`; a list filters on the holder |
 | Operations | `acquire({ ttlMs? })`, `heartbeat({ acknowledge? })`, `release({ abandon? })`, `expire({ holder?, notRenewedAfter? })`, `direct({ name, data?, dedupeKey? })`, `acknowledge({ ids })`, `resetExpiries()`, and `expireHolder({ holder, notRenewedAfter? })`, an operation of the table as a whole |
 | Deadline | `expire`, when the lease falls due, which a table's behavior worker or development mode's runner runs |
-| Guard | a write that presents a stale token is refused, whoever calls; while a lease is active, only the holder may update, delete or call a writing operation, except `exempt` operations, read-only ones, operations beside the row (Comments' `post`), and principals with `overridePermission` |
+| Guard | a write that presents a stale token is refused, whoever calls; while a lease is active, only the holder may update, delete or call a writing operation, except `exempt` operations and what a use in `exemptCallers` calls from its own deadline, each with the row's own fields it writes and the move it makes, read-only ones, operations beside the row (Comments' `post`), and principals with `overridePermission` |
 
 - **The token is a fencing counter, not a secret.** It advances at every
   acquire, release and expiry. A write presents it as Lease's

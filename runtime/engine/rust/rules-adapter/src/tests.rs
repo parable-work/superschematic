@@ -388,7 +388,8 @@ impl Behavior for Toy {
             // An operation of the table as a whole (D104): a page of the
             // live rows of params' type whose own fields hold its equal,
             // each with the sub-tables its tables name, after its after,
-            // under the lock Stock/s1 with its lock.
+            // under the lock Stock/s1 with its lock, and with its asCaller
+            // those the command's caller may read (#1260).
             "rows" => {
                 if params.get("lock") == Some(&Value::Bool(true)) {
                     cx.lock("Stock/s1")?;
@@ -403,12 +404,12 @@ impl Behavior for Toy {
                     .get("tables")
                     .and_then(|tables| serde_json::from_value(tables.clone()).ok())
                     .unwrap_or_default();
-                let page = cx.read_rows(
-                    param("type").unwrap_or_default(),
-                    &equal,
-                    &tables,
-                    param("after"),
-                )?;
+                let type_name = param("type").unwrap_or_default();
+                let page = if params.get("asCaller") == Some(&Value::Bool(true)) {
+                    cx.read_rows_as_caller(type_name, &equal, &tables, param("after"))?
+                } else {
+                    cx.read_rows(type_name, &equal, &tables, param("after"))?
+                };
                 Ok(serde_json::to_value(page).unwrap_or_default())
             }
             // An operation of the table as a whole that writes (D104): the
@@ -3599,8 +3600,13 @@ fn rows(store: &MemoryStore, params: Value) -> Result<Executed, Error> {
     let core = toy();
     let layout = Layout::new([toy_table(), probe_table()]);
     let host = Host::new(&core, &layout);
+    rows_on(&host, store, params)
+}
+
+/// [`rows`] on a host of the test's own.
+fn rows_on(host: &Host<'_>, store: &MemoryStore, params: Value) -> Result<Executed, Error> {
     block(run::execute(
-        &host,
+        host,
         store,
         "Order",
         toy_table_op("rows", params),
@@ -3812,6 +3818,86 @@ fn a_read_across_a_table_refuses_what_the_layout_lacks_and_a_read_under_a_lock_a
     let held = MemoryStore::new(Dialect::Postgres, None).responding(ROWS, Vec::new());
     rows(&held, json!({"type": "Probe", "lock": true})).expect("read");
     assert_eq!(held.recorded.borrow().locks, ["Stock/s1"]);
+}
+
+/// A read across a table as the caller (#1260) holds the host's read filter
+/// in its statement, its values bound after the read's own, before the
+/// limit, and in the check of its page under a lock, or its rows filter in
+/// the read filter's place; a plain read of the same rows holds none of it,
+/// and a host without a filter reads every row either way.
+#[test]
+fn a_read_across_a_table_as_the_caller_holds_the_read_filter_before_its_limit_and_in_its_check() {
+    let core = toy();
+    let layout = Layout::new([toy_table(), probe_table()]);
+    let filtered = |dialect: Dialect, ranged: bool| {
+        let filter = move |type_name: &str, offset: usize| {
+            assert_eq!(type_name, "Probe");
+            let at = match dialect {
+                Dialect::Postgres => format!("${}", offset + 1),
+                Dialect::Sqlite => format!("?{}", offset + 1),
+            };
+            Ok((
+                vec![format!(r#""done" OR "title" = {at}"#)],
+                vec![json!("Public")],
+            ))
+        };
+        let host = Host::new(&core, &layout);
+        if ranged {
+            host.with_read_filter(|_, _| Err("the read filter of a read across a table".into()))
+                .with_rows_filter(filter)
+        } else {
+            host.with_read_filter(filter)
+        }
+    };
+    let params = json!({"type": "Probe", "equal": {"title": "Desk"}, "after": "1"});
+    let as_caller =
+        json!({"type": "Probe", "equal": {"title": "Desk"}, "after": "1", "asCaller": true});
+    let after = || text("00000000-0000-0000-0000-000000000001");
+    let plain = format!(
+        r#"{ROWS}"title" = $1 AND "deleted_at" IS NULL AND "id" > $2 ORDER BY "id" LIMIT 501"#
+    );
+
+    for ranged in [false, true] {
+        let host = filtered(Dialect::Postgres, ranged);
+        let store = MemoryStore::new(Dialect::Postgres, None).responding(ROWS, vec![linked_row(2)]);
+        let page = rows_on(&host, &store, as_caller.clone())
+            .expect("read")
+            .result;
+        assert_eq!(page["rows"][0]["key"], json!("2"));
+        assert_eq!(
+            store.queries(),
+            [(
+                format!(
+                    r#"{ROWS}"title" = $1 AND "deleted_at" IS NULL AND "id" > $2 AND ("done" OR "title" = $3) ORDER BY "id" LIMIT 501"#
+                ),
+                vec![text("Desk"), after(), text("Public")]
+            )]
+        );
+        let store = MemoryStore::new(Dialect::Postgres, None).responding(ROWS, Vec::new());
+        rows_on(&host, &store, params.clone()).expect("read");
+        assert_eq!(
+            store.queries(),
+            [(plain.clone(), vec![text("Desk"), after()])]
+        );
+    }
+    let store = MemoryStore::new(Dialect::Postgres, None).responding(ROWS, Vec::new());
+    rows(&store, as_caller).expect("read");
+    assert_eq!(store.queries(), [(plain, vec![text("Desk"), after()])]);
+
+    for ranged in [false, true] {
+        let fenced = MemoryStore::new(Dialect::Sqlite, None)
+            .fenced()
+            .responding(r#"SELECT "id" AS k"#, Vec::new());
+        let locked = json!({"type": "Probe", "asCaller": true, "lock": true});
+        rows_on(&filtered(Dialect::Sqlite, ranged), &fenced, locked).expect("read");
+        assert_eq!(
+            fenced.applied(),
+            [[Statement::check(
+                r#"NOT EXISTS (SELECT 1 FROM "probe" WHERE "deleted_at" IS NULL AND ("done" OR "title" = ?1))"#.to_owned(),
+                vec![text("Public")],
+            )]]
+        );
+    }
 }
 
 #[test]

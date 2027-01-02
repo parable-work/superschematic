@@ -56,7 +56,9 @@ func (checks *behaviorChecks) specFields(td *ir.TypeDef) []behaviorlayout.Column
 // type of a schema whose kind keeps its structs in tables, as the DB kind
 // does, composes no behavior with @behavior: refuseTypeBehaviors names the
 // table form instead (D103). A declaration's own field and operation names
-// are checked when it registers.
+// are checked when it registers. Once every table's behaviors hold, the rules
+// of all its tables' Reactions are held to end (checkReactionsCircles,
+// #1253).
 func checkBehaviors(schema *ir.Schema, reg *registry.Registry, r *Result) {
 	// Prepare every use before a check can read another table's config.
 	// The same views survive field expansion and the final verification.
@@ -78,6 +80,7 @@ func checkBehaviors(schema *ir.Schema, reg *registry.Registry, r *Result) {
 	bases := codegen.BaseTypeNames(schema)
 	kind, ok := reg.Kind(string(schema.Kind))
 	tables := ok && kind.StructRole == ir.RoleDBTable
+	before := len(r.Errors)
 	for _, types := range []map[string]*ir.TypeDef{schema.Types, schema.Inputs} {
 		for _, name := range sortedTypeNames(types) {
 			td := types[name]
@@ -89,6 +92,9 @@ func checkBehaviors(schema *ir.Schema, reg *registry.Registry, r *Result) {
 			}
 			checks.checkTypeBehaviors(td, bases, reg, r)
 		}
+	}
+	if tables && len(r.Errors) == before {
+		checks.checkReactionsCircles(r)
 	}
 }
 

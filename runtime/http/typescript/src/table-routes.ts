@@ -257,6 +257,10 @@ interface ColumnShape {
   readonly filter?: readonly string[];
   /** The primary key. */
   readonly key?: boolean;
+  /** The database fills the column unless a write sets it. */
+  readonly auto?: boolean;
+  /** The schema's default, which a create that leaves the member unset writes. */
+  readonly default?: unknown;
 }
 
 /**
@@ -1282,9 +1286,26 @@ async function names(system: TxShape, column: ColumnShape, values: Values): Prom
 }
 
 /**
+ * Refuses a new row whose body holds no value, a null or nothing, for a member
+ * of a column that needs one and has no default: the 400 at each such member,
+ * validator required, in place of the repository's own error (#1260).
+ */
+function refuseUnset(operation: TableOperation, columns: readonly ColumnShape[], body: Row): void {
+  const unset = (operation.body ?? []).filter(member => {
+    // A Workflow sets the state a row starts in.
+    if (operation.starts?.includes(member) || (Object.hasOwn(body, member) && body[member] !== undefined && body[member] !== null)) return false;
+    const column = columns.find(candidate => candidate.name === member);
+    // The database gives a row with no UUID key one. Any other key is the caller's to give.
+    return column?.required === true && !column.auto && !(column.key && column.uuid) && column.default === undefined;
+  });
+  if (unset.length > 0) throw membersRefusal(unset, 'required', 'required field', undefined);
+}
+
+/**
  * A create (D106): a row of the body's members, one that is absent or
- * null left unset, so its column takes its default, and of each parent the
- * path names; the view of the row as the write left it.
+ * null left unset, so its column takes its default, or null, or is the 400
+ * at that member when it may be neither, and of each parent the path names;
+ * the view of the row as the write left it.
  */
 export function tableCreate(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
   return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
@@ -1317,6 +1338,7 @@ export function tableCreate(orm: object, operation: TableOperation, ctx: Request
       // A list of ids the rule names holds the caller alone (#735).
       input[member] = column?.list === true ? [subject] : subject;
     }
+    refuseUnset(operation, columns, body);
     let behaviors: Values | undefined;
     if (operation.behaviors && Object.hasOwn(body, 'behaviors')) {
       const raw = body.behaviors;
@@ -1440,7 +1462,8 @@ export function tableUpdate(orm: object, operation: TableOperation, ctx: Request
  * An upsert by PUT (D106, #679): inserts the row under the path's key and
  * parents when no row holds the key, or replaces the body's members on the
  * existing live row via repository.upsertOne. Enforces parent scope, row rules,
- * required-field null checks, and @stateMachine guards before writing.
+ * required fields, and @stateMachine guards before writing. The statement holds
+ * the new row whether or not one is there, so either needs its required fields.
  */
 export function tableUpsert(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<unknown> {
   return inTransaction(orm, operation, ctx, request, async (repository, tx) => {
@@ -1511,6 +1534,7 @@ export function tableUpsert(orm: object, operation: TableOperation, ctx: Request
         }
       }
     }
+    refuseUnset(operation, columns, body);
     let upserted: Row;
     try {
       upserted = await repository.upsertOne(input, [key], update);
@@ -1662,8 +1686,8 @@ export async function tableUpdateCheck(orm: object, operation: TableOperation, c
 }
 
 /**
- * Dry-run pre-check for tableUpsert (D98, #679): validates required-field null
- * writes, row-rule caller identity, and (when a row already exists at `{key}`)
+ * Dry-run pre-check for tableUpsert (D98, #679): validates required fields,
+ * row-rule caller identity, and (when a row already exists at `{key}`)
  * parent/row-rule reachability and state-machine transitions without writing.
  */
 export async function tableUpsertCheck(orm: object, operation: TableOperation, ctx: RequestContext, request: TableRequest): Promise<void> {
@@ -1721,6 +1745,7 @@ export async function tableUpsertCheck(orm: object, operation: TableOperation, c
         }
       }
     }
+    refuseUnset(operation, columns, body);
   });
 }
 

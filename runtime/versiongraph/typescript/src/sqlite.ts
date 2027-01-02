@@ -42,7 +42,7 @@
 // SQLite older than 3.37.0, the first with STRICT tables, and one that
 // cannot run json_each and json_extract (minSqliteVersion).
 
-import { canonicalOf, dateTimeMicros, uuidCanonical } from "./canonical.js";
+import { canonicalOf, canonicalRecordedRow, dateTimeMicros, uuidCanonical } from "./canonical.js";
 import type { Descriptor } from "./contract.js";
 import { compareCodePoints, isJsonObject, parseJson, stringifyJson, writeJsonString } from "./json.js";
 import {
@@ -1342,6 +1342,19 @@ class SqliteTx implements SyncTx {
       ).map((row) => text(row["data"], "data"));
     } catch (err) {
       throw withContext(`read ${k.name} history`, err);
+    }
+  }
+
+  /**
+   * images, each column read by its class in columns: the layout keeps the
+   * canonical JSON of the shape a row was written in, and a column may have
+   * another class since.
+   */
+  recordedImages(kind: string, columns: Readonly<Record<string, string>>, pins: readonly Pin[]): string[] {
+    try {
+      return this.images(kind, pins).map((image) => canonicalRecordedRow(columns, image));
+    } catch (err) {
+      throw withContext(`read ${kind} history`, err);
     }
   }
 

@@ -323,7 +323,8 @@ pub mod rules {
     }
     /// Attaches the repository session's tenant scope (#923) and per-caller
     /// read and write filters (`@audience` and row access grants, #1360) to
-    /// `host`.
+    /// `host`, and the filter of a read across a table, which keeps to the
+    /// command's caller when the session carries none (#1260).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     fn configure_host<'a>(
         mut host: adapter::Host<'a>,
@@ -346,7 +347,10 @@ pub mod rules {
                         .map_err(|err| err.to_string())
                 });
         }
-        host
+        host.with_rows_filter(move |type_name, offset| {
+            orm::access_rows_filter(definition, session, type_name, offset)
+                .map_err(|err| err.to_string())
+        })
     }
 {{- if .ORM.SQLite}}
 
@@ -467,6 +471,7 @@ pub mod rules {
         core.kind = caller.kind;
         core.acting_for = caller.acting_for;
         core.acting_for_kind = caller.acting_for_kind;
+        core.teams = caller.teams;
         core.agent = caller.agent;
         core.assurance = caller.assurance.map(|assurance| adapter::Assurance {
             signed_in_at: assurance.signed_in_at,

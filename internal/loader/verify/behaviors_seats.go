@@ -80,8 +80,9 @@ func takelessSeat(td *ir.TypeDef, entry string) (string, bool) {
 // checkSeatsConfig holds the config of a Seats use a table implements to
 // the table (D104), in the core's words where the core sees the problem
 // (superschematic_rules_behaviors::seats): each seat by code point, an
-// onFull it names needs a max, and the fromField it names is a field of the
-// table that holds a subject (string, Identity.UUID or Identity.UserID).
+// onFull it names needs a max, an acquireOnly needs Lease on the table, and
+// the fromField it names is a field of the table that holds a subject
+// (string, Identity.UUID or Identity.UserID).
 // What only the IR shows is the build's, in the words fieldProblem gives
 // Presence's principalField: a fromField a behavior owns, a relation by its
 // name, an audit field (createdBy among them: a subject the writes stamp
@@ -100,6 +101,10 @@ func (checks *behaviorChecks) checkSeatsConfig(td *ir.TypeDef, ref ir.BehaviorRe
 		seat := config.Seats[name]
 		if behaviorconfig.OrZero(seat.OnFull) != "" && seat.Max == nil {
 			r.errorf(td.Owner, "type %s: behavior %s config: seats.%s.onFull names what a full seat does, and %s has no max to fill", td.Name, ref.Name, name, name)
+			return
+		}
+		if behaviorconfig.OrZero(seat.AcquireOnly) && !implementsLease(td) {
+			r.errorf(td.Owner, "type %s: behavior %s config: seats.%s.acquireOnly says who takes the row's lease, and %s implements no Lease", td.Name, ref.Name, name, td.Name)
 			return
 		}
 		if behaviorconfig.OrZero(seat.FromField) == "" {

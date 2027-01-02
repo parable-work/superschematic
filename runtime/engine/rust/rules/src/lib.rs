@@ -63,7 +63,8 @@
 //! An operation of the table as a whole ([`Action::TableOperation`], D104),
 //! a declaration's scope `schema`, is a command without a row: it runs on
 //! the table's placeholder, reads the type's rows through a read across the
-//! table ([`ReadRequest::Rows`]), which a host answers from its layout with
+//! table ([`ReadRequest::Rows`], or [`ReadRequest::RowsAsCaller`] for those
+//! its caller may read), which a host answers from its layout with
 //! equality over own fields the one rule it learns, and writes rows only
 //! through the operations of their uses ([`Cx::call_on`]) and the creates it
 //! makes. A behavior may ask the uses of a row's type that implement a
@@ -108,8 +109,8 @@ mod spec;
 
 pub use behavior::{
     Along, AlongOf, AlongRow, Behavior, Change, Concerned, ConfigError, ConfigTarget,
-    ContractQuery, Declaration, GuardRequest, Heard, Hook, Listen, OperationDecl, SignalAccess,
-    SignalDecl, Stop, TableDecl, ValidationRequest, Written, CONCERNED_PAGE,
+    ContractQuery, Declaration, GuardRequest, Heard, Hook, Listen, OperationCall, OperationDecl,
+    SignalAccess, SignalDecl, Stop, TableDecl, ValidationRequest, Written, CONCERNED_PAGE,
 };
 pub use changes::{
     ChangeSet, DeadlineChange, DeadlineRef, DecisionReceiptRecord, OutboxEvent, RowChange,

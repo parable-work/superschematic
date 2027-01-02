@@ -1094,7 +1094,13 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 		if cf.IsScalar && cf.ScalarInfo != nil {
 			scalarInfo = scalarMap[cf.ScalarInfo.Name]
 		}
-		usesWrapper := isInput && !cf.Required
+		// A member of an update's body, which is no input class: it takes the
+		// wrapper an input's has, and keeps its default.
+		takesNull := cf.TakesNull && !cf.Required && !isInput
+		usesWrapper := takesNull || (isInput && !cf.Required)
+		// What a wrapper holds is as an input's is: the value alone, with
+		// no pointer to tell null from it.
+		isInput := isInput || usesWrapper
 		// The pointer edits below never apply to a list: the elements of
 		// T[] and T[][] are value types, so [][]*T cannot arise.
 		goType := normalizeImportedGoType(cf.TargetType, importAliases)
@@ -1174,6 +1180,9 @@ func convertFields(codegenFields []codegen.FieldInfo, scalarMap map[string]*Scal
 			format := formatGoDefaultLiteral
 			if shapes.KeepZero && strings.HasPrefix(goType, "*") {
 				format = formatGoPointerDefaultLiteral
+			}
+			if takesNull {
+				format = formatGoInputFieldDefaultLiteral
 			}
 			if kind != codegen.DefaultLiteralUnknown {
 				if literal, ok := format(*cf.Default, kind, field); ok && literal != "" {

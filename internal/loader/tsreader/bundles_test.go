@@ -13,12 +13,12 @@ import (
 // bundle's parts as its uses after its own, each config read through the
 // checker from @superschematic/db's alias with the table's settings
 // substituted: a setting written in place (S["resource"]), an object
-// setting (S["interval"]), a number setting, and an optional setting the
-// table leaves out, whose member is left out with it. Each part names the
-// bundle.
+// setting (S["interval"]), a number setting, a boolean one, and an optional
+// setting the table leaves out, whose member is left out with it. Each part
+// names the bundle.
 func TestABundleReadsItsPartsThroughTheChecker(t *testing.T) {
 	dir := decoratorTestService(t, "DB", map[string]string{"src/a.schema.ts": `import { Identity, Temporal } from "superscalar";
-import { Assignment, AutoGenerate, Relation, Reservation, Workflow, key } from "@superschematic/db";
+import { Assignment, AutoGenerate, Lease, Relation, Reservation, Workflow, key } from "@superschematic/db";
 export abstract class Room {
   @key
   id: AutoGenerate<Identity.UUID>;
@@ -35,6 +35,10 @@ export abstract class Problem implements Assignment<Problem, { assign: "problems
   @key
   id: AutoGenerate<Identity.UUID>;
   review: Workflow<{ states: ["open", "closed"]; transitions: [{ from: "open"; to: "closed"; by: ["seat:assignee"] }] }>;
+}
+export abstract class Errand implements Lease<Errand, {}>, Assignment<Errand, { acquireOnly: true }> {
+  @key
+  id: AutoGenerate<Identity.UUID>;
 }
 `})
 	schema, _, err := LoadService(dir)
@@ -65,6 +69,10 @@ export abstract class Problem implements Assignment<Problem, { assign: "problems
 	}
 	if got, want := string(problem.Behaviors[1].Config), `{"seats":{"assignee":{"assign":"problems.assign","max":1,"onFull":"refuse"}}}`; got != want {
 		t.Errorf("Problem's Seats = %s, want %s", got, want)
+	}
+	errand := schema.Types["Errand"]
+	if got, want := string(errand.Behaviors[1].Config), `{"seats":{"assignee":{"acquireOnly":true,"max":1,"onFull":"refuse"}}}`; got != want {
+		t.Errorf("Errand's Seats = %s, want %s", got, want)
 	}
 }
 

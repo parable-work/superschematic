@@ -50,12 +50,16 @@
 //! field-anchored Workflow-state equalities, a page at a time, at most
 //! [`MAX_MEMBERS`] of them (`pool_too_large` past it, a refusal rather than
 //! an answer from the first pages, which would pick a worse member silently).
-//! On an `@audience` table (one whose own fields include `effectiveAudience`),
-//! rows invisible to the caller under D156 (`effectiveAudience` /
-//! `effectiveAgents`) are skipped before selection and before computing
-//! `until`. A member is out while its availability is out,
-//! or while its table's Capacity has no room ([`crate::capacity`], Budget's
-//! meters); `exclude` leaves out the keys the caller tried in this attempt.
+//! It reads them as its caller ([`View::read_rows_as_caller`], #1260): the
+//! host keeps the rows to those the caller may read by the table's
+//! `@audience` and row access rules, so a member the caller does not see is
+//! not picked, adds nothing to `until` and does not count toward the limit.
+//! That caller is whom the host's reads keep to, a request's principal, and
+//! with none the command's [`superschematic_rules::Caller`], whom the
+//! behavior runs as. A command with neither, a job's, reads every member.
+//! A member is out while its availability is out, or while its table's
+//! Capacity has no room ([`crate::capacity`], Budget's meters); `exclude`
+//! leaves out the keys the caller tried in this attempt.
 //! Of the rest, it answers the first of the open members `prefer` keeps,
 //! then of its near ones, then of the other open and near ones, each tier
 //! by the `order` field ascending, a member with no value after every one
@@ -98,8 +102,8 @@ use std::cmp::Ordering;
 use serde_json::{json, Map, Value};
 use superschematic_rules::ids::UUID_TYPES;
 use superschematic_rules::{
-    Behavior, Caller, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec,
-    Hook, KeyedRow, SchemaIssue, Veto, View,
+    Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, FieldSpec, Hook,
+    KeyedRow, SchemaIssue, Veto, View,
 };
 
 use crate::capacity::{self, Room};
@@ -188,10 +192,6 @@ pub struct PoolConfig {
     /// Stored owned fields and field-anchored behavior value fields (such as
     /// Workflow states) that match and prefer may also compare against.
     pub owned_fields: Vec<OwnedMatchField>,
-    /// True when the type carries D156 per-record audience columns
-    /// (`effectiveAudience`), so `pick` filters out rows invisible to the
-    /// caller before selecting a member or computing `until`.
-    pub has_audience: bool,
 }
 
 impl PoolConfig {
@@ -273,7 +273,6 @@ impl PoolConfig {
                 });
             }
         }
-        let has_audience = fields.iter().any(|field| field.name == "effectiveAudience");
         Ok(PoolConfig {
             order,
             out_for_ms: raw
@@ -292,7 +291,6 @@ impl PoolConfig {
             type_name: target.type_name().to_owned(),
             fields: fields.to_vec(),
             owned_fields,
-            has_audience,
         })
     }
 
@@ -634,7 +632,7 @@ fn pick(cx: &Cx<'_, PoolConfig>, params: &Value) -> Hook<Value> {
     let mut rows: Vec<KeyedRow> = Vec::new();
     let mut after: Option<String> = None;
     loop {
-        let page = cx.read_rows(type_name, &equal, &tables, after.as_deref())?;
+        let page = cx.read_rows_as_caller(type_name, &equal, &tables, after.as_deref())?;
         rows.extend(page.rows.iter().cloned());
         if rows.len() > MAX_MEMBERS {
             let mut details = Map::new();
@@ -653,15 +651,8 @@ fn pick(cx: &Cx<'_, PoolConfig>, params: &Value) -> Hook<Value> {
         }
     }
     let use_id = cx.use_id();
-    let caller = cx.caller();
     let mut members: Vec<Member<'_>> = Vec::new();
     for row in &rows {
-        // On an @audience table (D156), filter invisible rows before matching,
-        // capacity checks, selection and `until` calculation so hidden members
-        // are neither picked nor leaked through `until`.
-        if !visible_to_caller(config, caller, row) {
-            continue;
-        }
         // match again, so a host that answered more than equal asked still
         // picks right, and owned-field / Workflow-state predicates are applied.
         if !keeps(config, &matched, row) {
@@ -726,57 +717,6 @@ fn pick(cx: &Cx<'_, PoolConfig>, params: &Value) -> Hook<Value> {
         Some(until) => json!({ "member": null, "until": until }),
         None => json!({ "member": null }),
     })
-}
-
-// visible_to_caller reports whether caller may see row under D156 per-record
-// audience rules on an @audience table (`effectiveAudience` and
-// `effectiveAgents`). A system/background caller with no principal sees every
-// row; a caller sees rows whose effectiveAudience is null/absent or contains
-// its canonical subject (or acting_for when calling as an agent run), and an
-// agent run is excluded from rows whose effectiveAgents is "none".
-fn visible_to_caller(config: &PoolConfig, caller: &Caller, row: &KeyedRow) -> bool {
-    if !config.has_audience {
-        return true;
-    }
-    if caller.subject.is_empty() && caller.kind.is_none() && caller.acting_for.is_none() {
-        return true;
-    }
-    let is_agent = caller.kind.as_deref() == Some("agent");
-    if is_agent && row.row.own.get("effectiveAgents").and_then(Value::as_str) == Some("none") {
-        return false;
-    }
-    match row.row.own.get("effectiveAudience") {
-        None | Some(Value::Null) => true,
-        Some(Value::Array(audience)) => {
-            let mut subjects = Vec::new();
-            if !caller.subject.is_empty() {
-                subjects.push(canonical_subject(&caller.subject));
-            }
-            if is_agent {
-                if let Some(acting_for) = caller
-                    .acting_for
-                    .as_deref()
-                    .filter(|subject| !subject.is_empty())
-                {
-                    subjects.push(canonical_subject(acting_for));
-                }
-            }
-            // The teams the host says the caller belongs to (#735).
-            subjects.extend(
-                caller
-                    .teams
-                    .iter()
-                    .filter(|team| !team.is_empty())
-                    .map(|team| canonical_subject(team)),
-            );
-            audience.iter().any(|entry| {
-                entry
-                    .as_str()
-                    .is_some_and(|subject| subjects.contains(&canonical_subject(subject)))
-            })
-        }
-        Some(_) => false,
-    }
 }
 
 // keeps reports whether a row's own and owned fields hold every value a match

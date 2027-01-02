@@ -92,12 +92,13 @@ timeout of five seconds, and leaves the journal mode as it is unless
 | is at the last plan's `to` | Nothing. |
 | is at a model a carried plan starts from | Applies every plan from that one on, each plan's expand and contract steps back to back, each step in a transaction. |
 | has a carried plan in progress | The same, resuming that plan at its step. |
+| has another plan in progress, none of whose steps ran | The same as with none in progress. The first plan applied replaces it; at the last plan's `to` it stays in progress. |
 | has no tables and no state | The same, from the first plan. |
 | has tables, no state, and an adoption whose check answers | Records the adoption's model as applied, once, and goes on from it. |
 | anything else | Stops, and changes nothing. |
 
-A file at a model no carried plan starts from, or with a plan in progress
-that is none of them, is `Error::UnknownModel`, which carries the hash of
+A file at a model no carried plan starts from, or with another plan in
+progress a step of which ran, is `Error::UnknownModel`, which carries the hash of
 the model the file is at and the hash of the model the carried plans end
 at: the file is a newer build's, or another app's.
 

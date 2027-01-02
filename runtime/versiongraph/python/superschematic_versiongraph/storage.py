@@ -16,7 +16,7 @@ without loading the core.
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Callable, List, Optional, Protocol, Sequence, TypeVar
+from typing import Callable, List, Mapping, Optional, Protocol, Sequence, TypeVar
 
 from .errors import NameTakenError, NotFoundError, VersionConflictError
 
@@ -283,6 +283,14 @@ class Tx(Protocol):
     def images(self, kind: str, pins: Sequence[Pin]) -> List[str]:
         """Reads the history images of row versions. A pin whose image
         history no longer holds is left out."""
+        ...
+
+    def recorded_images(self, kind: str, columns: Mapping[str, str], pins: Sequence[Pin]) -> List[str]:
+        """Reads what images reads, for rows an epoch step brings to the
+        kind's shape afterwards, so an image of an older shape reads too.
+        columns are the classes to read an image's columns by, each the class
+        of the column the steps leave its value in. A column columns lacks,
+        and a value its class refuses, have the JSON history holds."""
         ...
 
     def read_commit(self, id: str) -> Commit:

@@ -2,6 +2,8 @@ package generator
 
 import (
 	"fmt"
+	"io/fs"
+	"path/filepath"
 
 	"github.com/parable-work/superschematic/internal/generator/sdkgen"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
@@ -33,12 +35,18 @@ func (r run) generateSite() error {
 		return err
 	}
 	dir := r.Options.Naming.SiteImplementationDir(r.Options.RepositoryRoot, r.Config.Name)
+	if site.Workspace, err = r.siteWorkspace(dir); err != nil {
+		return err
+	}
 	scaffolded, err := site.Write(dir)
 	if err != nil {
 		return err
 	}
 	if scaffolded {
 		r.Logf("  + site scaffold of %s written to %s\n", r.Config.Name, dir)
+		r.wroteSources(filesUnder(dir)) // none was there before
+	} else {
+		r.wroteSources([]string{filepath.Join(dir, sitegen.ConfigFile)})
 	}
 	// The build rewrites the config, which imports each SDK, but not the
 	// package.json it scaffolded, which a site that calls an API it did
@@ -61,6 +69,32 @@ func (r run) generateSite() error {
 	}
 	r.Done(sitegen.Name, dir)
 	return nil
+}
+
+// filesUnder lists the files of the directory dir and those below it.
+func filesUnder(dir string) []string {
+	var files []string
+	_ = filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err == nil && !entry.IsDir() {
+			files = append(files, path)
+		}
+		return nil
+	})
+	return files
+}
+
+// siteWorkspace is the workspace the scaffold of the site at dir declares
+// over the generated packages (#1050). Its paths are to the project's
+// default output root, whichever one the build writes into, since the
+// package is the project's; a build with no schemas root to find that by
+// takes its own.
+func (r run) siteWorkspace(dir string) (sitegen.Workspace, error) {
+	root := tsgen.DefaultOutputRoot(r.Options.SchemasRoot)
+	if root == "" {
+		root = r.Options.OutputRoot
+	}
+	ws, err := tsgen.NewSiteWorkspace(dir, root, r.Options.Naming, r.Options.Paths)
+	return sitegen.Workspace{SiteWorkspace: ws, BunVersion: servergen.BunVersion}, err
 }
 
 // warnUncheckedSiteBuild warns when the site's package at dir builds with

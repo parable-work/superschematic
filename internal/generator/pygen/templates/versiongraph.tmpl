@@ -42,6 +42,14 @@ from .types import (
 # ImportForbiddenError and writes nothing.
 {{$g.ConstPrefix}}_GRAPH_IMPORT_PERMISSION = {{$g.ImportPermission}}
 {{- end}}
+{{- if $g.Epochs}}
+
+# The epoch steps of the {{$g.Name}} graph, the schema's @versionGraph epochs,
+# as JSON: what reading a commit older than
+# {{$g.ConstPrefix}}_GRAPH_SCHEMA_EPOCH does to each row to give it the
+# columns the graph's tables have now.
+{{$g.ConstPrefix}}_GRAPH_EPOCHS = {{$g.Epochs}}
+{{- end}}
 
 # The setting the graph's history triggers read a hard delete's actor from.
 {{$g.ConstPrefix}}_GRAPH_HISTORY_ACTOR_SETTING = "{{.Naming.HistoryActorSetting}}"
@@ -112,6 +120,9 @@ _{{$g.ConstPrefix}}_GRAPH = _facade.FacadeGraph(
     tree={{$g.Name}}Tree,
 {{- if $g.ImportPermission}}
     import_permission={{$g.ConstPrefix}}_GRAPH_IMPORT_PERMISSION,
+{{- end}}
+{{- if $g.Epochs}}
+    epochs={{$g.ConstPrefix}}_GRAPH_EPOCHS,
 {{- end}}
 )
 

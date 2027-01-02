@@ -1087,6 +1087,7 @@ on_each_dialect!(read_queued_events_reads_one_rows_events_in_the_order_written);
 on_each_dialect!(
     a_read_across_a_table_reads_the_live_rows_its_equality_keeps_each_with_its_sub_table_rows
 );
+on_each_dialect!(a_read_across_a_table_as_the_caller_reads_the_rows_the_read_filter_keeps);
 on_each_dialect!(an_operation_of_the_table_writes_each_row_its_calls_reach_held_to_its_version);
 on_each_dialect!(a_neighbor_read_reads_the_one_row_next_to_a_value_in_a_fields_order);
 on_each_dialect!(a_page_of_a_sub_table_reads_the_rows_it_asks_for_and_no_more);
@@ -3162,6 +3163,76 @@ async fn a_read_across_a_table_reads_the_live_rows_its_equality_keeps_each_with_
     for (key, version) in [P1, P2, P3].into_iter().zip(versions) {
         let row = db.read(&host, "Probe", key).await.expect("read");
         assert_eq!(row.map(|row| row.version), Some(version), "{key}");
+    }
+}
+
+/// A read across a table as its caller (#1260), through Finder's `rows`, on
+/// a host with a read filter: the rows the filter keeps alone, among those
+/// `equal` names, past a key and with their sub-table rows as the plain read
+/// answers them, and the rows filter's on a host that has one; the plain
+/// read answers every row on the same host, and a host with no filter, a
+/// job's, every row either way.
+async fn a_read_across_a_table_as_the_caller_reads_the_rows_the_read_filter_keeps(mut db: Db) {
+    for ddl in common::job_ddl(db.postgres()) {
+        db.exec(&ddl, &[]).await;
+    }
+    let core = common::core();
+    let layout = Layout::new([common::job_table(), common::probe_table()]);
+    let plain = Host::new(&core, &layout).with_clock(|| 9_000_000);
+    probes(&mut db, &plain).await;
+    // The caller reads the probes that are not done: P2 and P3.
+    let postgres = db.postgres();
+    let seen = move |type_name: &str, offset: usize| {
+        assert_eq!(type_name, "Probe");
+        Ok((
+            vec![format!(
+                r#""probe"."done" IS NULL OR "probe"."title" = {}"#,
+                p(postgres, offset + 1)
+            )],
+            vec![json!("Lamp")],
+        ))
+    };
+    let host = Host::new(&core, &layout)
+        .with_clock(|| 9_000_000)
+        .with_read_filter(seen);
+    // A host with a rows filter goes by it, and not by its read filter.
+    let ranged = Host::new(&core, &layout)
+        .with_clock(|| 9_000_000)
+        .with_read_filter(|_, _| Ok((vec!["1 = 0".into()], vec![])))
+        .with_rows_filter(seen);
+    let timers = json!([{"useId": "Timers", "table": "deadlines"}]);
+    for (params, seen, every) in [
+        (json!({}), vec![P2, P3], vec![P1, P2, P3]),
+        (
+            json!({"equal": {"title": "Desk", "ownerId": OWNER.0}, "tables": timers}),
+            vec![P2],
+            vec![P1, P2],
+        ),
+        (json!({"after": wire(P2)}), vec![P3], vec![P3]),
+        (json!({"equal": {"done": true}}), vec![], vec![P1]),
+    ] {
+        let wires = |keys: &[&str]| keys.iter().map(|key| wire(key)).collect::<Vec<_>>();
+        let mut as_caller = params.clone();
+        as_caller["asCaller"] = json!(true);
+        for (host, params, keys) in [
+            (&host, &as_caller, &seen),
+            (&host, &params, &every),
+            (&ranged, &as_caller, &seen),
+            (&ranged, &params, &every),
+            (&plain, &as_caller, &every),
+        ] {
+            let page = rows_of_probe(&mut db, host, params.clone())
+                .await
+                .expect("read");
+            assert_eq!(keys_of(&page), wires(keys), "{params}: {page}");
+            assert_eq!(page["more"], json!(false));
+            if params.get("tables").is_some() {
+                for row in page["rows"].as_array().expect("rows") {
+                    let deadlines = &row["tables"]["Timers"]["deadlines"];
+                    assert_eq!(deadlines[0]["key"], json!("expire"), "{row}");
+                }
+            }
+        }
     }
 }
 

@@ -35,7 +35,11 @@ import (
 //
 // The workspace is the nearest package.json at or above the package that
 // has `workspaces`, or the nearest pnpm-workspace.yaml. Its members are
-// the tracked packages its patterns name.
+// the tracked packages its patterns name. A package whose `workspaces`
+// name only directories outside it, with no lockfile beside it, is not
+// such a root (borrows) unless the spec names it: a generated site's names
+// the packages it is installed beside, so that `bun add` works in it, and
+// its workspace's root, which holds the lockfile, sits elsewhere.
 //
 // A workspace's root need not sit above its members, and a build may
 // write it: a generator that owns an output root writes the root's
@@ -131,7 +135,9 @@ type jsSpec struct {
 // `package.json` with `workspaces`), it enumerates the workspace's tracked
 // member packages; otherwise it scans under dir for tracked `package.json`
 // files, skipping paths inside `node_modules/` or `.git/`. When `workspace` is
-// set in the spec, it is validated and propagated to each unit's input spec.
+// set in the spec, it is validated and propagated to each unit's input spec,
+// and a dir it names is read as the workspace it declares, as an input's is
+// (workspaceAt), even one a search passes over (borrows).
 func unitsJSPackage(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) {
 	var spec jsSpec
 	if err := unmarshalOptSpec(req.Spec, &spec); err != nil {
@@ -155,7 +161,11 @@ func unitsJSPackage(req registry.TaskUnitsRequest) ([]registry.TaskUnit, error) 
 
 	j := &jsResolution{resolution: newResolution(req.Tree), names: map[string]string{}}
 	var pkgDirs []string
-	patterns, _, ok, err := j.declared(dir)
+	read := j.found
+	if workspace == show(dir) {
+		read = j.declared
+	}
+	patterns, _, ok, err := read(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -311,10 +321,39 @@ func (j *jsResolution) declared(dir string) (patterns []string, from string, ok 
 	return nil, "", false, nil
 }
 
+// found reads the workspace dir is the root of, as declared does, for a
+// resolver that looks for one rather than being given it: a package that
+// only borrows another workspace's members is none. A directory that holds
+// a pnpm-workspace.yaml is always a root, since pnpm reads its settings
+// there for every package below.
+func (j *jsResolution) found(dir string) (patterns []string, from string, ok bool, err error) {
+	patterns, from, ok, err = j.declared(dir)
+	if ok && from == file(dir, "package.json") && j.borrows(dir, patterns) {
+		return nil, "", false, nil
+	}
+	return patterns, from, ok, err
+}
+
+// borrows reports whether the `workspaces` of the package.json at dir name
+// only directories outside it, and the commit holds no lockfile beside it.
+// Such a package lists another workspace's members so that a dependency can
+// be added from its own directory, and is a member of that workspace rather
+// than a root.
+func (j *jsResolution) borrows(dir string, patterns []string) bool {
+	for _, pattern := range patterns {
+		if !strings.HasPrefix(strings.TrimPrefix(pattern, "!"), "../") {
+			return false
+		}
+	}
+	return !has(j.tree, file(dir, "bun.lockb")) && !slices.ContainsFunc(lockNames, func(name string) bool {
+		return has(j.tree, file(dir, name))
+	})
+}
+
 // workspace finds the workspace dir belongs to and reads its members.
 func (j *jsResolution) workspace(dir string) error {
 	for _, above := range ancestors(dir) {
-		patterns, from, ok, err := j.declared(above)
+		patterns, from, ok, err := j.found(above)
 		if err != nil {
 			return err
 		}

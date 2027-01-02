@@ -146,11 +146,11 @@ func TestServeConsoleOverWorkerd(t *testing.T) {
 	if _, err := output.TeeProcess(&bytes.Buffer{}, console.WorkerdProcess).Write([]byte("workerd/server/server.c++:1: info: serving\n")); err != nil {
 		t.Fatal(err)
 	}
-	stop, err := serveConsole(context.Background(), output.Tee(&out), port, workerdConsoleEnvironment(env), hosted, live, output)
+	served, err := serveConsole(context.Background(), output.Tee(&out), port, workerdConsoleEnvironment(env), hosted, live, output)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer stop()
+	defer served.stop()
 	base := "http://" + listener.Addr().String()
 	if !strings.Contains(out.String(), "Console: "+base+"/ (its API under /api/; it changes nothing)") {
 		t.Errorf("stack dev printed %q", out.String())

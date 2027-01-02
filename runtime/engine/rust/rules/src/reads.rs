@@ -170,12 +170,36 @@ pub enum ReadRequest {
     /// `equal` names holding its value (a null: the field holds none), each
     /// row with the rows of the sub-tables `tables` names, in the key
     /// column's order, at most `limit`, after the key `after` when given.
-    /// What a rule over a table's rows reads (Pool's pick). A
+    /// What a rule over a table's rows reads (Ordered's arrange). A
     /// soft-deletable table's live rows alone; a type the host does not
     /// have answers no rows. Equality over own fields is the one rule a
     /// host learns of it: every other the core applies to the rows it is
     /// answered.
     Rows {
+        #[serde(rename = "type")]
+        type_name: String,
+        #[serde(default, skip_serializing_if = "Map::is_empty")]
+        equal: Map<String, Value>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tables: Vec<TableRef>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        limit: usize,
+    },
+    /// The rows a [`ReadRequest::Rows`] of the same members asks for, those
+    /// the command's caller may read alone, by the table's `@audience` and
+    /// row access rules ([`Answer::Linked`], #1260): what an operation of
+    /// the table reads to answer its caller one of its rows (Pool's pick).
+    /// That caller is the principal the host's reads keep to, and with none
+    /// the command's [`crate::Caller`], held as a principal of its subject,
+    /// its kind, whom it acts for and its teams is; for a command with
+    /// neither, a job's, the read answers every row.
+    /// The host keeps the caller's rows before it cuts the page, so a page
+    /// is full and `more` tells of a row the caller may read. It is a kind
+    /// of its own and not a member of [`ReadRequest::Rows`]: a host that
+    /// does not know a kind refuses the command, and one that does not know
+    /// a member would answer every row.
+    RowsAsCaller {
         #[serde(rename = "type")]
         type_name: String,
         #[serde(default, skip_serializing_if = "Map::is_empty")]
@@ -892,6 +916,23 @@ impl ReadRequest {
             limit: LINKED_PAGE,
         }
     }
+
+    /// The page [`ReadRequest::rows`] asks for, of the rows the command's
+    /// caller may read alone (#1260).
+    pub fn rows_as_caller(
+        type_name: impl Into<String>,
+        equal: Map<String, Value>,
+        tables: Vec<TableRef>,
+        after: Option<&str>,
+    ) -> Self {
+        ReadRequest::RowsAsCaller {
+            type_name: type_name.into(),
+            equal,
+            tables,
+            after: after.map(str::to_owned),
+            limit: LINKED_PAGE,
+        }
+    }
 }
 
 /// A condition on a sub-table's rows (D103: a sub-table's rows by a
@@ -1163,9 +1204,10 @@ pub enum Answer {
     /// that does not exist.
     Count(u64),
     /// The rows a [`ReadRequest::Linked`], a [`ReadRequest::Holding`], a
-    /// [`ReadRequest::Rows`], a [`ReadRequest::Above`] or a
-    /// [`ReadRequest::Below`] asks for, and whether more follow; the one
-    /// row a [`ReadRequest::Neighbor`] asks for, or none.
+    /// [`ReadRequest::Rows`], a [`ReadRequest::RowsAsCaller`], a
+    /// [`ReadRequest::Above`] or a [`ReadRequest::Below`] asks for, and
+    /// whether more follow; the one row a [`ReadRequest::Neighbor`] asks
+    /// for, or none.
     Linked(LinkedRows),
     /// The shared table's row of the key, or `None` when it has none.
     SharedRow(Option<SharedRow>),

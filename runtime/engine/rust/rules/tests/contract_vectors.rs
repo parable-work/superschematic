@@ -281,6 +281,13 @@ fn read_requests() -> Vec<ReadRequest> {
             after: Some("o1".to_owned()),
             limit: 500,
         },
+        ReadRequest::RowsAsCaller {
+            type_name: "Account".to_owned(),
+            equal: object(json!({"vendor": "anthropic"})),
+            tables: vec![table_ref()],
+            after: Some("a1".to_owned()),
+            limit: 500,
+        },
         ReadRequest::Neighbor {
             type_name: "Row".to_owned(),
             use_id: "rank".to_owned(),

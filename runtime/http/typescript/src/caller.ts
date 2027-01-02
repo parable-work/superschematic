@@ -56,7 +56,9 @@ export interface AccessCaller {
   readonly guest?: boolean;
   /**
    * Whether nothing says if the caller is a guest: an ORM opened with a
-   * user's id alone. It is held as a guest wherever there may be one (#1360).
+   * user's id alone, which is held as a guest wherever there may be one
+   * (#1360), or a behavior's caller where no principal is named (#1260).
+   * Neither is a member (isMember).
    */
   readonly unmarked?: boolean;
   /** The share links resolved for the request (#1360), by their ids: an audience that names one admits the caller. */

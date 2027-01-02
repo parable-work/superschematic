@@ -224,6 +224,20 @@ checks the working directory when it is a service, else
 `./schemas/services` when there is one, else the working directory as a
 services root.
 
+A service that depends on, calls or deploys one of an `[imports.<alias>]`
+is checked against what the import exports. To name one the import does not
+export is an error on the service's config, for a memory store too when a
+Go server takes it. So is one whose client a build cannot generate: two
+services name it through different aliases, or a service here has its name
+or the name of one it depends on. Check resolves the imports the services
+read as a build does: from the same sources, held to
+`superschematic.lock`, with the import's handles and declarations written
+under `<schemas-root>/.superschematic/imports/`. An import that does not
+resolve, which ends a build, is one error on the naming file. The services
+that read it are `blocked` by `imports.<alias>`, and the others are
+checked. A check of one service names an import only when that service or
+one it depends on reads it.
+
 Each finding is printed as a compiler prints one, then a summary:
 
 ```
@@ -254,6 +268,7 @@ read:
 
 ```json
 {
+  "version": 1,
   "ok": false,
   "servicesRoot": "schemas/services",
   "checked": ["shop-db", "shop-api"],
@@ -270,10 +285,34 @@ read:
 }
 ```
 
+The document is stable enough to build on. `json-schema --check-report`
+prints its JSON Schema, and `version` is its version, 1. A release may add
+a field without raising the version, so a reader passes over one it does
+not know. Removing a field, renaming it or changing what it means raises
+the version. The words of a `message` are for a person and may change in
+any release.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | the document's version |
+| `ok` | no diagnostic is an error and, with `--strict`, each warning is accepted; the command exits 1 when it is false |
+| `servicesRoot` | the services root |
+| `changed` | with `--watch`, the files whose edit started this check; the first check has none |
+| `checked` | the services this check loaded; with `--watch`, the others keep what their last check found |
+| `errors`, `warnings` | how many diagnostics have each severity |
+| `accepted` | how many of `warnings` [`accepted-warnings.json`](#check---strict) accepts, when it accepts any |
+| `durationMs` | how long the check took |
+| `services` | each service's `name`, `kind`, `dir` and `status`: `ok`, `error`, or `blocked` when it did not load only because the services in `blockedBy` did not |
+| `diagnostics` | each finding's `severity` (`error` or `warning`) and `message`, with the `service`, `file`, `line` and `column` it has, and for an accepted warning its reason in `accepted` |
+
 Paths are relative to the working directory when they are under it, else
 absolute. A diagnostic has no `line` and `column` when its finding names a
-file and no position, as the JSON and YAML readers' findings do, and no
-`file` when it names none.
+file and no position, as the JSON and YAML readers' findings do, no `file`
+when it names none, and no `service` when it is about the naming file or
+the services root.
+
+A check that cannot run, such as one of a directory that does not exist,
+writes no document: it prints an error to standard error and exits 1.
 
 ### `check --strict`
 
@@ -311,20 +350,95 @@ the services a schema's decorator arguments name (D41). It prints each
 result as it lands, with the files that changed; with `--json`, one
 document per line, with `changed` listing them. An edit to a config, a
 service's `package.json` or `tsconfig.json`, the naming file, the base
-tsconfig or a new service directory discovers the services again and
-re-checks them all. It never exits on errors, and stops at Ctrl-C.
+tsconfig, a new service directory or a file of an import discovers the
+services again and re-checks them all. It resolves the imports again only
+when the naming file, its local overrides, `superschematic.lock` or a file
+of an import changed, or, for one that did not resolve, each time it
+re-checks every service. It never exits on errors, and stops at Ctrl-C.
 
 It watches the `.ts`, `.json`, `.yaml`, `.yml` and `.toml` files and the
 `queries.lock` and `projections.lock` of each
 service outside `node_modules`, `dist`, `target` and hidden directories,
-the schemas root's `superschematic.toml` and `tsconfig.base.json`, and the
-file `--naming` names. It polls rather than subscribing to file events: a
+but for the sentinel and the generated tables, which a check writes, the
+schemas root's
+`superschematic.toml`, `superschematic.local.toml`, `superschematic.lock`
+and `tsconfig.base.json`, and the file `--naming` names. Of an import whose
+source is a `path` it watches the bundle file, or the same files of the
+schema tree. The lines a check adds to `src/index.ts` are no edit. Taking
+one out is, and the check of it writes the line back. It polls rather than
+subscribing to file events: a
 schema tree is small, the poll costs less than the check it starts, and it
 sees edits in a container or on a network file system that events miss.
 
 Watch checks; it does not build. Run `build-all` or `build --with-deps`
 when the schemas check clean and you want the generated code, and see
-[`stack dev`](#stack-dev-stack-service-dir) for a running stack.
+[`stack dev --watch`](#stack-dev---watch) for a running stack that follows
+your edits.
+
+### `check` in VS Code
+
+A background task shows what `check --watch` finds in the Problems panel,
+and marks it in the files. Put it in `.vscode/tasks.json`:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "superschematic check",
+      "type": "process",
+      "command": "superschematic",
+      "args": ["check", "--watch"],
+      "isBackground": true,
+      "runOptions": { "runOn": "folderOpen" },
+      "presentation": { "reveal": "never" },
+      "problemMatcher": [
+        {
+          "owner": "superschematic",
+          "fileLocation": ["autoDetect", "${workspaceFolder}"],
+          "pattern": {
+            "regexp": "^(.+?):(\\d+):(\\d+): (error|warning)(?: \\(accepted: .*?\\))?: (.*)$",
+            "file": 1,
+            "line": 2,
+            "column": 3,
+            "severity": 4,
+            "message": 5
+          },
+          "background": {
+            "activeOnStart": true,
+            "beginsPattern": "^\\d\\d:\\d\\d:\\d\\d changed: ",
+            "endsPattern": "^Checked "
+          }
+        },
+        {
+          "owner": "superschematic-file",
+          "fileLocation": ["autoDetect", "${workspaceFolder}"],
+          "pattern": {
+            "kind": "file",
+            "regexp": "^([^:]+\\.[a-z]+): (error|warning)(?: \\(accepted: .*?\\))?: (.*)$",
+            "file": 1,
+            "severity": 2,
+            "message": 3
+          },
+          "background": {
+            "activeOnStart": true,
+            "beginsPattern": "^\\d\\d:\\d\\d:\\d\\d changed: ",
+            "endsPattern": "^Checked "
+          }
+        }
+      ]
+    }
+  ]
+}
+```
+
+The second matcher takes a finding that names a file and no position. One
+that names only a service has no file to mark, and is in the task's
+terminal alone; so is every line of a message after its first. The editor
+reports a schema's TypeScript errors by itself; the task adds what only the
+loader and the verification pass find. It needs no extension, and an editor
+that reads another compiler's `file:line:column: severity: message` output
+can read check's the same way.
 
 ```
 superschematic check
@@ -492,7 +606,7 @@ crate's `Handlers`, written only while the directory holds no
 `Cargo.toml`.
 Without the flag a build writes nothing outside the output root, except a
 DB service's `projections.lock` and the projection pairs `outputs.sql.migrationsDir`
-places, and a stack's: building a `Stack` service writes each Go and TypeScript server's
+places, the route scaffolds `outputs.api.scaffoldsOutputDir` does, and a stack's: building a `Stack` service writes each Go and TypeScript server's
 entrypoint under `server/<stack>/<server>` in the output root and
 scaffolds, with no
 flag, each API its servers serve whose implementation is missing, with a
@@ -608,6 +722,29 @@ keeps the DB service's `projections.lock`
 (#790) and the depfiles its key read (#727), so a fresh checkout whose
 first build of a service comes from the cache gets the lock the next
 edit's stamp checks need, and restores a service that names others.
+
+A stamp and a cache entry say that the output is what a build of the
+sources their input hash covers writes. When a file the hash of a service
+covers is saved while a build runs, its output may or may not hold the
+edit, so the build leaves the service without a stamp, stores no entry and
+says so, and the next one builds the service again:
+
+```
+  OK: shop-api (built, not stamped: schemas/services/shop-db/src/shop.schema.ts changed while it built)
+```
+
+The `[cache] inputs` files and the schemas root's `package.json` and
+`bun.lock` enter every service's hash, so one of those saved meanwhile
+leaves out the stamp of each service built since.
+
+The files a build writes beside the sources are no such edit:
+`projections.lock`, the sentinel, the generated tables and their lines in
+`src/index.ts`, and, as the build wrote them, the projection pairs
+`outputs.sql.migrationsDir` places, the route scaffolds
+`outputs.api.scaffoldsOutputDir` does and the implementations and sites an
+`[implementation_paths]` template places in a service's directory. A
+hand-written migration, or a scaffold filled in, saved while the build
+runs is one. A file written again with the content it had is none.
 
 The cache key includes the output root relative to the repository root.
 Checkouts with the same layout can share cache entries. Changing `--out`
@@ -1009,6 +1146,7 @@ each construct it prohibits.
 superschematic json-schema
 superschematic json-schema --config
 superschematic json-schema --task-file
+superschematic json-schema --check-report
 superschematic json-schema --naming ./schemas/superschematic.toml
 ```
 
@@ -1017,6 +1155,7 @@ superschematic json-schema --naming ./schemas/superschematic.toml
 | `--config` | false | emit the `schema.config.{json,yaml}` JSON Schema instead |
 | `--task-file` | false | emit the JSON Schema of the task file a Tasks service's build writes instead ([Tasks](/superschematic/guides/tasks/#read-the-file)) |
 | `--task-plan` | false | emit the JSON Schema of the plan `tasks plan` prints instead |
+| `--check-report` | false | emit the JSON Schema of the document [`check --json`](#check-service-dirservices-root) writes instead |
 | `--naming` | built-in names | naming config file; this command has no service directory to discover one from |
 
 The output of the core with no extension linked, under the built-in
@@ -1315,8 +1454,9 @@ design is section 8.3 of
    its build wrote from a file server on `http://127.0.0.1:<port>`, with
    the site's config at `/__superschematic/config.json`, each API it calls
    at its loopback URL, and its fallback for a path that names no file.
-   The summary prints each site's URL. A rebuilt site needs another `stack
-   dev`. A site whose config names a dev server (`site.dev`) runs it
+   The summary prints each site's URL. An edit to such a site needs
+   `--watch` or another `stack dev`. A site whose config names a dev
+   server (`site.dev`) runs it
    instead, unless `--build-sites`: `bun run <command>` in its package,
    with `PORT` its port, behind a proxy on the site's port that serves the
    dev server, WebSocket upgrades among its requests, and each API the site
@@ -1324,8 +1464,9 @@ design is section 8.3 of
    share one origin and a cookie session needs no CORS (D82;
    [static sites](/superschematic/guides/static-sites/#with-a-dev-server)).
 
-Dev stays in the foreground until Ctrl-C or until a server, a worker or a
-site's dev server exits, then stops the sites, the servers and the workers, callers first,
+Dev stays in the foreground until Ctrl-C or, without `--watch`, until a
+server, a worker or a site's dev server exits, then stops the sites, the
+servers and the workers, callers first,
 and the containers, which keep their data for the next run: the
 databases, and the buckets' objects. The memory store's container keeps
 none: its keys go when it stops. `--remove-data` removes the
@@ -1384,15 +1525,15 @@ directory holds `superschematic.toml`, else under `./schemas/services`. A
 local environment needs Docker for its containers, Go, Bun for a
 TypeScript server or site, and cargo for a Rust one.
 
-Dev builds once. A schema edit while it runs reaches the servers only
-through another `stack dev`, which rebuilds affected services and
-migrates the databases again. Dev does not watch the tree or restart
-the servers an edit affects (D72). Run [`check --watch`](#check---watch) beside
-it to see each edit's verdict as you make it, and restart dev once the
-schemas check clean.
+Without `--watch`, dev builds once: an edit reaches the environment
+through another `stack dev`, which builds the services the edit affects,
+but for a site's that its dev server reloads. With it, dev builds every
+service of the stack as it starts and [applies each
+edit](#stack-dev---watch) while it runs.
 
 ```
 superschematic stack dev ./schemas/services/shop-stack
+superschematic stack dev ./schemas/services/shop-stack --watch
 superschematic stack dev ./schemas/services/shop-stack --environment Dev --remove-data
 ```
 
@@ -1401,6 +1542,8 @@ superschematic stack dev ./schemas/services/shop-stack --environment Dev --remov
 | `--environment`, `-e` | the stack's one local environment, else its one binary environment, else its one workerd environment | the environment to run: on the `local` target, one that builds as one binary, or one on the `workerd` target |
 | `--out` | `<schemas-root>/dist` | output root for generated artifacts; the provisioner renders its program to `<out>/program/<stack>/<environment>` |
 | `--remove-data` | false | on exit, remove the checkout's containers of the environment and their data, the Postgres databases and the buckets' objects, and the SQLite files and the buckets' directories, instead of stopping them (a memory store keeps no data either way); `--remove-database` is its earlier name |
+| `--watch` | false | [apply each edit](#stack-dev---watch) to a schema or to the code the environment runs |
+| `--interval` | `200ms` | with `--watch`, how often to look for edits |
 | `--build-sites` | false | build each site once and serve its files, a site with a dev server too, as a deploy does, in place of running its dev server |
 | `--console-port` | a port shifted by the checkout | serve the console, its pages and their API, over the environment on `127.0.0.1` at this port; 0 serves none (below) |
 | `--rust-codegen` | `$SUPERSCHEMATIC_RUST_CODEGEN`, else the naming file's `[rust] dev_codegen_backend`, else `llvm` | the Rust codegen backend of the environment's local Rust builds: `llvm`, or `cranelift` for nightly's cg_clif dev profile, which compiles faster and runs slower |
@@ -1480,6 +1623,118 @@ checkout at a time can run an environment that sets one:
 })
 export abstract class Dev {}
 ```
+
+### `stack dev --watch`
+
+With `--watch`, dev looks for edits every `--interval` while the
+environment runs, and applies each to it. It watches:
+
+- what [`check --watch`](#check---watch) watches, the files of the
+  project's imports among it, and the project's behaviors;
+- the code each server, worker, job, app and built site is built from, in
+  the language's own files: the implementation, and the packages of your
+  repository it reaches through a `go.mod`'s `replace`, a crate's `path` or
+  a workspace package's dependencies. Tests, `node_modules` and build
+  output are left out;
+- the environment's `secrets.env`.
+
+An edit is over once two looks find the same files, so a branch checked
+out or a file a tool formats is one edit. A schema, a config or the naming
+file saved once dev began to read the project, before its first build or
+during it, is the first edit it applies. Dev then:
+
+1. checks the services the edited files belong to and the ones that
+   depend on them, and prints what it finds for those the stack reaches;
+2. generates them again, and the stack. An edit to an implementation
+   generates nothing, unless the output root builds from
+   [a copy of it](/superschematic/guides/stacks/#the-generated-server);
+3. builds every server, worker and job, and each built site whose files changed;
+4. plans the migration of each database whose schema changed, and applies
+   them;
+5. restarts each process whose code or config is not what it was, callees
+   first, and leaves every other one running.
+
+It prints each service it builds and each process it restarts as it does at
+its start, and then one line for the edit:
+
+```
+13:03:32 changed: schemas/services/shop-db/src/shop.schema.ts; migrated shop-db; restarted shop-api; replaced job shop-orders-ship-orders; kept 3 (4.7s)
+```
+
+An edit that does not check, generate, build or plan changes nothing:
+dev prints the error and `not applied`, the environment runs on as it was,
+and the next edit tries again. No edit ends the command.
+
+A migration that deletes data, such as a dropped column's, is held, with
+every change of its edit:
+
+```
+shop-db: destructive:table/product/column/weight: Dropping product.weight deletes the values of Product.weight.
+13:03:37 changed: schemas/services/shop-db/src/shop.schema.ts; held: this edit's migration deletes data. Restart stack dev to apply it, or undo the edit. (2.8s)
+```
+
+So is one that a row your database holds may refuse, such as a required
+column with no default: dev holds it when the table has rows, and applies
+it when the table is empty.
+
+```
+shop-db: data-dependent:table/product/column/sku: Product.sku is required and has no default: adding it fails when product has rows.
+13:03:41 changed: schemas/services/shop-db/src/shop.schema.ts; held: rows of product may refuse this edit's migration. Change or undo the edit, or restart stack dev, which tries the migration and does not start if a row refuses it. (2.8s)
+```
+
+Until you do one or the other, later edits are held with it. The start of
+`stack dev` applies every migration, with `--watch` or without, and ends
+with the error when a row refuses one, which may leave it unfinished
+(below). A required column with no default always fails on a table with
+rows: make the field optional, or give it a default. Where the rows can be
+put right, such as the duplicates of a field that becomes unique, put them
+right and start `stack dev` again.
+
+A migration may still fail as it applies, such as on raw SQL the schema
+declares. Dev prints the error and `not applied`, restarts nothing, and
+says what the migration left:
+
+- It changed nothing, because its first step failed: change or undo the
+  edit.
+- It added what the edit adds, and stopped before it removed anything: put
+  right what stopped it and save again, or save another edit, which takes
+  its place.
+- It began and did not finish, so the database holds part of the edit. Put
+  right in the database what stopped it, such as duplicate rows or a table
+  that is missing, and save the edit again as it was. That finishes the
+  migration, and is not held, even where it deletes data. No other edit to
+  that schema applies before, and the same edit with its raw SQL corrected
+  is another edit: where the SQL is what is wrong, start over without the
+  environment's data, with `--remove-data`.
+
+Undo an edit whose migration did not finish, and the environment runs on:
+dev prints that the migration is unfinished and applies edits that leave
+that schema alone. Once the migration has begun to remove what the edit
+removes, undoing the edit brings none of that back, and may be refused too.
+A start of `stack dev` goes by the same rules.
+
+A Go or Rust server answers until its next version is built. A TypeScript
+one runs from its source, with no build that could fail first, so an edit
+that breaks it takes it down until the next edit starts it: `did not start
+shop-cart`. Dev stops a server as Ctrl-C does: it finishes the requests it
+holds, for up to ten seconds, and one sent before its next version is
+ready is refused. The migration runs first, so a request the old version
+still answers meets the new schema. A built site is served from a copy of
+its build, so its pages change as its edit is applied, and not while that
+edit is held or after it failed.
+
+A job runs as edited from its next run on. Dev stops a run in progress,
+and runs again a job whose settings set `onDeploy`. A TypeScript job reads
+its source at each run. A server, a worker or a site's dev server that
+exits is reported and stays down, with the rest of the environment
+running, until the next edit starts it.
+
+`--watch` runs the Go, Rust and Bun processes of an environment on the
+local target. It is refused for an environment that runs as one process:
+one that builds as one binary, one on the workerd target, and one whose
+runtime is workerd. An edit that renames the stack or the environment, or
+moves it to another target, is reported and needs another `stack dev`; so
+does a new version of superschematic.
 
 ## `stack run <environment> <job>`
 

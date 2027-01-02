@@ -1,7 +1,9 @@
 package generator
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -613,6 +615,17 @@ func (r run) generateSQL() error {
 		}
 		migrationsDir = filepath.Join(r.Options.ServicePath, filepath.FromSlash(subdir))
 	}
+	if r.Outputs.SQLMigrationsDir() != "" && r.Options.WroteSource != nil {
+		for _, view := range output.Projections {
+			files, err := sqlgen.ProjectionMigrationFiles(view)
+			if err != nil {
+				return fmt.Errorf("generator: sql projections for %s: %w", r.Config.Name, err)
+			}
+			for _, file := range files {
+				r.Options.WroteSource(filepath.Join(migrationsDir, file.Name), file.Content)
+			}
+		}
+	}
 	if err := sqlgen.WriteProjections(r.Schema, output, dir, migrationsDir); err != nil {
 		return fmt.Errorf("generator: sql projections for %s: %w", r.Config.Name, err)
 	}
@@ -841,6 +854,7 @@ func (r run) generateTypeScriptAPI() error {
 			}); err != nil {
 				return fmt.Errorf("generator: typescript api scaffolds for %s: %w", r.Config.Name, err)
 			}
+			r.wroteSources(scaffolds.Generated)
 			r.Logf("  + api scaffolds: %d created, %d skipped (existing) in %s\n",
 				len(scaffolds.Generated), len(scaffolds.Skipped), scaffoldsDir)
 		}
@@ -1135,11 +1149,13 @@ func (r run) typeScriptQueuesPackage(db string) (string, error) {
 // package.json lacks (D100).
 func (r run) scaffoldTypeScriptImplementation(output *tsrestgen.APIOutput, repoRoot string) error {
 	dir := r.Options.Naming.TypeScriptImplementationDir(repoRoot, output.SchemaName)
+	created := missingFiles(dir, "package.json", "tsconfig.json", tsrestgen.ImplementationFile)
 	written, err := tsrestgen.WriteImplementationScaffold(output, dir)
 	if err != nil {
 		return fmt.Errorf("generator: implementation scaffold for %s: %w", output.SchemaName, err)
 	}
 	if written {
+		r.wroteSources(created)
 		r.Logf("  + implementation scaffold of %s written to %s\n", output.SchemaName, dir)
 		return nil
 	}
@@ -1376,6 +1392,7 @@ func (r run) generateGoAPI() error {
 		}); err != nil {
 			return fmt.Errorf("generator: api scaffolds for %s: %w", r.Config.Name, err)
 		}
+		r.wroteSources(scaffolds.Generated)
 		r.Logf("  + api scaffolds: %d created, %d skipped (existing) in %s\n",
 			len(scaffolds.Generated), len(scaffolds.Skipped), scaffoldsDir)
 	}
@@ -1694,6 +1711,32 @@ func checkWorkerQueues(api *ir.Schema, db string, dbSchema *ir.Schema) error {
 	return nil
 }
 
+// wroteSources tells Options.WroteSource of the files at paths, which the run
+// created.
+func (r run) wroteSources(paths []string) {
+	if r.Options.WroteSource == nil {
+		return
+	}
+	for _, path := range paths {
+		if content, err := os.ReadFile(path); err == nil {
+			r.Options.WroteSource(path, content)
+		}
+	}
+}
+
+// missingFiles lists the files of dir, by their names in it, that are not
+// there, which a scaffold that keeps the ones it finds then creates.
+func missingFiles(dir string, names ...string) []string {
+	var missing []string
+	for _, name := range names {
+		path := filepath.Join(dir, name)
+		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+			missing = append(missing, path)
+		}
+	}
+	return missing
+}
+
 // scaffoldGoImplementation writes the scaffold of the API's Go
 // implementation under Options.ImplementationRoot, at the naming file's
 // [implementation_paths] go template, when that package is missing, and
@@ -1707,6 +1750,7 @@ func (r run) scaffoldGoImplementation(output *apigen.APIOutput) error {
 		return fmt.Errorf("generator: implementation scaffold for %s: %w", r.Config.Name, err)
 	}
 	if written {
+		r.wroteSources([]string{filepath.Join(dir, apigen.ImplementationFile)})
 		r.Logf("  + implementation scaffold written to %s\n", dir)
 		return nil
 	}
@@ -2047,6 +2091,7 @@ func (r run) generateRustAPI() error {
 		if err != nil {
 			return fmt.Errorf("generator: rust api scaffolds for %s: %w", r.Config.Name, err)
 		}
+		r.wroteSources(scaffolds.Generated)
 		r.Logf("  + api scaffolds: %d created, %d skipped (existing) in %s\n",
 			len(scaffolds.Generated), len(scaffolds.Skipped), scaffoldsDir)
 	}
@@ -2060,11 +2105,13 @@ func (r run) generateRustAPI() error {
 func (r run) scaffoldRustImplementation(output *rustrestgen.APIOutput, repoRoot string) error {
 	dir := r.Options.Naming.RustImplementationDir(repoRoot, output.SchemaName)
 	apiDir := APIDir(r.Options.OutputRoot, output.SchemaName)
+	created := missingFiles(dir, rustrestgen.ImplementationManifest, rustrestgen.ImplementationLib)
 	written, err := rustrestgen.WriteImplementationScaffold(output, dir, apiDir, r.Options.Paths, r.Options.Naming)
 	if err != nil {
 		return fmt.Errorf("generator: implementation scaffold for %s: %w", output.SchemaName, err)
 	}
 	if written {
+		r.wroteSources(created)
 		r.Logf("  + implementation scaffold of %s written to %s\n", output.SchemaName, dir)
 		return nil
 	}

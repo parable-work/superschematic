@@ -37,7 +37,7 @@ stack on self-hosted `workerd`.
 | `calls` in an API's config, and a build ordered by output | |
 | Go, TypeScript and Rust: derived config fields in `EnvConfig`, a typed `Deps`, the implementation scaffold, and each server's entrypoint and Dockerfile, which reaches Cloud SQL with IAM database authentication where an environment places its database there | |
 | [traces](/superschematic/guides/traces/): each server, job and worker exports its spans over OTLP when OpenTelemetry's variables name a collector, under `stack dev` from your shell, on gcp to Cloud Trace or a collector, and on cloudflare to a collector, when the environment's `telemetry` turns it on; metrics and trace-correlated logs over OTLP from every Go, TypeScript and Rust server, job and worker but a Worker's | metrics and logs from a Worker |
-| the core's `local` target and `stack dev`, with [the console](#the-console) over the running environment: its tables, queues, jobs, migrations, output and traces | restarting a server that exits; the console's reveal of a masked value, its call of an operation as a chosen caller, and the console in a deployed environment |
+| the core's `local` target and `stack dev`, which applies your edits as you make them with [`--watch`](#follow-your-edits), with [the console](#the-console) over the running environment: its tables, queues, jobs, migrations, output and traces | restarting a server that exits, without an edit; `--watch` over an environment that runs as one process; the console's reveal of a masked value, its call of an operation as a chosen caller, and the console in a deployed environment |
 | the gcp target, with `stack bootstrap`, `secrets set`, `prepare`, `build`, `plan`, `deploy`, `destroy`, `outputs`, `unlock` and `queue`; image builds on Cloud Build; each migration phase as a Cloud Run job that also grants the servers their privileges; a deploy lock per run in the state bucket | |
 | the Pulumi provisioner and the typed bindings generator | |
 | the Cloudflare DNS platform, linked in the installed binary; bootstrap stores its API token and deploys read it | |
@@ -1597,7 +1597,7 @@ leaves it and its data, and prints the `docker rm` that removes it.
 | --- | --- |
 | server | a Go process, built from its entrypoint module, a TypeScript one, whose `main.ts` Bun runs, or a Rust one, built from its crate with cargo |
 | job | a Go process per run, built from its entrypoint module, a TypeScript one, whose `main.ts` Bun runs, or a Rust one, built from its crate with cargo, with its API's config and no `PORT`; on its schedule while `stack dev` runs, and once with `stack run` |
-| worker | a Go process, built from its entrypoint module, a TypeScript one, whose `main.ts` Bun runs, or a Rust one, built from its crate with cargo, with its API's config, no `PORT` and `WORKER_CONCURRENCY`; one whatever its `instances`, none when it is off. Its exit stops the environment, as a server's does |
+| worker | a Go process, built from its entrypoint module, a TypeScript one, whose `main.ts` Bun runs, or a Rust one, built from its crate with cargo, with its API's config, no `PORT` and `WORKER_CONCURRENCY`; one whatever its `instances`, none when it is off. Its exit stops the environment, as a server's does, but not with `--watch` |
 | app | a process built as its API's server is, with its API's config and `PORT`, started in the wave after its API's servers; ready once a GET of its `readiness` path answers 200, or, with none, once it accepts a TCP connection on its port; none when it is off ([Apps](#apps)) |
 | database | a database on the checkout's one Postgres container for the environment, `postgres:16-alpine` unless `postgresImage` names another, or `pgvector/pgvector:0.8.7-pg16` when a DB service of the stack has a vector column (D84); for a DB schema that lists `sqlite` first, a SQLite file, `<schemas-root>/.superschematic/local/<stack>/<environment>/databases/<database>.sqlite` |
 | bucket | a bucket on the checkout's one fake-gcs-server container for the environment, `fsouza/fake-gcs-server:1.56.1` unless `storageImage` names another; with `platform: "local.directory"`, a directory `<state directory>/buckets/<bucket>` ([In a directory](/superschematic/guides/buckets/#in-a-directory)) |
@@ -1631,6 +1631,32 @@ address, `OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318`, before
 metrics and logs; without it, none starts an exporter.
 [Traces](/superschematic/guides/traces/) shows a collector to run and what
 each deployable sends.
+
+### Follow your edits
+
+```sh
+superschematic stack dev --watch schemas/services/shop-stack
+```
+
+With `--watch`, `stack dev` applies each edit while the environment runs.
+Save an implementation, and dev builds it and restarts its server; save a
+schema, and dev checks it, generates what depends on it, migrates the
+databases and restarts the servers whose code changed. The rest keeps
+running, and so does everything when the edit does not compile. Each edit
+ends in one line that says what it did:
+
+```
+13:03:32 changed: schemas/services/shop-db/src/shop.schema.ts; migrated shop-db; restarted shop-api; kept 3 (4.7s)
+```
+
+A migration that deletes data, such as a dropped column's, is held: the
+environment runs on with its data, and dev names the column. So is one
+that the rows of a table may refuse, such as a new required column's, which
+always fails on a table with rows: make the field optional, or give it a
+default. Change or undo a held edit, or start `stack dev` again, which
+applies it, or does not start when a row refuses it. The
+[CLI reference](/superschematic/reference/cli/#stack-dev---watch) says what
+is watched, and what becomes of a server an edit breaks.
 
 ### TypeScript on workerd
 

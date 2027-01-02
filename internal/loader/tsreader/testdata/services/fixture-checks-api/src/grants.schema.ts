@@ -1,5 +1,5 @@
-import { Identity, Temporal } from "superscalar";
-import { Nullable, check, source, virtual } from "@superschematic/schema";
+import { Generic, Identity, Temporal } from "superscalar";
+import { Nullable, Secret, check, source, virtual } from "@superschematic/schema";
 import { Authenticated, HttpMethod, rest } from "@superschematic/api";
 import { Grant, GrantScope } from "@schemas/fixture-checks-db";
 
@@ -31,6 +31,15 @@ export abstract class CreateGrantInput {
   // No column of the table holds it.
   @virtual
   reason?: string;
+}
+
+// What a caller sends to prove a grant: the table's check about its proof.
+@source(Grant)
+export abstract class ProveGrantInput {
+  createdFor: Temporal.DateTime;
+  token: Nullable<Secret<string>>;
+  extra: Nullable<Generic.JSON>;
+  tags: Nullable<string[]>;
 }
 
 export class Grants extends Authenticated {

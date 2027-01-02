@@ -9,6 +9,7 @@
 
 pub mod hosts;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -44,6 +45,25 @@ pub fn testdata() -> PathBuf {
 pub fn descriptor() -> String {
     std::fs::read_to_string(testdata().join("fixture/recipe.json"))
         .expect("read the fixture's descriptor")
+}
+
+/// The fixture's descriptor with the columns a scenario declares beside the
+/// fixture's, by kind, each with its value class.
+pub fn descriptor_with(columns: &BTreeMap<String, BTreeMap<String, String>>) -> String {
+    let mut descriptor: serde_json::Value =
+        serde_json::from_str(&descriptor()).expect("read the fixture's descriptor");
+    for (name, added) in columns {
+        let kind = descriptor["kinds"]
+            .as_array_mut()
+            .expect("the descriptor's kinds")
+            .iter_mut()
+            .find(|kind| kind["kind"] == name.as_str())
+            .unwrap_or_else(|| panic!("columns of unknown kind {name:?}"));
+        for (column, class) in added {
+            kind["columns"][column] = json!(class);
+        }
+    }
+    descriptor.to_string()
 }
 
 /// The database the tests run against, or `None`, having said why, when
@@ -215,9 +235,14 @@ impl Drop for Schema {
 
 /// The fixture's adapter.
 pub fn adapter() -> Arc<postgres::Adapter> {
+    adapter_of(&descriptor())
+}
+
+/// The adapter of the graph `descriptor` describes.
+pub fn adapter_of(descriptor: &str) -> Arc<postgres::Adapter> {
     Arc::new(
-        postgres::Adapter::new(&descriptor(), postgres::Options::default())
-            .expect("the fixture's adapter"),
+        postgres::Adapter::new(descriptor, postgres::Options::default())
+            .expect("the descriptor's adapter"),
     )
 }
 

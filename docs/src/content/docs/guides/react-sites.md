@@ -64,14 +64,21 @@ export abstract class Desk {}
 ## Use Vite
 
 The site's code is a package at `web/desk-web`. The first build writes a
-small one; replace it with this, and keep `config.generated.ts`, which
-every build writes:
+small one; replace its `package.json` with this, and keep
+`config.generated.ts`, which every build writes, the scaffold's
+`bunfig.toml`, and its `overrides` if it wrote any:
 
 ```json
 {
   "name": "@acme/desk-web-site",
   "private": true,
   "type": "module",
+  "packageManager": "bun@1.4.2",
+  "workspaces": [
+    "../../schemas/dist/types/typescript/*",
+    "../../schemas/dist/sdk/typescript/*",
+    "../../schemas/dist/ui/typescript/*"
+  ],
   "scripts": {
     "build": "tsc --noEmit && vite build",
     "dev": "vite --port ${PORT:-5173} --strictPort"
@@ -90,23 +97,22 @@ The dev server must listen on `PORT`, which `stack dev` picks. Leave
 `server.proxy` out of `vite.config.ts`: `stack dev` already serves Vite
 and the API on one address, the one it prints.
 
-## Install from schemas/dist
+## Add a package or a component
 
-The Bun workspace's root is `schemas/dist/package.json`. It is beside
-`web/desk-web` and not above it, so Bun run inside the site does not find
-it: `bun add` fails, and so does `bunx shadcn add`, which runs it.
-
-Write a dependency in the site's `package.json`, then install from the
-root and commit its lockfile:
+Run `bun add`, or the shadcn CLI, in the site. Then install from the
+Bun workspace's root, `schemas/dist`, and commit its lockfile:
 
 ```sh
-cd schemas/dist && bun install
+cd web/desk-web && bunx shadcn@latest add popover
+cd ../../schemas/dist && bun install
 git add bun.lock
 ```
 
-For a shadcn component, list what it needs first, and let the CLI write
-the files last
-([the three steps](/superschematic/guides/static-sites/#add-a-dependency-or-a-shadcn-component)).
+The root is beside `web/desk-web` and not above it, where Bun would look
+for it. `workspaces` in the site's `package.json` is what lets Bun find the
+SDK there, and the scaffold's `bunfig.toml` keeps it from writing a second
+lockfile. [Static sites](/superschematic/guides/static-sites/#add-a-dependency-or-a-shadcn-component)
+says what each line is for, and what to add to a site without them.
 
 ## Use a directory you already have
 
@@ -125,6 +131,9 @@ so that `workspace:*` still links the SDK as each build writes it:
 [implementation_paths]
 typescript_packages = ["apps/console"]
 ```
+
+The build scaffolds nothing there, so give it the `packageManager`,
+`workspaces` and `bunfig.toml` above yourself.
 
 Then build the client with the API's address yourself:
 `new DeskApiSDK({ baseUrl, credentials: "include" })`. The API must

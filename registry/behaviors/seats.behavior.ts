@@ -34,6 +34,12 @@ interface SeatsConfig {
      * never displaced, and cannot leave the seat while the field holds them.
      */
     fromField?: Named;
+    /**
+     * When true, only a subject seated in the seat acquires the row's lease
+     * while the seat seats anyone; an empty seat lets anyone acquire it. Who
+     * holds a lease already keeps it. Needs Lease on the table.
+     */
+    acquireOnly?: boolean;
   }>, { minProperties: 1 }>;
 }
 
@@ -124,6 +130,11 @@ enum SeatsVeto {
    * field.
    */
   held_by_field,
+  /**
+   * Lease's acquire by a caller not seated in a seat that is acquireOnly and
+   * seats someone; details give the seat.
+   */
+  seated_by_another,
 }
 
 /**
@@ -132,7 +143,8 @@ enum SeatsVeto {
  * holds without a permission. A seat may cap how many it holds (max), and a
  * take of a full seat is refused, or unseats the subject seated longest
  * (onFull). A seat may seat the subject an own field holds (fromField), who
- * counts in it and cannot leave it while the field holds them. A Workflow
+ * counts in it and cannot leave it while the field holds them. A seat may
+ * keep the row's lease for the subjects seated in it (acquireOnly). A Workflow
  * transition's by and a StateRules state's by name a seat as seat:<name>,
  * which a caller seated in it passes. The behaviors' core alone implements
  * it, on a table; no engine type composes it.

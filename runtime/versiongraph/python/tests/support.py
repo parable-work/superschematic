@@ -5,10 +5,11 @@ The tests that need Postgres skip without
 SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL; make
 versiongraph-scenarios-python fails without it."""
 
+import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Callable, Iterator, List
+from typing import Any, Callable, Iterator, List, Mapping
 
 import pytest
 
@@ -23,6 +24,19 @@ FIXTURE = TESTDATA / "fixture"
 DESCRIPTOR = (FIXTURE / "recipe.json").read_text(encoding="utf-8")
 """The scenarios' graph descriptor, fixture-version-graph-db's Recipe graph,
 as JSON text."""
+
+
+def descriptor_with(columns: Mapping[str, Mapping[str, str]]) -> str:
+    """The fixture's descriptor with the columns a scenario declares beside
+    the fixture's, by kind, each with its value class."""
+    descriptor = json.loads(DESCRIPTOR)
+    kinds = {k["kind"]: k for k in descriptor["kinds"]}
+    for kind, added in columns.items():
+        if kind not in kinds:
+            raise AssertionError(f"columns of unknown kind {kind!r}")
+        kinds[kind]["columns"].update(added)
+    return json.dumps(descriptor)
+
 
 CREATE_SQL = (FIXTURE / "create.sql").read_text(encoding="utf-8")
 """The fixture's Postgres DDL."""

@@ -3,8 +3,10 @@
 //! its own, which that row's validation, guards and after-change hooks meet
 //! as a caller's update; the write held to the version the row was read at;
 //! a patch that changes nothing; a guard's veto, a validation's refusal and
-//! a field anchor's field, each undone; a row that is not there; and the
-//! defects of a patch that is no object and of a read-only operation.
+//! a field anchor's field, each undone; two updates run as one
+//! (`Cx::together`, #1253), a refusal of the second undoing the first; a row
+//! that is not there; and the defects of a patch that is no object and of a
+//! read-only operation.
 
 use std::collections::BTreeMap;
 
@@ -23,6 +25,9 @@ const NOW: i64 = 1_000_000;
 // Mover: writes the own fields of a row, its own or another, through
 // update_on. `move` passes a refusal on, `tryMove` goes on past one and
 // answers its code, and `peek`, which does not write, tries all the same.
+// `tryBoth` makes `first`, a patch of its own row, and the other as one, and
+// goes on past a refusal as `tryMove` does; with no `together` it makes them
+// one by one.
 struct Mover;
 
 impl Behavior for Mover {
@@ -30,8 +35,10 @@ impl Behavior for Mover {
 
     fn declaration(&self) -> Declaration {
         Declaration::new("Mover")
+            .field("moves")
             .operation("move", true)
             .operation("tryMove", true)
+            .operation("tryBoth", true)
             .operation("peek", false)
     }
 
@@ -44,9 +51,21 @@ impl Behavior for Mover {
         let type_name = text("type").unwrap_or_else(|| cx.type_name().to_owned());
         let key = text("key").unwrap_or_else(|| cx.key().unwrap_or_default().to_owned());
         let patch = params.get("patch").cloned().unwrap_or(Value::Null);
-        match cx.update_on(&type_name, &key, &patch) {
+        let both = || {
+            if let Some(first) = params.get("first") {
+                cx.set("moves", 1)?;
+                cx.update_on(cx.type_name(), cx.key().unwrap_or_default(), first)?;
+            }
+            cx.update_on(&type_name, &key, &patch)
+        };
+        let done = if params.get("together") == Some(&Value::Bool(true)) {
+            cx.together(both)
+        } else {
+            both()
+        };
+        match done {
             Ok(changed) => Ok(json!({ "changed": changed })),
-            Err(stop) if name == "tryMove" && stop.is_refusal() => {
+            Err(stop) if name.starts_with("try") && stop.is_refusal() => {
                 let code = stop.refusal().map(|refusal| refusal.code.as_str());
                 Ok(json!({ "refused": code }))
             }
@@ -379,6 +398,48 @@ fn a_guard_of_the_rows_type_vetoes_an_update_on() {
     assert_eq!(tried.result, json!({"refused": "vetoed"}));
     assert_eq!(tried.rows.len(), 1);
     assert_eq!(tried.rows[0].row(), RowRef::new("Order", Some("o1")));
+}
+
+/// Writes made together stand or fall as one (#1253): the second refused,
+/// the first is undone with the use's own state, and the hook goes on; not
+/// refused, both are written. Made one by one, the first stands.
+#[test]
+fn updates_made_together_are_undone_together() {
+    let both = |together: bool| {
+        call(
+            "tryBoth",
+            json!({
+                "first": {"title": "Bench"}, "together": together,
+                "type": "Note", "key": "n1", "patch": {"title": "Final"}
+            }),
+        )
+    };
+    let refused = json!({"refused": "vetoed"});
+    let mut memory = fresh(true);
+    let undone = changed(core().drive(&order(), &both(true), &mut memory));
+    assert_eq!(undone.result, refused);
+    assert_eq!(
+        undone.rows,
+        [RowWrite::Update {
+            whole: Vec::new(),
+            type_name: "Order".into(),
+            key: "o1".into(),
+            expected_version: 3,
+            own: Map::new(),
+            owned: BTreeMap::new(),
+        }]
+    );
+    let apart = changed(core().drive(&order(), &both(false), &mut memory));
+    assert_eq!(apart.result, refused);
+    assert_eq!(apart.rows.len(), 1);
+    let RowWrite::Update { own, .. } = &apart.rows[0] else {
+        panic!("{:?}", apart.rows)
+    };
+    assert_eq!(own, &object(json!({"title": "Bench"})));
+    let mut memory = fresh(false);
+    let written = changed(core().drive(&order(), &both(true), &mut memory));
+    assert_eq!(written.result, json!({"changed": true}));
+    assert_eq!(written.rows.len(), 2);
 }
 
 /// The row's validation refuses the fields the patch would leave, and a

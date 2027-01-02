@@ -39,6 +39,9 @@
 //! `core-revisions-fold` (#1360) reads a history a page at a time, from
 //! either end and without its data, writes one row of a sub-table over, and
 //! deletes those `keep` no longer keeps.
+//! `core-leased-rows` (#1260) takes the lease of a row an acquireOnly seat
+//! is taken in, and runs the deadline of a use exemptCallers names on a row
+//! another principal holds, with the named state its transition writes.
 //! `core-fulfillment` prices a claim at a date boundary, offers a released
 //! unit to the next claimant, then reconciles a lost shipment response.
 
@@ -76,6 +79,13 @@ const ORDERED_FLOOR: usize = 63;
 /// (#1360): the 8 define and publish checks, four of them refused, and the
 /// 35 commands. The 10 left out are the opens and the reads of the host's.
 const TREE_FLOOR: usize = 43;
+
+/// The steps `core-leased-rows.transcript.json` holds, of
+/// `core-leased-rows.json`'s 64 (#1260): the 15 define and publish checks,
+/// three of them refused, and 41 commands, the two deadlines that move a row
+/// past its holder among them. The 8 left out are the opens and three reads
+/// of the host's.
+const LEASED_ROWS_FLOOR: usize = 56;
 
 /// The steps `core-revisions-fold.transcript.json` holds, of
 /// `core-revisions-fold.json`'s 60 (#1360): the 4 define and publish checks
@@ -532,16 +542,17 @@ const TIMERS_WRITE_FLOOR: usize = 35;
 /// reads of rows. An adapter's replay holds its own count to this one.
 const WORKFLOW_NAMED_FLOOR: usize = 37;
 /// The steps `core-reactions-set.transcript.json` holds, of the
-/// hand-written `core-reactions-set.json`'s 98 (#818): its 27 define and
-/// publish checks, ten of them defines the core refuses, and its 69
-/// commands: the 37 creates, transitions and one update, each holding its
-/// row's version after the step, and the 32 changes its runDues ran, each a
+/// hand-written `core-reactions-set.json`'s 127 (#818): its 31 define and
+/// publish checks, ten of them defines the core refuses, and its 93
+/// commands: the 51 creates, transitions and two updates, each holding its
+/// row's version after the step, and the 42 changes its runDues ran, each a
 /// command of its own, a rule's set among them writing another type's row,
 /// or each of the rows of another type that point at it (each), in the
-/// change command of the row it heard; none is a repeat. The 21 left out
-/// are the opens and the reads of rows. An adapter's replay holds its own
-/// count to this one.
-const REACTIONS_SET_FLOOR: usize = 96;
+/// change command of the row it heard, and a rule's set and move as one
+/// write of a row (#1253); none is a repeat. The 27 left out are the opens
+/// and the reads of rows. An adapter's replay holds its own count to this
+/// one.
+const REACTIONS_SET_FLOOR: usize = 124;
 
 #[test]
 fn the_checked_in_transcripts_are_what_the_writer_writes() {
@@ -649,6 +660,7 @@ fn the_hand_written_transcripts_are_what_the_writer_writes() {
         ("core-ordered", ORDERED_FLOOR, false),
         ("core-tree", TREE_FLOOR, false),
         ("core-revisions-fold", REVISIONS_FOLD_FLOOR, false),
+        ("core-leased-rows", LEASED_ROWS_FLOOR, false),
     ] {
         let written = written(name, &hand_written_path(name), &hand_written_transcript);
         let mut repeats = 0;

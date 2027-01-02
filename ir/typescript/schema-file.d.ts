@@ -660,6 +660,37 @@ export interface FilterField {
   typeRef?: TypeRef;
 }
 
+export interface GraphEpochDrop {
+  column: string;
+}
+
+export interface GraphEpochFill {
+  column: string;
+  value: unknown;
+}
+
+export interface GraphEpochMap {
+  column: string;
+  values: unknown[][];
+}
+
+export interface GraphEpochRename {
+  from: string;
+  to: string;
+}
+
+export interface GraphEpochStep {
+  epoch: number;
+  kinds: { [key: string]: GraphEpochTransform[] };
+}
+
+export interface GraphEpochTransform {
+  drop?: GraphEpochDrop;
+  fill?: GraphEpochFill;
+  map?: GraphEpochMap;
+  rename?: GraphEpochRename;
+}
+
 export interface GraphMemberConfig {
   conflictGroups?: { [key: string]: string[] };
   conflictUnit?: 'member';
@@ -1758,6 +1789,7 @@ export interface UserTrait {
 export interface VersionGraphConfig {
   enqueueOnCommit?: string;
   enqueueOnRelease?: string;
+  epochs?: GraphEpochStep[];
   name?: string;
   receipts?: DecisionReceiptsConfig;
   schemaEpoch?: number;

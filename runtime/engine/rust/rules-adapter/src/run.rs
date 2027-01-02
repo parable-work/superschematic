@@ -1760,12 +1760,29 @@ async fn answer_of<S: Store>(
             tables,
             after,
             limit,
+        }
+        | ReadRequest::RowsAsCaller {
+            type_name,
+            equal,
+            tables,
+            after,
+            limit,
         } => {
             let Some(table) = layout.table(type_name) else {
                 return Ok((Answer::Linked(LinkedRows::default()), None));
             };
-            let (page, raw_sub_rows) =
-                read_rows(store, table, equal, tables, after.as_deref(), *limit).await?;
+            let whose = rows_of_whom(request);
+            let (page, raw_sub_rows) = read_rows(
+                host,
+                store,
+                table,
+                whose,
+                equal,
+                tables,
+                after.as_deref(),
+                *limit,
+            )
+            .await?;
             let capture = if raw_sub_rows.is_empty() {
                 None
             } else {
@@ -1875,6 +1892,9 @@ enum Whose {
     Anyones,
     /// The rows the command's caller may read.
     Readable,
+    /// The rows the command's caller may read, in a read across a table
+    /// (#1260).
+    Ranged,
     /// The rows the command's caller may write.
     Writable,
 }
@@ -1889,25 +1909,32 @@ impl Whose {
     }
 }
 
+/// Whose rows a read across a table answers: the caller's for
+/// [`ReadRequest::RowsAsCaller`] (#1260), every one for [`ReadRequest::Rows`].
+fn rows_of_whom(request: &ReadRequest) -> Whose {
+    match request {
+        ReadRequest::RowsAsCaller { .. } => Whose::Ranged,
+        _ => Whose::Anyones,
+    }
+}
+
 /// The conditions that keep a read of a table to the rows of `whose`, by
-/// the host's read or write filter, their values bound after the ones the
-/// binder holds. A host with neither keeps every row.
+/// the host's read, rows or write filter, their values bound after the ones
+/// the binder holds. A host with none keeps every row.
 fn caller_conditions(
     host: &Host<'_>,
     table: &Table,
     whose: Whose,
     binder: &mut Binder,
 ) -> Result<Vec<String>, Error> {
-    if whose == Whose::Anyones {
-        return Ok(Vec::new());
+    let (type_name, offset) = (&table.type_name, binder.values.len());
+    let (conditions, values) = match whose {
+        Whose::Anyones => return Ok(Vec::new()),
+        Whose::Readable => host.caller_filter(type_name, offset, false),
+        Whose::Ranged => host.rows_filter(type_name, offset),
+        Whose::Writable => host.caller_filter(type_name, offset, true),
     }
-    let (conditions, values) = host
-        .caller_filter(
-            &table.type_name,
-            binder.values.len(),
-            whose == Whose::Writable,
-        )
-        .map_err(internal)?;
+    .map_err(internal)?;
     binder.values.extend(values.iter().map(Bind::of_json));
     Ok(conditions
         .into_iter()
@@ -2361,13 +2388,15 @@ async fn read_page<S: Store>(
 }
 
 /// One page of a table's live rows (D104), what a rule over a table's rows
-/// reads (Pool's pick): each own field `equal` names held to its value,
+/// reads: each own field `equal` names held to its value,
 /// bound as the field's column binds a command's value of it (a UUID in
 /// either form as its column's), or to no value for a null; in the key
 /// column's order, after the key `after` when given, at most `limit`, each
 /// read as a row read reads it, and whether more follow; and with each row
 /// the rows of each sub-table `tables` names, by use id and then the
-/// table's declared name, an empty list for a row that has none. Equality
+/// table's declared name, an empty list for a row that has none. Of
+/// `whose` rows: the host's rows filter keeps a read as the caller (Pool's
+/// pick, #1260) to the caller's before the page is cut. Equality
 /// over own columns is the only rule the adapter learns: the core checks
 /// it again and applies every other. A UUID field's value that is no UUID,
 /// which no column of it can hold, matches no row. A field the table has
@@ -2407,6 +2436,32 @@ fn equal_conditions(
             conditions.push(format!("{} = {at}", quote(&column.column)));
         }
     }
+    Ok(Some(conditions))
+}
+
+/// The conditions a read across a table keeps its rows by: `equal`'s, a
+/// soft-deletable table's live rows, the key after `after` when given, and
+/// for the caller's rows the host's rows filter's (#1260). `None` when no
+/// row can hold a value `equal` names.
+fn rows_conditions(
+    host: &Host<'_>,
+    table: &Table,
+    whose: Whose,
+    equal: &Map<String, Value>,
+    after: Option<&str>,
+    binder: &mut Binder,
+) -> Result<Option<Vec<String>>, Error> {
+    let Some(mut conditions) = equal_conditions(table, equal, binder)? else {
+        return Ok(None);
+    };
+    if let Some(live) = &table.live {
+        conditions.push(format!("{} IS NULL", quote(&live.column)));
+    }
+    if let Some(after) = after {
+        let at = binder.bind(key_value(table, after)?);
+        conditions.push(format!("{} > {at}", quote(&table.key.column)));
+    }
+    conditions.extend(caller_conditions(host, table, whose, binder)?);
     Ok(Some(conditions))
 }
 
@@ -2543,9 +2598,12 @@ fn neighbor_fence(
     ))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn read_rows<S: Store>(
+    host: &Host<'_>,
     store: &S,
     table: &Table,
+    whose: Whose,
     equal: &Map<String, Value>,
     tables: &[TableRef],
     after: Option<&str>,
@@ -2557,16 +2615,9 @@ async fn read_rows<S: Store>(
         .collect::<Result<Vec<_>, Error>>()?;
     let dialect = store.dialect();
     let mut binder = Binder::new(dialect);
-    let Some(mut conditions) = equal_conditions(table, equal, &mut binder)? else {
+    let Some(conditions) = rows_conditions(host, table, whose, equal, after, &mut binder)? else {
         return Ok((LinkedRows::default(), HashMap::new()));
     };
-    if let Some(live) = &table.live {
-        conditions.push(format!("{} IS NULL", quote(&live.column)));
-    }
-    if let Some(after) = after {
-        let at = binder.bind(key_value(table, after)?);
-        conditions.push(format!("{} > {at}", quote(&table.key.column)));
-    }
     let condition = if conditions.is_empty() {
         String::new()
     } else {
@@ -3218,6 +3269,13 @@ fn fences_of<S: Store>(
                     tables,
                     after,
                     ..
+                }
+                | ReadRequest::RowsAsCaller {
+                    type_name,
+                    equal,
+                    tables,
+                    after,
+                    ..
                 },
                 Answer::Linked(page),
             ) => {
@@ -3225,41 +3283,19 @@ fn fences_of<S: Store>(
                     continue;
                 };
                 let mut binder = Binder::new(dialect);
-                let mut conditions = Vec::new();
-                let mut impossible = false;
-                for (field, value) in equal {
-                    let Some(column) = table.own.iter().find(|column| column.field == *field)
-                    else {
-                        return Err(internal(format!(
-                            "{} has no own field {field} in the behaviors' layout",
-                            table.type_name
-                        ))
-                        .into());
-                    };
-                    if value.is_null() {
-                        conditions.push(format!("{} IS NULL", quote(&column.column)));
-                    } else if UUID_TYPES.contains(&column.type_name.as_str())
-                        && !value
-                            .as_str()
-                            .is_some_and(|text| uuid_value(text).is_some())
-                    {
-                        impossible = true;
-                        break;
-                    } else {
-                        let at = binder.bind(to_column(value, column, table)?);
-                        conditions.push(format!("{} = {at}", quote(&column.column)));
-                    }
-                }
-                if impossible {
+                // The page is checked among the rows it was read among, the
+                // caller's for a read as the caller.
+                let Some(conditions) = rows_conditions(
+                    host,
+                    table,
+                    rows_of_whom(request),
+                    equal,
+                    after.as_deref(),
+                    &mut binder,
+                )?
+                else {
                     continue;
-                }
-                if let Some(live) = &table.live {
-                    conditions.push(format!("{} IS NULL", quote(&live.column)));
-                }
-                if let Some(after) = after {
-                    let at = binder.bind(key_value(table, after)?);
-                    conditions.push(format!("{} > {at}", quote(&table.key.column)));
-                }
+                };
                 fences.extend(page_fences(
                     dialect,
                     table,

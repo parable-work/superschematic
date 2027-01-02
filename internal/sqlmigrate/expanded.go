@@ -241,22 +241,24 @@ func (d *differ) renamedView(v *View) *View {
 // model's for the columns contract drops, renamed as expand renames them.
 // A graph keeps the previous model's schema epoch: commits made before the
 // plan ran hash rows of the previous shape, and the history hazards of the
-// contract's drops compare that epoch with the new one.
+// contract's drops compare that epoch with the new one. Its epoch steps are
+// the new model's, which expand has reported where they change behind that
+// epoch.
 func (d *differ) expandedGraphs() []*Graph {
 	var out []*Graph
 	graphs := map[string]*Graph{}
 	members := map[string]*GraphMember{} // graph/table
-	member := func(name string, epoch int, table string) *GraphMember {
-		g := graphs[name]
+	member := func(of *Graph, table string) *GraphMember {
+		g := graphs[of.Name]
 		if g == nil {
-			g = &Graph{Name: name, SchemaEpoch: epoch}
-			graphs[name] = g
+			g = &Graph{Name: of.Name, SchemaEpoch: of.SchemaEpoch, EpochSteps: of.EpochSteps}
+			graphs[of.Name] = g
 			out = append(out, g)
 		}
-		m := members[name+"/"+table]
+		m := members[of.Name+"/"+table]
 		if m == nil {
 			m = &GraphMember{Table: table}
-			members[name+"/"+table] = m
+			members[of.Name+"/"+table] = m
 			g.Members = append(g.Members, m)
 		}
 		return m
@@ -265,7 +267,7 @@ func (d *differ) expandedGraphs() []*Graph {
 		for _, fm := range g.Members {
 			table := d.renames.table(fm.Table)
 			tt := d.toTables[table]
-			m := member(g.Name, g.SchemaEpoch, table)
+			m := member(g, table)
 			for _, col := range d.renamedColumns(fm.Table, fm.Content) {
 				if tt == nil || columnNamed(tt, col) == nil {
 					m.Content = append(m.Content, col)
@@ -275,8 +277,11 @@ func (d *differ) expandedGraphs() []*Graph {
 	}
 	for _, g := range d.to.Graphs {
 		for _, tm := range g.Members {
-			m := member(g.Name, g.SchemaEpoch, tm.Table)
+			m := member(g, tm.Table)
 			m.Content = append(m.Content, tm.Content...)
+		}
+		if out := graphs[g.Name]; out != nil {
+			out.EpochSteps = g.EpochSteps
 		}
 	}
 	for _, m := range members {

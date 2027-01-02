@@ -899,6 +899,28 @@ impl<'a> ConfigTarget<'a> {
     }
 }
 
+/// A call of an operation on a row, as [`GuardRequest::call`] gives it: the
+/// operation and who called it, as its own guards are told them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OperationCall<'a> {
+    /// The use whose operation it is.
+    pub use_id: &'a str,
+    /// That use's behavior.
+    pub behavior: &'a str,
+    pub operation: &'a str,
+    /// The use whose code made the call; `None` for a caller's.
+    pub caller: Option<&'a str>,
+    /// The type of the calling use's row, for a `call_on()` from another
+    /// row.
+    pub caller_type: Option<&'a str>,
+    /// Whether a deadline's handler made the call itself.
+    pub fired: bool,
+    /// Whether the calling use made it as the command's caller's own
+    /// request.
+    pub as_caller: bool,
+}
+
 /// What a guard is asked to allow. The row before the change is the
 /// view's state; for a create, the new row's own fields.
 #[derive(Clone, Debug, PartialEq)]
@@ -919,6 +941,9 @@ pub enum GuardRequest<'a> {
         /// that lets its own handler write a field it refuses a caller
         /// reads (Workflow's named state, #817).
         writer: Option<&'a str>,
+        /// The call of the operation whose handler wrote the patch, set
+        /// where `writer` is: what [`GuardRequest::call`] answers.
+        call: Option<OperationCall<'a>>,
     },
     /// The delete of the command's row, or of a row it takes along
     /// ([`Behavior::along`]).
@@ -999,6 +1024,40 @@ impl<'a> GuardRequest<'a> {
                 params,
                 ..
             } if *asked == use_id && *name == operation => Some(params),
+            _ => None,
+        }
+    }
+
+    /// The call of an operation the request comes from: an operation's own,
+    /// and for an update its handler makes of the row's own fields
+    /// ([`crate::Cx::update`]) the call that handler runs for, so a guard
+    /// that lets an operation through holds what the operation writes by
+    /// the same rule (Lease's exemptions, #1260). It is that one call and
+    /// none around it: what a call the handler makes in turn writes comes
+    /// from that call. `None` for a caller's update, one of
+    /// [`crate::Cx::update_on`], which runs as a caller's, and any other
+    /// request.
+    pub fn call(&self) -> Option<OperationCall<'a>> {
+        match *self {
+            GuardRequest::Operation {
+                use_id,
+                behavior,
+                operation,
+                caller,
+                caller_type,
+                fired,
+                as_caller,
+                ..
+            } => Some(OperationCall {
+                use_id,
+                behavior,
+                operation,
+                caller,
+                caller_type,
+                fired,
+                as_caller,
+            }),
+            GuardRequest::Update { call, .. } => call,
             _ => None,
         }
     }

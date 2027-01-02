@@ -110,7 +110,8 @@ type FieldSpec struct {
 	Required bool `json:"required,omitempty"`
 	// Structured is true for a field whose every value is an object or a
 	// list, which a store may keep, and its adapter give, as its JSON text;
-	// given for the types of a schema with formulas (#1314).
+	// given for the types of a schema with formulas (#1314) and for the
+	// fields a Retries names (#1260).
 	Structured bool `json:"structured,omitempty"`
 	// Secret is true for a Secret<T> field, which no operation's result
 	// holds: Revisions leaves its value out of a revision and a proposal.
@@ -577,8 +578,16 @@ const (
 	// ReadKindRows is the live rows of a type (D104), each own field Equal
 	// names holding its value, each row with the sub-table rows Tables
 	// names, answered as a linked read is: what a rule over a table's rows
-	// reads (Pool's pick).
+	// reads (Ordered's arrange).
 	ReadKindRows ReadKind = "rows"
+	// ReadKindRowsAsCaller is the rows a ReadKindRows read of the same
+	// members asks for, those the command's caller may read alone
+	// (Host.RowsFilter, or Host.ReadFilter without one, #1260), kept before
+	// the page is cut: what an operation of the table reads to answer its
+	// caller one of its rows (Pool's pick). It is a kind of its own, so an
+	// adapter that does not know it refuses the command and never answers
+	// every row.
+	ReadKindRowsAsCaller ReadKind = "rowsAsCaller"
 	// ReadKindNeighbor is the live row of a type next before or after Value
 	// in the order of use UseID's owned field Field (#1316), answered as a
 	// linked read is, with one row or none: among the rows whose own fields
@@ -765,7 +774,7 @@ func (r ReadRequest) MarshalJSON() ([]byte, error) {
 			After *string         `json:"after,omitempty"`
 			Limit int             `json:"limit"`
 		}{r.Kind, r.Type, r.UseID, r.Field, value, after, r.Limit})
-	case ReadKindRows:
+	case ReadKindRows, ReadKindRowsAsCaller:
 		return json.Marshal(struct {
 			Kind   ReadKind                   `json:"kind"`
 			Type   string                     `json:"type"`

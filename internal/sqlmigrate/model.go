@@ -422,7 +422,7 @@ func sameRowCheck(a, b *sqlutil.RowCheck) bool {
 		return a == b
 	}
 	for name, how := range a.Columns {
-		if other, both := b.Columns[name]; both && other.Kind != how.Kind {
+		if other, both := b.Columns[name]; both && !how.ComparesAs(other) {
 			return false // One text, and another comparison.
 		}
 	}
@@ -695,6 +695,16 @@ type Graph struct {
 	// columns a commit hashes and merges (D17), so not the audit fields,
 	// the graph's own columns or an excluded conflict unit.
 	Members []*GraphMember `json:"members"`
+	// EpochSteps are the steps the schema declares for the graph
+	// (@versionGraph epochs, #1254), as its engines read them. A graph that
+	// declares none has no such member, so its model keeps its hash.
+	EpochSteps []ir.GraphEpochStep `json:"epochSteps,omitempty"`
+
+	// epochUnknown marks a graph of a model read from a database, which
+	// records no schema epoch: SchemaEpoch and EpochSteps are those of the
+	// schema it is read against. It is in no document, so a recorded model
+	// keeps its hash.
+	epochUnknown bool
 }
 
 // GraphMember is one member table of a version graph.

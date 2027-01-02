@@ -2,8 +2,11 @@ package sqlmigrate
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/parable-work/superschematic/internal/generator/graphdesc"
 )
 
 // The shared hazards: the diff computes destructive, compat,
@@ -93,7 +96,8 @@ func (d *differ) breaksReaders(c *change, table, column, verb string) {
 
 // graphContent adds a history hazard to c when it changes a content column
 // of a version graph member: before is the column in the previous model
-// (nil for an add), after in the new one (nil for a drop).
+// (nil for an add), after in the new one (nil for a drop). Its reason says
+// which epoch step reads the older commits.
 func (d *differ) graphContent(c *change, ft *Table, before *Column, tt *Table, after *Column) {
 	fromGraph, fromContent := graphOf(d.from, ft)
 	toGraph, toContent := graphOf(d.to, tt)
@@ -104,6 +108,7 @@ func (d *differ) graphContent(c *change, ft *Table, before *Column, tt *Table, a
 	case after != nil && toContent[after.Name]:
 		field = fieldOf(tt, after)
 	default:
+		d.graphHistory(c, ft, before, tt, after)
 		return
 	}
 	graph := toGraph
@@ -111,8 +116,65 @@ func (d *differ) graphContent(c *change, ft *Table, before *Column, tt *Table, a
 		graph = fromGraph
 	}
 	c.addHazard(HazardHistory, "", fmt.Sprintf(
-		"%s is content of version graph %s: commits made before this change hash and merge rows of the old shape. %s",
-		field, graph.Name, epochNote(fromGraph, toGraph)))
+		"%s is content of version graph %s: commits made before this change hash and merge rows of the old shape. %s%s",
+		field, graph.Name, epochNote(fromGraph, toGraph), d.epochStepNote(fromGraph, toGraph, tt, before, after)))
+}
+
+// graphHistory adds a history hazard to c when it drops or renames a column
+// of a version graph member that is not content: an audit field, an excluded
+// conflict unit, the tenant column or a role column, which the member's
+// history images hold as they hold content, so an older commit reads through
+// an epoch step that names it (#1254). The one no step helps with is the
+// rows' key. A column @versioned leaves out of history has no hazard.
+func (d *differ) graphHistory(c *change, ft *Table, before *Column, tt *Table, after *Column) {
+	fromGraph, _ := graphOf(d.from, ft)
+	toGraph, _ := graphOf(d.to, tt)
+	switch {
+	case fromGraph == nil || toGraph == nil || before == nil:
+		return
+	case after != nil && after.Name == before.Name:
+		return
+	case slices.Contains(ft.HistoryExclude, before.Name):
+		return
+	}
+	note := d.epochStepNote(fromGraph, toGraph, tt, before, after)
+	if ft.PrimaryKey != nil && slices.Contains(ft.PrimaryKey.Columns, before.Name) {
+		note = " It is the key of their rows, which no epoch step gives a new name, so they do not read."
+	}
+	c.addHazard(HazardHistory, "", fmt.Sprintf(
+		"%s is not content of version graph %s, but the history images of commits made before this change hold it. %s%s",
+		fieldOf(ft, before), toGraph.Name, epochNote(fromGraph, toGraph), note))
+}
+
+// graphRole reports whether column c of member table t is one of its graph's
+// role columns (D17), which no epoch step of t's version may name. A model
+// lists a member's content and not its roles, which a recorded model cannot
+// gain without a new hash, so they are told by what the compiler writes: the
+// primary key, the columns the expansion names, the author and the key to the
+// root's table, which the graph's refs name by root_id.
+func graphRole(m *Model, t *Table, c *Column) bool {
+	switch c.Name {
+	case graphdesc.EntityKeyColumn, graphdesc.RefColumn, graphdesc.TombstoneColumn, graphdesc.VersionColumn:
+		return true
+	}
+	if t.PrimaryKey != nil && slices.Contains(t.PrimaryKey.Columns, c.Name) || strings.HasSuffix(c.Origin, ".updatedBy") {
+		return true
+	}
+	references := func(t *Table, column string) string {
+		for _, key := range t.ForeignKeys {
+			if len(key.Columns) == 1 && key.Columns[0] == column {
+				return key.RefTable
+			}
+		}
+		return ""
+	}
+	target := references(t, c.Name)
+	if target == "" {
+		return false
+	}
+	refs := references(t, graphdesc.RefColumn)
+	i := slices.IndexFunc(m.Tables, func(t *Table) bool { return t.Name == refs })
+	return i >= 0 && references(m.Tables[i], "root_id") == target
 }
 
 // epochNote says whether a version graph's schemaEpoch rose between the
@@ -120,6 +182,8 @@ func (d *differ) graphContent(c *change, ft *Table, before *Column, tt *Table, a
 // model only.
 func epochNote(from, to *Graph) string {
 	switch {
+	case from != nil && from.epochUnknown:
+		return "The database does not say which schemaEpoch they were made at."
 	case from == nil:
 		return fmt.Sprintf("The graph's schemaEpoch stays %d.", to.SchemaEpoch)
 	case to == nil || to.SchemaEpoch == from.SchemaEpoch:
@@ -170,11 +234,11 @@ func (d *differ) retypeHazards(c *change, prevTable string, r *retype) {
 	case r.after.document:
 		// Text that becomes a RichText field (#1348): the cast parses it as
 		// JSON, and only the core's converter reads Markdown.
-		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+		c.mayFail(prevTable, fmt.Sprintf(
 			"%s, and %s becomes a RichText field, whose documents SQL cannot make from text: the cast fails on a value that is no JSON, as Markdown is, and keeps JSON that is no document, such as 12. Add the RichText field beside the text column and fill it with the converter instead, as \"From a Markdown column\" in the Rich text guide shows.",
 			change, field))
 	default:
-		c.addHazard(HazardDataDependent, "", fmt.Sprintf(
+		c.mayFail(prevTable, fmt.Sprintf(
 			"%s: the cast fails on a value %s cannot hold.", change, after))
 	}
 	if ft.History != "" && tt.History != "" {

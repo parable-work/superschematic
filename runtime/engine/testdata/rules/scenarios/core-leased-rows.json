@@ -1,0 +1,2068 @@
+{
+ "name": "core-leased-rows",
+ "description": "Who works on a leased row, #1260: an acquireOnly seat of Seats keeps the row's lease for the subjects seated in it, and a use Lease's exemptCallers names passes an active lease with what its deadline calls, and an exempt operation with the row's own fields it writes; with their define refusals. Cases written by hand in the recorded format, since no engine implements either. Each answer holds what the replayer compares: a record's id, data and behaviors, an operation's result, and a refusal whole, in the core's words.",
+ "source": "written by hand (#1260): runtime/engine/testdata/rules/scenarios/core-leased-rows.json",
+ "shared": {},
+ "scenarios": [
+  {
+   "name": "Seats beside Lease > an acquireOnly seat that seats anyone keeps the row's lease for the subjects seated in it, a field's among them; an empty one lets anyone acquire; a lease held already stays its holder's",
+   "behaviors": [
+    "Lease",
+    "Seats"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": [
+      "problems.assign"
+     ]
+    },
+    "ada": {
+     "subject": "ada",
+     "permissions": []
+    },
+    "bob": {
+     "subject": "bob",
+     "permissions": []
+    },
+    "carol": {
+     "subject": "carol",
+     "permissions": []
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded"
+      }
+     ],
+     "now": 1000000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Problem",
+       "types": {
+        "Problem": {
+         "name": "Problem",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "lead",
+           "typeRef": {
+            "name": "string"
+           }
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Lease",
+           "config": {}
+          },
+          {
+           "name": "Seats",
+           "config": {
+            "seats": {
+             "assignee": {
+              "max": 1,
+              "onFull": "refuse",
+              "assign": "problems.assign",
+              "acquireOnly": true
+             },
+             "leads": {
+              "fromField": "lead",
+              "acquireOnly": true
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Problem",
+      "version": null,
+      "instanceType": "Problem"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Problem"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Problem",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Problem",
+      {
+       "title": "Flaky"
+      },
+      {
+       "id": "p1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Problem",
+      "id": "p1",
+      "data": {
+       "title": "Flaky"
+      },
+      "behaviors": {
+       "Lease": {
+        "token": 0,
+        "active": false,
+        "expiries": 0
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "carol",
+     "args": [
+      "Problem",
+      "p1",
+      "acquire",
+      {},
+      {}
+     ],
+     "expect": {
+      "token": 1,
+      "expiresAt": 1060000,
+      "heartbeatMs": 20000
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "carol",
+     "args": [
+      "Problem",
+      "p1",
+      "release",
+      {},
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 1
+        }
+       }
+      }
+     ],
+     "expect": {}
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Problem",
+      "p1",
+      "takeSeat",
+      {
+       "seat": "assignee",
+       "subject": "ada"
+      },
+      {}
+     ],
+     "now": 1001000,
+     "expect": {
+      "seat": "assignee",
+      "subject": "ada",
+      "displaced": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "carol",
+     "args": [
+      "Problem",
+      "p1",
+      "acquire",
+      {},
+      {}
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Seats vetoes acquire of Problem p1: Problem p1's assignee is taken, and only a subject seated in it acquires the lease",
+      "details": {
+       "behavior": "Seats",
+       "action": "acquire",
+       "reason": "Problem p1's assignee is taken, and only a subject seated in it acquires the lease",
+       "vetoCode": "seated_by_another",
+       "vetoDetails": {
+        "seat": "assignee"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "alice",
+     "args": [
+      "Problem",
+      "p1",
+      "acquire",
+      {},
+      {}
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Seats vetoes acquire of Problem p1: Problem p1's assignee is taken, and only a subject seated in it acquires the lease",
+      "details": {
+       "behavior": "Seats",
+       "action": "acquire",
+       "reason": "Problem p1's assignee is taken, and only a subject seated in it acquires the lease",
+       "vetoCode": "seated_by_another",
+       "vetoDetails": {
+        "seat": "assignee"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "ada",
+     "args": [
+      "Problem",
+      "p1",
+      "acquire",
+      {},
+      {}
+     ],
+     "now": 1002000,
+     "expect": {
+      "token": 3,
+      "expiresAt": 1062000,
+      "heartbeatMs": 20000
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "ada",
+     "args": [
+      "Problem",
+      "p1",
+      "leaveSeat",
+      {
+       "seat": "assignee"
+      },
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 3
+        }
+       }
+      }
+     ],
+     "expect": {
+      "seat": "assignee",
+      "subject": "ada"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "ada",
+     "args": [
+      "Problem",
+      "p1",
+      "heartbeat",
+      {},
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 3
+        }
+       }
+      }
+     ],
+     "now": 1003000,
+     "expect": {
+      "expiresAt": 1063000,
+      "directives": []
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "ada",
+     "args": [
+      "Problem",
+      "p1",
+      "release",
+      {},
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 3
+        }
+       }
+      }
+     ],
+     "expect": {}
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "alice",
+     "args": [
+      "Problem",
+      "p1",
+      {
+       "lead": "bob"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Problem",
+      "id": "p1",
+      "data": {
+       "title": "Flaky",
+       "lead": "bob"
+      },
+      "behaviors": {
+       "Lease": {
+        "token": 4,
+        "active": false,
+        "expiries": 0,
+        "ended": {
+         "reason": "release",
+         "at": 1003000
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "ada",
+     "args": [
+      "Problem",
+      "p1",
+      "acquire",
+      {},
+      {}
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Seats vetoes acquire of Problem p1: Problem p1's leads is taken, and only a subject seated in it acquires the lease",
+      "details": {
+       "behavior": "Seats",
+       "action": "acquire",
+       "reason": "Problem p1's leads is taken, and only a subject seated in it acquires the lease",
+       "vetoCode": "seated_by_another",
+       "vetoDetails": {
+        "seat": "leads"
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "bob",
+     "args": [
+      "Problem",
+      "p1",
+      "acquire",
+      {},
+      {}
+     ],
+     "now": 1004000,
+     "expect": {
+      "token": 5,
+      "expiresAt": 1064000,
+      "heartbeatMs": 20000
+     }
+    }
+   ]
+  },
+  {
+   "name": "Lease > exemptCallers names Retries: its then moves a leased row when its backoff ends, past requireToken and leaving the lease as it was, and another caller's transition is held",
+   "behaviors": [
+    "Lease",
+    "Retries",
+    "Workflow"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "wren": {
+     "subject": "wren",
+     "permissions": []
+    },
+    "otto": {
+     "subject": "otto",
+     "permissions": []
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ],
+     "now": 1000000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Job",
+       "types": {
+        "Job": {
+         "name": "Job",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Lease",
+           "config": {
+            "requireToken": true,
+            "exemptCallers": [
+             "Retries"
+            ]
+           }
+          },
+          {
+           "name": "Retries",
+           "config": {
+            "classes": {
+             "timeout": {
+              "attempts": 3,
+              "backoff": {
+               "firstMs": 10000,
+               "maxMs": 10000
+              }
+             }
+            },
+            "totalAttempts": 3,
+            "exhaustedState": "done",
+            "from": [
+             "running"
+            ],
+            "then": {
+             "transition": "queued",
+             "from": [
+              "waiting"
+             ]
+            }
+           }
+          },
+          {
+           "name": "Workflow",
+           "config": {
+            "states": [
+             "queued",
+             "running",
+             "waiting",
+             "done"
+            ],
+            "transitions": [
+             {
+              "from": "queued",
+              "to": "running"
+             },
+             {
+              "from": "running",
+              "to": "waiting"
+             },
+             {
+              "from": "waiting",
+              "to": "queued"
+             },
+             {
+              "from": "running",
+              "to": "done"
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Job",
+      "version": null,
+      "instanceType": "Job"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Job"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Job",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Job",
+      {
+       "title": "Build"
+      },
+      {
+       "id": "j1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Job",
+      "id": "j1",
+      "data": {
+       "title": "Build"
+      },
+      "behaviors": {
+       "Lease": {
+        "token": 0,
+        "active": false,
+        "expiries": 0
+       },
+       "Retries": {
+        "total": 0,
+        "classAttempts": {
+         "timeout": 0
+        },
+        "exhausted": false,
+        "stuck": false
+       },
+       "Workflow": {
+        "status": "queued",
+        "enteredAt": 1000000
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "wren",
+     "args": [
+      "Job",
+      "j1",
+      "acquire",
+      {},
+      {}
+     ],
+     "expect": {
+      "token": 1,
+      "expiresAt": 1060000,
+      "heartbeatMs": 20000
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "wren",
+     "args": [
+      "Job",
+      "j1",
+      "transition",
+      {
+       "to": "running"
+      },
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 1
+        }
+       }
+      }
+     ],
+     "expect": {
+      "from": "queued",
+      "to": "running"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "wren",
+     "args": [
+      "Job",
+      "j1",
+      "recordAttempt",
+      {
+       "failure": "timeout"
+      },
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 1
+        }
+       }
+      }
+     ],
+     "expect": {
+      "failure": "timeout",
+      "score": null,
+      "kept": false,
+      "total": 1,
+      "classAttempts": {
+       "timeout": 1
+      },
+      "exhausted": false,
+      "stuck": false,
+      "hint": null,
+      "retryAt": 1010000
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "wren",
+     "args": [
+      "Job",
+      "j1",
+      "transition",
+      {
+       "to": "waiting"
+      },
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 1
+        }
+       }
+      }
+     ],
+     "expect": {
+      "from": "running",
+      "to": "waiting"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "otto",
+     "args": [
+      "Job",
+      "j1",
+      "transition",
+      {
+       "to": "queued"
+      },
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 1
+        }
+       }
+      }
+     ],
+     "now": 1010000,
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Lease vetoes transition of Job j1: another principal holds its lease, until 1970-01-01T00:17:40.000Z",
+      "details": {
+       "behavior": "Lease",
+       "action": "transition",
+       "reason": "another principal holds its lease, until 1970-01-01T00:17:40.000Z",
+       "vetoCode": "held_by_another",
+       "vetoDetails": {
+        "expiresAt": 1060000
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1010000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Job",
+      "j1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Job",
+      "id": "j1",
+      "data": {
+       "title": "Build"
+      },
+      "behaviors": {
+       "Lease": {
+        "holder": "wren",
+        "token": 1,
+        "acquiredAt": 1000000,
+        "renewedAt": 1000000,
+        "expiresAt": 1060000,
+        "active": true,
+        "expiries": 0
+       },
+       "Retries": {
+        "total": 1,
+        "classAttempts": {
+         "timeout": 1
+        },
+        "exhausted": false,
+        "stuck": false,
+        "retryAt": 1010000
+       },
+       "Workflow": {
+        "status": "queued",
+        "enteredAt": 1010000
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "otto",
+     "args": [
+      "Job",
+      "j1",
+      "acquire",
+      {},
+      {}
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Lease vetoes acquire of Job j1: another principal holds its lease, until 1970-01-01T00:17:40.000Z",
+      "details": {
+       "behavior": "Lease",
+       "action": "acquire",
+       "reason": "another principal holds its lease, until 1970-01-01T00:17:40.000Z",
+       "vetoCode": "held_by_another",
+       "vetoDetails": {
+        "expiresAt": 1060000
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "wren",
+     "args": [
+      "Job",
+      "j1",
+      "transition",
+      {
+       "to": "running"
+      },
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 1
+        }
+       }
+      }
+     ],
+     "expect": {
+      "from": "queued",
+      "to": "running"
+     }
+    }
+   ]
+  },
+  {
+   "name": "Lease > an operation exemptCallers lets through writes the row's own fields with it: Retries' then moves a leased row to a named state, whose relation transition sets, and another caller's transition and update are held",
+   "behaviors": [
+    "Lease",
+    "Retries",
+    "Links",
+    "Workflow"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "wren": {
+     "subject": "wren",
+     "permissions": []
+    },
+    "otto": {
+     "subject": "otto",
+     "permissions": []
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ],
+     "now": 1000000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "JobState",
+       "types": {
+        "JobState": {
+         "name": "JobState",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "name",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "category",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          }
+         ],
+         "behaviors": []
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "JobState",
+      "version": null,
+      "instanceType": "JobState"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "JobState"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "JobState",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Job",
+       "types": {
+        "Job": {
+         "name": "Job",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Lease",
+           "config": {
+            "requireToken": true,
+            "exemptCallers": [
+             "Retries"
+            ]
+           }
+          },
+          {
+           "name": "Retries",
+           "config": {
+            "classes": {
+             "timeout": {
+              "attempts": 3,
+              "backoff": {
+               "firstMs": 10000,
+               "maxMs": 10000
+              }
+             }
+            },
+            "totalAttempts": 3,
+            "exhaustedState": "done",
+            "from": [
+             "running"
+            ],
+            "then": {
+             "transition": "queued",
+             "from": [
+              "waiting"
+             ]
+            }
+           }
+          },
+          {
+           "name": "Links",
+           "config": {
+            "links": {
+             "state": {
+              "schema": "JobState"
+             }
+            }
+           }
+          },
+          {
+           "name": "Workflow",
+           "field": "status",
+           "config": {
+            "states": [
+             "queued",
+             "running",
+             "waiting",
+             "done"
+            ],
+            "transitions": [
+             {
+              "from": "queued",
+              "to": "running"
+             },
+             {
+              "from": "running",
+              "to": "waiting"
+             },
+             {
+              "from": "waiting",
+              "to": "queued"
+             },
+             {
+              "from": "running",
+              "to": "done"
+             }
+            ],
+            "named": {
+             "field": "state",
+             "category": "category"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Job",
+      "version": null,
+      "instanceType": "Job"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Job"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Job",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "JobState",
+      {
+       "name": "ready",
+       "category": "queued"
+      },
+      {
+       "id": "ready"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "JobState",
+      "id": "ready",
+      "data": {
+       "name": "ready",
+       "category": "queued"
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "JobState",
+      {
+       "name": "building",
+       "category": "running"
+      },
+      {
+       "id": "building"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "JobState",
+      "id": "building",
+      "data": {
+       "name": "building",
+       "category": "running"
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "JobState",
+      {
+       "name": "backoff",
+       "category": "waiting"
+      },
+      {
+       "id": "backoff"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "JobState",
+      "id": "backoff",
+      "data": {
+       "name": "backoff",
+       "category": "waiting"
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Job",
+      {
+       "title": "Build"
+      },
+      {
+       "id": "j1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Job",
+      "id": "j1",
+      "data": {
+       "title": "Build"
+      },
+      "behaviors": {
+       "Lease": {
+        "token": 0,
+        "active": false,
+        "expiries": 0
+       },
+       "Retries": {
+        "total": 0,
+        "classAttempts": {
+         "timeout": 0
+        },
+        "exhausted": false,
+        "stuck": false
+       },
+       "status": {
+        "status": "queued",
+        "enteredAt": 1000000
+       },
+       "Links": {}
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "wren",
+     "args": [
+      "Job",
+      "j1",
+      "acquire",
+      {},
+      {}
+     ],
+     "expect": {
+      "token": 1,
+      "expiresAt": 1060000,
+      "heartbeatMs": 20000
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "wren",
+     "args": [
+      "Job",
+      "j1",
+      "transition",
+      {
+       "to": "running"
+      },
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 1
+        }
+       }
+      }
+     ],
+     "expect": {
+      "from": "queued",
+      "to": "running",
+      "state": "building"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "wren",
+     "args": [
+      "Job",
+      "j1",
+      "recordAttempt",
+      {
+       "failure": "timeout"
+      },
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 1
+        }
+       }
+      }
+     ],
+     "expect": {
+      "failure": "timeout",
+      "score": null,
+      "kept": false,
+      "total": 1,
+      "classAttempts": {
+       "timeout": 1
+      },
+      "exhausted": false,
+      "stuck": false,
+      "hint": null,
+      "retryAt": 1010000
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "wren",
+     "args": [
+      "Job",
+      "j1",
+      "transition",
+      {
+       "to": "waiting"
+      },
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 1
+        }
+       }
+      }
+     ],
+     "expect": {
+      "from": "running",
+      "to": "waiting",
+      "state": "backoff"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "otto",
+     "args": [
+      "Job",
+      "j1",
+      "transition",
+      {
+       "to": "queued"
+      },
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 1
+        }
+       }
+      }
+     ],
+     "now": 1010000,
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Lease vetoes transition of Job j1: another principal holds its lease, until 1970-01-01T00:17:40.000Z",
+      "details": {
+       "behavior": "Lease",
+       "action": "transition",
+       "reason": "another principal holds its lease, until 1970-01-01T00:17:40.000Z",
+       "vetoCode": "held_by_another",
+       "vetoDetails": {
+        "expiresAt": 1060000
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "runner.runDue",
+     "now": 1010000,
+     "expect": {
+      "failed": 0
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Job",
+      "j1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Job",
+      "id": "j1",
+      "data": {
+       "title": "Build"
+      },
+      "behaviors": {
+       "Lease": {
+        "holder": "wren",
+        "token": 1,
+        "acquiredAt": 1000000,
+        "renewedAt": 1000000,
+        "expiresAt": 1060000,
+        "active": true,
+        "expiries": 0
+       },
+       "Retries": {
+        "total": 1,
+        "classAttempts": {
+         "timeout": 1
+        },
+        "exhausted": false,
+        "stuck": false,
+        "retryAt": 1010000
+       },
+       "status": {
+        "status": "queued",
+        "enteredAt": 1010000
+       },
+       "Links": {
+        "targets": {
+         "state": {
+          "schema": "JobState",
+          "id": "ready"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "otto",
+     "args": [
+      "Job",
+      "j1",
+      {
+       "title": "Rebuild"
+      }
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Lease vetoes update of Job j1: another principal holds its lease, until 1970-01-01T00:17:40.000Z",
+      "details": {
+       "behavior": "Lease",
+       "action": "update",
+       "reason": "another principal holds its lease, until 1970-01-01T00:17:40.000Z",
+       "vetoCode": "held_by_another",
+       "vetoDetails": {
+        "expiresAt": 1060000
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "wren",
+     "args": [
+      "Job",
+      "j1",
+      "transition",
+      {
+       "to": "running"
+      },
+      {
+       "preconditions": {
+        "Lease": {
+         "token": 1
+        }
+       }
+      }
+     ],
+     "expect": {
+      "from": "queued",
+      "to": "running",
+      "state": "building"
+     }
+    }
+   ]
+  },
+  {
+   "name": "Lease > an operation exempt lists writes the row's own fields with it: any caller's transition of a leased row sets its named state past requireToken, and that caller's update is held",
+   "behaviors": [
+    "Lease",
+    "Links",
+    "Workflow"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    },
+    "wren": {
+     "subject": "wren",
+     "permissions": []
+    },
+    "otto": {
+     "subject": "otto",
+     "permissions": []
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded",
+       "runner": {
+        "principal": {
+         "subject": "runner",
+         "permissions": []
+        }
+       }
+      }
+     ],
+     "now": 1000000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "JobState",
+       "types": {
+        "JobState": {
+         "name": "JobState",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "name",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          },
+          {
+           "name": "category",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          }
+         ],
+         "behaviors": []
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "JobState",
+      "version": null,
+      "instanceType": "JobState"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "JobState"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "JobState",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Job",
+       "types": {
+        "Job": {
+         "name": "Job",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Lease",
+           "config": {
+            "requireToken": true,
+            "exempt": [
+             "Workflow.transition"
+            ]
+           }
+          },
+          {
+           "name": "Links",
+           "config": {
+            "links": {
+             "state": {
+              "schema": "JobState"
+             }
+            }
+           }
+          },
+          {
+           "name": "Workflow",
+           "field": "status",
+           "config": {
+            "states": [
+             "queued",
+             "running",
+             "waiting"
+            ],
+            "transitions": [
+             {
+              "from": "queued",
+              "to": "running"
+             },
+             {
+              "from": "running",
+              "to": "waiting"
+             },
+             {
+              "from": "waiting",
+              "to": "queued"
+             }
+            ],
+            "named": {
+             "field": "state",
+             "category": "category"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Job",
+      "version": null,
+      "instanceType": "Job"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.publish",
+     "principal": "alice",
+     "args": [
+      "Job"
+     ],
+     "expect": {
+      "namespace": "default",
+      "name": "Job",
+      "version": 1,
+      "published": true
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "JobState",
+      {
+       "name": "building",
+       "category": "running"
+      },
+      {
+       "id": "building"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "JobState",
+      "id": "building",
+      "data": {
+       "name": "building",
+       "category": "running"
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "JobState",
+      {
+       "name": "retrying",
+       "category": "running"
+      },
+      {
+       "id": "retrying"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "JobState",
+      "id": "retrying",
+      "data": {
+       "name": "retrying",
+       "category": "running"
+      },
+      "behaviors": {}
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.create",
+     "principal": "alice",
+     "args": [
+      "Job",
+      {
+       "title": "Build"
+      },
+      {
+       "id": "j1"
+      }
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Job",
+      "id": "j1",
+      "data": {
+       "title": "Build"
+      },
+      "behaviors": {
+       "Lease": {
+        "token": 0,
+        "active": false,
+        "expiries": 0
+       },
+       "status": {
+        "status": "queued",
+        "enteredAt": 1000000
+       },
+       "Links": {}
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "wren",
+     "args": [
+      "Job",
+      "j1",
+      "acquire",
+      {},
+      {}
+     ],
+     "expect": {
+      "token": 1,
+      "expiresAt": 1060000,
+      "heartbeatMs": 20000
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "otto",
+     "args": [
+      "Job",
+      "j1",
+      "transition",
+      {
+       "to": "running"
+      },
+      {}
+     ],
+     "expect": {
+      "from": "queued",
+      "to": "running",
+      "state": "building"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.invoke",
+     "principal": "otto",
+     "args": [
+      "Job",
+      "j1",
+      "transition",
+      {
+       "state": "retrying"
+      },
+      {}
+     ],
+     "expect": {
+      "from": "running",
+      "to": "running",
+      "state": "retrying"
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.get",
+     "principal": "alice",
+     "args": [
+      "Job",
+      "j1"
+     ],
+     "expect": {
+      "namespace": "default",
+      "schema": "Job",
+      "id": "j1",
+      "data": {
+       "title": "Build"
+      },
+      "behaviors": {
+       "Lease": {
+        "holder": "wren",
+        "token": 1,
+        "acquiredAt": 1000000,
+        "renewedAt": 1000000,
+        "expiresAt": 1060000,
+        "active": true,
+        "expiries": 0
+       },
+       "status": {
+        "status": "running",
+        "enteredAt": 1000000
+       },
+       "Links": {
+        "targets": {
+         "state": {
+          "schema": "JobState",
+          "id": "retrying"
+         }
+        }
+       }
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "instances.update",
+     "principal": "otto",
+     "args": [
+      "Job",
+      "j1",
+      {
+       "title": "Rebuild"
+      }
+     ],
+     "error": {
+      "class": "BehaviorVetoError",
+      "code": "vetoed",
+      "message": "behavior Lease vetoes update of Job j1: another principal holds its lease, until 1970-01-01T00:17:40.000Z",
+      "details": {
+       "behavior": "Lease",
+       "action": "update",
+       "reason": "another principal holds its lease, until 1970-01-01T00:17:40.000Z",
+       "vetoCode": "held_by_another",
+       "vetoDetails": {
+        "expiresAt": 1060000
+       }
+      }
+     }
+    }
+   ]
+  },
+  {
+   "name": "Seats beside Lease > define refuses an acquireOnly on a type with no Lease, and an exemptCallers that names Lease itself or a use the type lacks",
+   "behaviors": [
+    "Lease",
+    "Seats",
+    "Workflow"
+   ],
+   "principals": {
+    "alice": {
+     "subject": "alice",
+     "permissions": []
+    }
+   },
+   "steps": [
+    {
+     "call": "open",
+     "as": "e1",
+     "args": [
+      {
+       "path": "{{dir:1}}/engine.db",
+       "policy": "allowAll",
+       "clock": "fixed",
+       "ids": "seeded"
+      }
+     ],
+     "now": 1000000
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Problem",
+       "types": {
+        "Problem": {
+         "name": "Problem",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Seats",
+           "config": {
+            "seats": {
+             "assignee": {
+              "acquireOnly": true
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Problem/behaviors/0/config: type Problem: behavior Seats config: seats.assignee.acquireOnly says who takes the row's lease, and Problem implements no Lease",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Problem/behaviors/0/config",
+         "message": "type Problem: behavior Seats config: seats.assignee.acquireOnly says who takes the row's lease, and Problem implements no Lease"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Job",
+       "types": {
+        "Job": {
+         "name": "Job",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Lease",
+           "config": {
+            "exemptCallers": [
+             "Lease"
+            ]
+           }
+          },
+          {
+           "name": "Workflow",
+           "config": {
+            "states": [
+             "queued",
+             "running",
+             "waiting",
+             "done"
+            ],
+            "transitions": [
+             {
+              "from": "queued",
+              "to": "running"
+             },
+             {
+              "from": "running",
+              "to": "waiting"
+             },
+             {
+              "from": "waiting",
+              "to": "queued"
+             },
+             {
+              "from": "running",
+              "to": "done"
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Job/behaviors/0/config: type Job: behavior Lease config: exemptCallers names Lease: Lease's own operations check their callers themselves",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Job/behaviors/0/config",
+         "message": "type Job: behavior Lease config: exemptCallers names Lease: Lease's own operations check their callers themselves"
+        }
+       ]
+      }
+     }
+    },
+    {
+     "engine": "e1",
+     "call": "schemas.define",
+     "principal": "alice",
+     "args": [
+      {
+       "kind": "General",
+       "name": "Job",
+       "types": {
+        "Job": {
+         "name": "Job",
+         "role": "EmbeddedStruct",
+         "fields": [
+          {
+           "name": "title",
+           "typeRef": {
+            "name": "string"
+           },
+           "required": true
+          }
+         ],
+         "behaviors": [
+          {
+           "name": "Lease",
+           "config": {
+            "exemptCallers": [
+             "Retries"
+            ]
+           }
+          },
+          {
+           "name": "Workflow",
+           "config": {
+            "states": [
+             "queued",
+             "running",
+             "waiting",
+             "done"
+            ],
+            "transitions": [
+             {
+              "from": "queued",
+              "to": "running"
+             },
+             {
+              "from": "running",
+              "to": "waiting"
+             },
+             {
+              "from": "waiting",
+              "to": "queued"
+             },
+             {
+              "from": "running",
+              "to": "done"
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     ],
+     "error": {
+      "class": "SchemaDocumentError",
+      "code": "invalid_schema",
+      "message": "schema: /types/Job/behaviors/0/config: type Job: behavior Lease config: exemptCallers names Retries, which is not a use of Job (its uses: Lease, Workflow)",
+      "details": {
+       "issues": [
+        {
+         "path": "/types/Job/behaviors/0/config",
+         "message": "type Job: behavior Lease config: exemptCallers names Retries, which is not a use of Job (its uses: Lease, Workflow)"
+        }
+       ]
+      }
+     }
+    }
+   ]
+  }
+ ]
+}

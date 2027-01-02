@@ -99,6 +99,7 @@ var transcriptFiles = []transcriptFile{
 	{"../../engine/testdata/rules/core-retries-waits.transcript.json", 158},
 	{"../../engine/testdata/rules/core-periods-and-presence.transcript.json", 79},
 	{"../../engine/testdata/rules/core-seats.transcript.json", 88},
+	{"../../engine/testdata/rules/core-leased-rows.transcript.json", 56},
 	{"../../engine/testdata/rules/core-reconcile.transcript.json", 58},
 	{"../../engine/testdata/rules/core-schedules.transcript.json", 161},
 	{"../../engine/testdata/rules/core-service-clock.transcript.json", 10},
@@ -151,7 +152,7 @@ var transcriptFiles = []transcriptFile{
 	// type that points at it, to the next row by a field within a scope, in
 	// the change command of the row it heard, each update heard in turn
 	// from the row's own queue.
-	{"../../engine/testdata/rules/core-reactions-set.transcript.json", 96},
+	{"../../engine/testdata/rules/core-reactions-set.transcript.json", 124},
 	// The declarative vocabulary (D103's step 5): test.Votes, whose
 	// declaration states its rules, which the transcript holds whole and
 	// the core is handed (Declare) before the replay.

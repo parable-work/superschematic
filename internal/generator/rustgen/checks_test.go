@@ -71,6 +71,10 @@ fn a_grant_is_held_to_its_checks() {
     assert_eq!(refused(json!({"approver": null})), none);
     assert_eq!(refused(json!({"startsAt": "2026-01-02T00:00:00Z", "endsAt": "2026-01-01T00:00:00Z"})), ["endsAt: It has to end after it starts."]);
     assert_eq!(refused(json!({"note": {}})), ["note.link: Write a note or link one.", "note.text: Write a note or link one."]);
+    // The column of extra stores a null as no value.
+    assert_eq!(refused(json!({"createdFor": "2026-02-01T00:00:00Z", "tags": [], "extra": null})), none);
+    let proof = ["extra", "tags", "token"].map(|field| format!("{field}: Choose one: a token, more to say, or tags."));
+    assert_eq!(refused(json!({"createdFor": "2026-02-01T00:00:00Z", "tags": [], "extra": 0})), proof);
 }
 `
 

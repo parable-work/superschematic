@@ -1,0 +1,97 @@
+// Command calls calls the SDK of fixture-nulls-api: the calls of
+// TestNullsEndToEnd.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+
+	sdk "example.com/schemas/sdk/go/fixture-nulls-api"
+	types "example.com/schemas/types/go/fixture-nulls-api"
+)
+
+func must[T any](value T, err error) T {
+	if err != nil {
+		panic(err)
+	}
+	return value
+}
+
+func of[T any](value T) types.InputField[T] { return types.InputField[T]{Set: true, Value: value} }
+
+func null[T any]() types.InputField[T] { return types.InputField[T]{Set: true, Null: true} }
+
+func main() {
+	ctx := context.Background()
+	client := must(sdk.New(sdk.SDKConfig{BaseURL: os.Getenv("NULLS_URL")}))
+	cards, stickers := client.CardsNamespace, client.StickersNamespace
+
+	top := must(cards.CreateCard(ctx, types.CreateCardInput{Title: "top"})).Id
+	id := must(cards.CreateCard(ctx, types.CreateCardInput{Title: "card"})).Id
+	card := id.String()
+	change := func(input types.UpdateCardInput) { must(cards.UpdateCard(ctx, card, input)) }
+
+	var body types.RichText
+	if err := json.Unmarshal([]byte(`{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"b"}]}]}`), &body); err != nil {
+		panic(err)
+	}
+	priority, final := types.GenericInt64(3), types.CardStage_Final
+	change(types.UpdateCardInput{
+		Title:    "written",
+		Priority: &priority,
+		ParentId: of(top),
+		Note:     of("n"),
+		Passcode: of("p"),
+		Body:     of(body),
+		Stage:    of(&final),
+		Estimate: of(1.5),
+		Points:   of(types.GenericInt64(2)),
+		Pinned:   of(true),
+		DueOn:    of(must(types.ParseTemporalDate("2026-01-02"))),
+		RemindAt: of(must(types.ParseTemporalDateTime("2026-01-02T03:04:05Z"))),
+		Tags:     of([]string{"t"}),
+		Data:     of(types.GenericJSON(`{"k":1}`)),
+	})
+	change(types.UpdateCardInput{Title: "kept"})
+	change(types.UpdateCardInput{
+		Note: of(""), Passcode: of(""), Estimate: of(0.0), Points: of(types.GenericInt64(0)), Pinned: of(false), Tags: of([]string{}),
+	})
+	change(types.UpdateCardInput{
+		ParentId: null[types.IdentityUUID](),
+		Note:     null[string](),
+		Passcode: null[string](),
+		Body:     null[types.RichText](),
+		Stage:    null[*types.CardStage](),
+		Estimate: null[float64](),
+		Points:   null[types.GenericInt64](),
+		Pinned:   null[bool](),
+		DueOn:    null[types.TemporalDate](),
+		RemindAt: null[types.TemporalDateTime](),
+		Tags:     null[[]string](),
+		Data:     null[types.GenericJSON](),
+	})
+
+	// A class an operation also answers has no wrapper.
+	must(cards.MoveCard(ctx, card, types.CardPlace{ParentId: &top, Note: "moved"}))
+	must(cards.MoveCard(ctx, card, types.CardPlace{Note: "n"}))
+	for _, place := range []types.RestoreCardInput{{}, {ParentId: null[types.IdentityUUID]()}, {ParentId: of(top), Note: null[string]()}} {
+		must(cards.DeleteCard(ctx, card))
+		must(cards.RestoreCard(ctx, card, place))
+	}
+
+	for _, note := range []types.InputField[string]{of("both"), null[string]()} {
+		must(cards.BatchUpdateCard(ctx, types.UpdateCardBatchInput{
+			Ids: []types.IdentityUUID{top, id}, Input: types.UpdateCardInput{Note: note},
+		}))
+	}
+
+	sticker := must(stickers.CreateSticker(ctx, types.StickerInput{Label: null[string](), Color: of("red")})).Id.String()
+	must(stickers.UpdateSticker(ctx, sticker, types.StickerInput{Label: of("l")}))
+	must(stickers.UpdateSticker(ctx, sticker, types.StickerInput{Color: null[string]()}))
+
+	memos := client.MemosNamespace
+	memo := must(memos.CreateMemo(ctx, types.MemoInput{Title: "memo", Code: of("c"), Body: of(body), Link: of("l"), Data: of(types.GenericJSON(`{"k":1}`))})).Id.String()
+	must(memos.UpdateMemo(ctx, memo, types.MemoInput{Code: null[string](), Body: null[types.RichText]()}))
+	must(memos.UpdateMemo(ctx, memo, types.MemoInput{Link: null[string](), Data: null[types.GenericJSON]()}))
+}

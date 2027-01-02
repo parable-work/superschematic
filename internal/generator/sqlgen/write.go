@@ -34,7 +34,8 @@ const ProjectionsSubdir = "projections"
 // WriteProjections writes every projection's migration pair into
 // migrationsDir and its Arrow schema and docs file under
 // outputDir/projections. A schema without projections gets neither
-// directory.
+// directory. A migration that is there as the build renders it is left as it
+// is.
 func WriteProjections(schema *ir.Schema, output *DDLOutput, outputDir, migrationsDir string) error {
 	if output == nil || len(output.Projections) == 0 {
 		return nil
@@ -51,7 +52,11 @@ func WriteProjections(schema *ir.Schema, output *DDLOutput, outputDir, migration
 			return err
 		}
 		for _, file := range files {
-			if err := os.WriteFile(filepath.Join(migrationsDir, file.Name), file.Content, 0o644); err != nil {
+			path := filepath.Join(migrationsDir, file.Name)
+			if written, err := os.ReadFile(path); err == nil && bytes.Equal(written, file.Content) {
+				continue
+			}
+			if err := os.WriteFile(path, file.Content, 0o644); err != nil {
 				return err
 			}
 		}

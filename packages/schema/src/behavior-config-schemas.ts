@@ -551,6 +551,8 @@ export type LeaseConfigSchema = {
   };
   /** Writing operations of the type's other behaviors, each as <Behavior>.<operation>, that a principal other than the holder may run while the lease is active, and that requireToken does not hold to the token. */
   readonly exempt?: readonly string[];
+  /** Uses of the type other than Lease whose own deadlines pass an active lease, each by its id: the behavior's name for one the type implements, the field's for one on a field. An operation such a deadline calls on the row, Retries' then among them, passes the holder's lease and requireToken; a caller's own request for the same operation does not. A table's alone: an engine type refuses it. */
+  readonly exemptCallers?: readonly string[];
   /** How often the holder should send a heartbeat, in milliseconds, at most half of ttlMs, so one late heartbeat does not lose the lease; a third of ttlMs when absent. acquire returns it. */
   readonly heartbeatMs?: number;
   /** How many expiries an instance may have, abandons included. Once it has had this many, its lease cannot be acquired again until resetExpiries. */
@@ -723,9 +725,9 @@ export type ProvenanceConfigSchema = {
 export type ReactionsConfigSchema = {
   /** The rules, each one when and one then, in the order they run. */
   readonly rules: ReadonlyArray<{
-    /** What the rule does, one of the two: move the instance, or the instance its link points to, to a state through Workflow's transition, or set own fields of it, as an update of its own. */
+    /** What the rule does: move the instance, or the instance its link points to, to a state through Workflow's transition; set own fields of it, as an update of its own; or both as one step, all or nothing: the fields are set, then the instance is moved, and where it cannot be moved, or a guard refuses either, its fields stay as they are. */
     readonly then: {
-      /** With a set and no link: the targets are the instances of schema that link to this one through link, those whose status has no outcome when unfinished is true, each set in an update of its own. A command sets 200 at most and goes on with the rest in another, from a deadline on the instance that is due at once. */
+      /** With a set, and no transition or link: the targets are the instances of schema that link to this one through link, those whose status has no outcome when unfinished is true, each set in an update of its own. A command sets 200 at most and goes on with the rest in another, from a deadline on the instance that is due at once. */
       readonly each?: {
         /** The link of that schema that points to this type's schema. */
         readonly link: string;
@@ -1027,6 +1029,8 @@ export type SchedulesConfigSchema = {
 export type SeatsConfigSchema = {
   /** The seats, by name. */
   readonly seats: { readonly [key: string]: {
+    /** When true, only a subject seated in the seat acquires the row's lease while the seat seats anyone; an empty seat lets anyone acquire it. Who holds a lease already keeps it. Needs Lease on the table. */
+    readonly acquireOnly?: boolean;
     /** The permission a caller needs to seat or unseat another subject; no caller may when absent. A caller leaves a seat it holds without it. */
     readonly assign?: string;
     /** An own field that holds a subject (string, Identity.UUID or Identity.UserID): the subject it holds is seated, counts toward max, is never displaced, and cannot leave the seat while the field holds them. */

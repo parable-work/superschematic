@@ -245,6 +245,10 @@ func checkCheck(schema *ir.Schema, in Input, td *ir.TypeDef, check *ir.CheckDef,
 			continue
 		}
 		fields[name], kinds[name] = of, of.kind
+		if of.kind == ir.CheckJSON && nullIsNone(schema, in, td, field) {
+			// of keeps its kind, by which the refusals below name the field.
+			kinds[name] = ir.CheckPresence
+		}
 		nullable[name] = !field.Required
 	}
 	if !sound {
@@ -396,6 +400,47 @@ func checkFieldKind(schema *ir.Schema, in Input, field *ir.FieldDef) checkField 
 		of.kind = ir.CheckDay
 	}
 	return of
+}
+
+// nullIsNone reports whether the null of field, one of td that holds any
+// JSON value, is no value rather than the JSON null. A document is never
+// null. A column that may be null stores the null as SQL NULL, so the
+// table's constraint finds no value there, and a validator of the row or of
+// a view of it has to answer the same: an update's null clears the column
+// (#1260).
+func nullIsNone(schema *ir.Schema, in Input, td *ir.TypeDef, field *ir.FieldDef) bool {
+	if field.IsRichText() {
+		return true
+	}
+	// A view may be of another view. seen ends a circle of them, which a
+	// data form can write.
+	for seen := map[*ir.TypeDef]bool{}; field != nil && !seen[td]; field = fieldNamed(td, field.Name) {
+		seen[td] = true
+		if td.Source == nil {
+			return !field.Required && storesRows(td)
+		}
+		if field.Virtual {
+			return false
+		}
+		source, _ := resolveSourceType(schema, in, td.Source.Target)
+		if _, source = behaviorsOf(schema, in, td.Source.Target, source); source == nil {
+			return false
+		}
+		td = source
+	}
+	return false
+}
+
+// storesRows reports whether td's fields are columns. A type that only a
+// @source of another service names has no role (Input.ExternalTypes), and
+// a key says that it is a table. One with no key may be a JSON shape: the
+// loader reads the database of each that a check needs told apart
+// (Input.DependencySchemas), so one that comes here is taken for a shape.
+func storesRows(td *ir.TypeDef) bool {
+	if td.Role == "" {
+		return slices.ContainsFunc(td.Fields, func(f *ir.FieldDef) bool { return f != nil && f.Key })
+	}
+	return td.Role == ir.RoleDBTable && !td.JsonField
 }
 
 // checkRelationKind is that of a field a foreign key holds, a to-one

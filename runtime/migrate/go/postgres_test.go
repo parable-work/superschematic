@@ -13,10 +13,10 @@ import (
 )
 
 // TestPostgresStepOutsideATransactionRecovers: a CREATE UNIQUE INDEX
-// CONCURRENTLY that fails leaves an invalid index and a log row without
-// finished_at; the next apply runs the step's recovery, which drops the
-// index, before it builds it again. Without the recovery the build fails on
-// the index the first one left.
+// CONCURRENTLY that fails after another step of its plan ran leaves an
+// invalid index and a log row without finished_at; the next apply runs the
+// step's recovery, which drops the index, before it builds it again.
+// Without the recovery the build fails on the index the first one left.
 func TestPostgresStepOutsideATransactionRecovers(t *testing.T) {
 	for _, withRecovery := range []bool{true, false} {
 		name := "with its recovery"
@@ -29,23 +29,27 @@ func TestPostgresStepOutsideATransactionRecovers(t *testing.T) {
 			apply(t, r, plan(t, migrate.Postgres, "01-create"), migrate.All)
 			seed(t, url)
 			testdb.Exec(t, url, `UPDATE "order" SET total = 100 WHERE id = 2`)
-			unique := plan(t, migrate.Postgres, "unique-index")
-			if !withRecovery {
-				unique = edited(t, migrate.Postgres, "unique-index", func(p map[string]any) {
-					delete(steps(p)[0].(map[string]any), "recovery")
-				})
-			}
+			unique := edited(t, migrate.Postgres, "unique-index", func(p map[string]any) {
+				build := steps(p)[0].(map[string]any)
+				build["index"] = 2
+				if !withRecovery {
+					delete(build, "recovery")
+				}
+				p["steps"] = []any{map[string]any{
+					"index": 1, "phase": "expand", "op": "runRawSQL", "subject": "rawSql/first", "statements": []any{}, "transactional": true,
+				}, build}
+			})
 
 			_, err := r.Apply(context.Background(), unique, migrate.All)
 			var stepErr *migrate.StepError
-			if !errors.As(err, &stepErr) || stepErr.Index != 1 || !strings.Contains(stepErr.Statement, "CREATE UNIQUE INDEX CONCURRENTLY") {
+			if !errors.As(err, &stepErr) || stepErr.Index != 2 || !strings.Contains(stepErr.Statement, "CREATE UNIQUE INDEX CONCURRENTLY") {
 				t.Fatalf("apply over duplicate totals = %v", err)
 			}
 			if got := testdb.Strings(t, url, `SELECT indisvalid::text FROM pg_index WHERE indexrelid = 'order_total_key'::regclass`); len(got) != 1 || got[0] != "false" {
 				t.Fatalf("the failed build left %v, want an invalid index", got)
 			}
 			st := status(t, r, "shop")
-			if st.PlanHash != unique.Hash || len(st.Steps) != 1 || st.Steps[0].FinishedAt != "" || st.Steps[0].StartedAt == "" {
+			if st.PlanHash != unique.Hash || len(st.Steps) != 2 || st.Steps[1].FinishedAt != "" || st.Steps[1].StartedAt == "" {
 				t.Fatalf("status after the failure: %+v", st)
 			}
 
@@ -57,7 +61,7 @@ func TestPostgresStepOutsideATransactionRecovers(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || !equalInts(result.Ran, []int{1}) || !result.Finished {
+			if err != nil || !equalInts(result.Ran, []int{2}) || !result.Finished {
 				t.Fatalf("apply after fixing the data = %+v, %v", result, err)
 			}
 			if !r.Log.(*testLog).contains("running its recovery") {

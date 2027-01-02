@@ -198,6 +198,9 @@ the attribute `content_hash`), as an edit and a tree's row do:
   passes its time and its caller's permissions through, and `commit` and
   `merge` pass their `CommitOptions`' `at` and `permissions`; the facade
   keeps no permissions of its own.
+- A facade's graph names the epoch steps its schema declares, as JSON
+  (`FacadeGraph.epochs`, `""` for none), which the facade builds its
+  engine with.
 - `entity_history` returns `TypedEntityChange`s, whose `row` is the typed
   value of the entity as of the commit, as a tree of the commit holds it
   (the kind's model), and `None` where the engine's is.

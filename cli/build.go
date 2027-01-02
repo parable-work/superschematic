@@ -13,6 +13,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/buildcache"
 	"github.com/parable-work/superschematic/internal/buildplan"
+	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/loader/schemaconfig"
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
@@ -212,13 +213,7 @@ func runBuild(cmd *cobra.Command, a *app, flags *buildFlags, servicePath string)
 	repoRoot := filepath.Dir(schemasRoot)
 	var scanDirs []string
 	if flags.withDeps {
-		if entries, readErr := os.ReadDir(filepath.Dir(servicePath)); readErr == nil {
-			for _, e := range entries {
-				if e.IsDir() {
-					scanDirs = append(scanDirs, filepath.Join(filepath.Dir(servicePath), e.Name()))
-				}
-			}
-		}
+		scanDirs = serviceDirectories(filepath.Dir(servicePath))
 	} else {
 		scanDirs = []string{servicePath}
 	}
@@ -346,6 +341,7 @@ func runBuildWithDeps(cmd *cobra.Command, reg *registry.Registry, names naming.N
 	}
 	servicesRoot := filepath.Dir(absServicePath)
 
+	trees := stampSourceTrees(servicesRoot, schemasRoot, names)
 	services, err := buildplan.DiscoverWith(servicesRoot, outputRoot, reg)
 	if err != nil {
 		return err
@@ -372,6 +368,7 @@ func runBuildWithDeps(cmd *cobra.Command, reg *registry.Registry, names naming.N
 		profile:       flags.profile,
 		skipFormat:    flags.skipFormat,
 		apiLanguage:   map[string]string{rootName: flags.apiLanguage},
+		trees:         trees,
 		importCatalog: importCatalog,
 	}
 	if flags.scaffold {
@@ -385,7 +382,9 @@ type closureBuild struct {
 	toolDigest string
 	// version is owned by the stack command, from reading its references
 	// through generating its services and writing the migration models.
-	version     *schemaVersion
+	version *schemaVersion
+	// trees are the services' files as they were before the build read any.
+	trees       *sourceTrees
 	outputRoot  string
 	schemasRoot string
 	profile     bool
@@ -399,6 +398,10 @@ type closureBuild struct {
 	forceWorkersBundles bool
 	// importCatalog resolves imported services from [imports.<alias>].
 	importCatalog *importedCatalog
+	// clock is generator.Options.Clock. Some generated files name it, so a
+	// build that is given one reuses no output of an earlier build, which
+	// names another: stack dev --watch gives each of its builds the same.
+	clock codegen.Clock
 }
 
 // buildClosure builds closure, a slice of the discovered services in
@@ -432,10 +435,12 @@ func buildClosure(cmd *cobra.Command, reg *registry.Registry, names naming.Namin
 		loaded:              newLoadedServices(),
 		scaffoldRoot:        opts.scaffoldRoot,
 		forceWorkersBundles: opts.forceWorkersBundles,
+		clock:               opts.clock,
 		imports:             opts.importCatalog,
+		trees:               opts.trees,
 	}
 	cfg := buildcache.Config{SchemasRoot: opts.schemasRoot, OutputRoot: opts.outputRoot, ToolDigest: opts.toolDigest}
-	plan, err := ctx.plan(cmd, services, closure, cfg, opts.apiLanguage, true)
+	plan, err := ctx.plan(cmd, services, closure, cfg, opts.apiLanguage, opts.clock == nil)
 	if err != nil {
 		return err
 	}

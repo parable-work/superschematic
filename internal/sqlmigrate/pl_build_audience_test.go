@@ -789,6 +789,11 @@ func TestPlBuildAudienceOff(t *testing.T) {
 						t.Errorf("the plan says %q: %v, want %v; it says %q", text, !want, want, reasons[HazardDataDependent])
 					}
 				}
+				for _, h := range plan.Hazards() {
+					if fails := strings.Contains(h.Reason, "fails while a row is public"); fails != (h.Rows != "") {
+						t.Errorf("%s names the rows of %q: %s", h.ID, h.Rows, h.Reason)
+					}
+				}
 				var statements []string
 				for _, step := range plan.Steps {
 					statements = append(statements, step.Statements...)

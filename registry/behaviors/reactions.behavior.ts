@@ -147,9 +147,11 @@ interface ReactionsConfig {
       };
     }, { minProperties: 1; maxProperties: 1 }>;
     /**
-     * What the rule does, one of the two: move the instance, or the instance
-     * its link points to, to a state through Workflow's transition, or set
-     * own fields of it, as an update of its own.
+     * What the rule does: move the instance, or the instance its link points
+     * to, to a state through Workflow's transition; set own fields of it, as
+     * an update of its own; or both as one step, all or nothing: the fields
+     * are set, then the instance is moved, and where it cannot be moved, or
+     * a guard refuses either, its fields stay as they are.
      */
     then: JsonSchema<{
       /** The state to move the target to. */
@@ -168,11 +170,11 @@ interface ReactionsConfig {
        */
       link?: LinkName;
       /**
-       * With a set and no link: the targets are the instances of schema that
-       * link to this one through link, those whose status has no outcome when
-       * unfinished is true, each set in an update of its own. A command sets
-       * 200 at most and goes on with the rest in another, from a deadline on
-       * the instance that is due at once.
+       * With a set, and no transition or link: the targets are the
+       * instances of schema that link to this one through link, those whose
+       * status has no outcome when unfinished is true, each set in an update
+       * of its own. A command sets 200 at most and goes on with the rest in
+       * another, from a deadline on the instance that is due at once.
        */
       each?: {
         /** The schema of the instances to set, which links to this one. */
@@ -185,7 +187,7 @@ interface ReactionsConfig {
          */
         unfinished?: boolean;
       };
-    }, { oneOf: [{ required: ["transition"] }, { required: ["set"] }] }>;
+    }, { anyOf: [{ required: ["transition"] }, { required: ["set"] }] }>;
   }[], { minItems: 1; maxItems: 64 }>;
   /**
    * The field of the type whose Workflow the rules read and move: an enters
@@ -204,8 +206,9 @@ interface ReactionsConfig {
  * outcome, when one of them enters a terminal state with a listed outcome,
  * when an all or any rollup of the instance comes to hold, or when the
  * instance one of its links points to gains a revision or a release, move the
- * instance, or the instance one of its links points to, to a state, or set
- * own fields of it, or of each instance of another schema that links to it.
+ * instance, or the instance one of its links points to, to a state, set own
+ * fields of it, or both as one step, or set own fields of each instance of
+ * another schema that links to it.
  * An engine runs them after the commit, as the principal it names for its
  * runner, so a rule never refuses the change that set it off. A target
  * already in the state, with no transition to it, or whose guards refuse is

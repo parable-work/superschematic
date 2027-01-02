@@ -75,6 +75,8 @@ for (const [say, change] of Object.entries({
   'one of three': { closedAt: new Date('2026-01-01T00:00:00Z') },
   'an end that is no time': { startsAt: new Date('2026-01-02T00:00:00Z'), endsAt: new Date('never') },
   'its note says nothing': { note: {} },
+  'tags and a null, which its column stores as no value': { createdFor: new Date('2026-02-01T00:00:00Z'), tags: [], extra: null },
+  'tags and more to say': { createdFor: new Date('2026-02-01T00:00:00Z'), tags: [], extra: 0 },
 })) {
   console.log(say + ': ' + JSON.stringify(validateGrant({ ...grant, ...change } as never)));
 }
@@ -113,6 +115,8 @@ func TestGeneratedChecksOfATable(t *testing.T) {
 		`one of three: {"closeReason":[{"validator":"closing","message":"Say why, when and who when you close it."}],"closedAt":[{"validator":"closing","message":"Say why, when and who when you close it."}],"closedByEmail":[{"validator":"closing","message":"Say why, when and who when you close it."}]}`,
 		`an end that is no time: {"endsAt":[{"validator":"type","message":"expected a date-time string"}]}`,
 		`its note says nothing: {"note":{"link":[{"validator":"said_or_linked","message":"Write a note or link one."}],"text":[{"validator":"said_or_linked","message":"Write a note or link one."}]}}`,
+		`tags and a null, which its column stores as no value: true`,
+		`tags and more to say: {"extra":[{"validator":"proof","message":"Choose one: a token, more to say, or tags."}],"tags":[{"validator":"proof","message":"Choose one: a token, more to say, or tags."}],"token":[{"validator":"proof","message":"Choose one: a token, more to say, or tags."}]}`,
 	}
 	got := strings.Split(strings.TrimSpace(string(out)), "\n")
 	for i, line := range want {

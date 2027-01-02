@@ -179,6 +179,8 @@ var audienceRulesCases = []string{
 	"an agent run reads a read-only row's conversation, and its moves and posts are not found",
 	"a deriver fills a private note's summary, and another user still cannot read it",
 	"pick answers a user no runner it does not see",
+	"a pick keeps to whom its reads keep to, and a behavior caller alone keeps the pick to the runners it sees",
+	"pick chooses among the runners its caller sees",
 	"a ref block names a row its caller reads, and none it is kept from",
 }
 
@@ -195,8 +197,8 @@ var audienceRulesCases = []string{
 // row's audience ids, a UUID[], as a list. A deriver, through repositories
 // opened as its generated main.rs opens them, fills a private Note's
 // Derived summary, which another user still cannot read (D146); and Pool's
-// pick answers no member for a runner the caller does not see. Every case
-// of audienceRulesCases must run.
+// pick chooses among the runners the caller sees, by audience, team and
+// grant (#1260). Every case of audienceRulesCases must run.
 //
 // It needs cargo, which it skips without, the database, and runs outside
 // -short.
@@ -225,8 +227,8 @@ var audienceRulesSQLiteTest string
 // one who sees it, and any other caller's is not found before the core
 // runs and writes nothing; a private row answers its owner, a named row
 // the principals it names, a party the row its grant names, an agent run
-// with read-only access its conversation's reads; and Pool's pick answers
-// no member for a runner the caller does not see.
+// with read-only access its conversation's reads; and Pool's pick chooses
+// among the runners the caller sees (#1260).
 //
 // It needs cargo, which it skips without, and runs outside -short.
 func TestRepositoriesKeepBehaviorOperationsToTheCallerOnSQLite(t *testing.T) {

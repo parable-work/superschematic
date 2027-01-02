@@ -35,7 +35,7 @@ func checkVersionGraphs(schema *ir.Schema, r *Result) {
 	for _, name := range sortedTypeNames(schema.Types) {
 		td := schema.Types[name]
 		if td.VersionGraph != nil {
-			checkGraphRoot(schema, td, len(members[td.Name]), generated, r)
+			checkGraphRoot(schema, td, members[td.Name], generated, r)
 			if td.Role == ir.RoleDBTable {
 				if indexes == nil {
 					indexes = authoredIndexNames(schema)
@@ -56,7 +56,7 @@ func checkVersionGraphs(schema *ir.Schema, r *Result) {
 // checkGraphRoot validates one @versionGraph root. generated collects the
 // type names every graph so far generates, so two graphs cannot generate
 // the same one.
-func checkGraphRoot(schema *ir.Schema, td *ir.TypeDef, memberCount int, generated map[string]string, r *Result) {
+func checkGraphRoot(schema *ir.Schema, td *ir.TypeDef, members []string, generated map[string]string, r *Result) {
 	if td.Role != ir.RoleDBTable {
 		r.errorf(td.Owner, "%s: @versionGraph is only allowed on DB table types (this type has role %s)", td.Name, td.Role)
 		return
@@ -75,7 +75,8 @@ func checkGraphRoot(schema *ir.Schema, td *ir.TypeDef, memberCount int, generate
 	if every := td.VersionGraph.SnapshotEvery; every != nil && *every <= 0 {
 		r.errorf(td.Owner, "%s: @versionGraph snapshotEvery must be positive", td.Name)
 	}
-	if memberCount == 0 {
+	checkGraphEpochSteps(schema, td, members, r)
+	if len(members) == 0 {
 		r.errorf(td.Owner, "%s: @versionGraph needs at least one @graphMember type", td.Name)
 	}
 	checkGraphQueue(schema, td, "enqueueOnCommit", td.VersionGraph.EnqueueOnCommit, true, r)

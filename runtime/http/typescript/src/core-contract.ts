@@ -425,9 +425,10 @@ export interface FieldSpec {
    * Whether every value of the field is an object or a list, and none a
    * text: a store with no type for either keeps one as its JSON text,
    * and its adapter gives the text, which a behavior that hands what a
-   * value holds to a function reads (Formulas, #1314). A host gives it
-   * for the types of a schema with formulas, unless it reads such a
-   * value itself.
+   * value holds to a function reads (Formulas, #1314), and one that
+   * reads a member of it or merges into it (Retries, #1260). A host
+   * gives it for the types of a schema with formulas and for the fields
+   * a Retries names, unless it reads such a value itself.
    */
   readonly structured?: boolean;
   /**
@@ -533,6 +534,7 @@ export type ReadRequest =
   | { readonly kind: 'linked'; readonly type: string; readonly field: string; readonly key: string; readonly after?: string; readonly limit: number; readonly asCaller?: boolean }
   | { readonly kind: 'holding'; readonly type: string; readonly useId: string; readonly field: string; readonly value: unknown; readonly after?: string; readonly limit: number }
   | { readonly kind: 'rows'; readonly type: string; readonly equal?: Readonly<Record<string, unknown>>; readonly tables?: readonly TableRef[]; readonly after?: string; readonly limit: number }
+  | { readonly kind: 'rowsAsCaller'; readonly type: string; readonly equal?: Readonly<Record<string, unknown>>; readonly tables?: readonly TableRef[]; readonly after?: string; readonly limit: number }
   | { readonly kind: 'neighbor'; readonly type: string; readonly useId: string; readonly field: string; readonly equal?: Readonly<Record<string, unknown>>; readonly value: unknown; readonly side: Side; readonly except?: readonly string[] }
   | { readonly kind: 'above'; readonly type: string; readonly field: string; readonly key: string; readonly depth: number; readonly asCaller?: boolean }
   | { readonly kind: 'below'; readonly type: string; readonly field: string; readonly key: string; readonly depth: number; readonly after?: Cursor; readonly limit: number; readonly asCaller?: boolean; readonly write?: boolean; readonly deleted?: boolean }

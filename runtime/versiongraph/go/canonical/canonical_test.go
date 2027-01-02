@@ -12,6 +12,7 @@ import (
 // valueCase is one vector of runtime/versiongraph/testdata/canonical: a
 // value of a class as Postgres renders it (postgres, from the SQL in sql
 // under timeZone), and its canonical JSON, or the reason its rule refuses it.
+// One with no sql is JSON Postgres never renders.
 type valueCase struct {
 	Name      string `json:"name"`
 	Class     string `json:"class"`
@@ -23,7 +24,9 @@ type valueCase struct {
 }
 
 // rowCase is one row vector: a row as to_jsonb renders it, the classes of
-// its columns, and its canonical row.
+// its columns, and its canonical row, or the reason it is refused. recorded
+// is a refused row as RecordedRow reads it; any other row it reads
+// as its canonical row.
 type rowCase struct {
 	Name      string            `json:"name"`
 	Columns   map[string]string `json:"columns"`
@@ -32,6 +35,7 @@ type rowCase struct {
 	Postgres  string            `json:"postgres"`
 	Canonical string            `json:"canonical"`
 	Error     string            `json:"error"`
+	Recorded  string            `json:"recorded"`
 }
 
 func vectorFiles(t *testing.T) []string {
@@ -141,7 +145,8 @@ func TestEveryClassHasVectors(t *testing.T) {
 	}
 }
 
-// TestRowVectors runs every row vector through PostgresRow.
+// TestRowVectors runs every row vector through PostgresRow and
+// RecordedRow.
 func TestRowVectors(t *testing.T) {
 	_, rows := readVectors(t)
 	if len(rows) == 0 {
@@ -149,6 +154,13 @@ func TestRowVectors(t *testing.T) {
 	}
 	for _, c := range rows {
 		t.Run(c.Name, func(t *testing.T) {
+			want := c.Recorded
+			if c.Error == "" {
+				want = c.Canonical
+			}
+			if recorded, err := RecordedRow(c.Columns, json.RawMessage(c.Postgres)); err != nil || string(recorded) != want {
+				t.Fatalf("RecordedRow\n got: %s, %v\nwant: %s", recorded, err, want)
+			}
 			got, err := PostgresRow(c.Columns, json.RawMessage(c.Postgres))
 			if c.Error != "" {
 				var refused *Error
@@ -175,6 +187,9 @@ func TestUnknownClassIsRefused(t *testing.T) {
 	}
 	if _, err := PostgresRow(map[string]string{"id": "point"}, json.RawMessage(`{"id":1}`)); !errors.Is(err, ErrUnknownClass) {
 		t.Errorf("PostgresRow with an unknown class = %v, want ErrUnknownClass", err)
+	}
+	if _, err := RecordedRow(map[string]string{"id": "point"}, json.RawMessage(`{"id":1}`)); !errors.Is(err, ErrUnknownClass) {
+		t.Errorf("RecordedRow with an unknown class = %v, want ErrUnknownClass", err)
 	}
 }
 

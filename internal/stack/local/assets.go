@@ -48,53 +48,64 @@ const (
 // when its crate reaches no `topcoat` package in its Cargo.lock, when the
 // CLI is not on PATH, or when the build is Cranelift's or turns features
 // on, which the CLI, whose own build takes neither, would build over;
-// each of the last three says so, and how to bundle.
-func (p *Provisioner) bundleAppAssets(ctx context.Context, req registry.ProvisionRequest, s *Server, binary string) (string, error) {
+// each of the last three says so, and how to bundle. With stage the copy
+// and its bundle are written into another directory, which it returns, and
+// the app that runs keeps its own until placeStaged puts the new one in
+// its place (Reload).
+func (p *Provisioner) bundleAppAssets(ctx context.Context, req registry.ProvisionRequest, s *Server, binary string, stage bool) (run, staged string, err error) {
 	module := filepath.Join(req.OutputRoot, filepath.FromSlash(s.Module))
 	uses, err := reachesTopcoat(req.OutputRoot, module)
 	if err != nil {
-		return "", fmt.Errorf("local: app %s: %w", s.Deployable, err)
+		return "", "", fmt.Errorf("local: app %s: %w", s.Deployable, err)
 	}
 	if !uses {
-		return binary, nil
+		return binary, "", nil
 	}
 	mode, err := p.rustCodegen()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if mode == RustCodegenCranelift {
 		p.printf("app %s runs with no Topcoat asset bundle, which the Cranelift build does not make; a live list is a GET form", s.Deployable)
-		return binary, nil
+		return binary, "", nil
 	}
 	features, err := rustFeaturesOf(req.Environment, s.Deployable)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if features != "" {
 		p.printf("app %s runs with no Topcoat asset bundle: it is built with the features %s, which the Topcoat CLI's build would leave out; a live list is a GET form", s.Deployable, features)
-		return binary, nil
+		return binary, "", nil
 	}
 	cli, err := p.runner().LookPath(TopcoatCLI)
 	if err != nil {
 		p.printf("app %s runs with no Topcoat asset bundle: %s is not on PATH, so a live list is a GET form; cargo install --locked topcoat-cli --version %s installs the CLI its image bundles with", s.Deployable, TopcoatCLI, servergen.TopcoatCLIVersion)
-		return binary, nil
+		return binary, "", nil
 	}
 	dir, err := filepath.Abs(filepath.Join(req.Dir, AppsDir, s.Deployable))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	assets := filepath.Join(dir, "assets")
+	into := dir
+	if stage {
+		into = filepath.Join(filepath.Dir(dir), stagedDir, s.Deployable)
+		staged = into
+		if err := os.RemoveAll(into); err != nil {
+			return "", "", fmt.Errorf("local: app %s: %w", s.Deployable, err)
+		}
+	}
+	assets := filepath.Join(into, "assets")
 	// A bundle of an earlier build is no bundle of this one: the CLI
 	// writes the whole bundle again.
 	if err := os.RemoveAll(assets); err != nil {
-		return "", fmt.Errorf("local: app %s: %w", s.Deployable, err)
+		return "", "", fmt.Errorf("local: app %s: %w", s.Deployable, err)
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("local: app %s: %w", s.Deployable, err)
+	if err := os.MkdirAll(into, 0o755); err != nil {
+		return "", "", fmt.Errorf("local: app %s: %w", s.Deployable, err)
 	}
 	target, err := filepath.Abs(filepath.Join(req.Dir, RustTargetDir))
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	name := filepath.Base(binary)
 	p.printf("bundle %s: topcoat asset bundle --release --bin %s in %s", s.Deployable, name, s.Module)
@@ -105,13 +116,25 @@ func (p *Provisioner) bundleAppAssets(ctx context.Context, req registry.Provisio
 	}, func(env []string) []string {
 		return setEnvVar(env, "CARGO_TARGET_DIR", target)
 	}); err != nil {
-		return "", fmt.Errorf("local: bundle the assets of app %s: %w", s.Deployable, err)
+		return "", "", fmt.Errorf("local: bundle the assets of app %s: %w", s.Deployable, err)
 	}
-	run := filepath.Join(dir, name)
-	if err := placeBinary(binary, run); err != nil {
-		return "", fmt.Errorf("local: app %s: %w", s.Deployable, err)
+	if err := placeBinary(binary, filepath.Join(into, name)); err != nil {
+		return "", "", fmt.Errorf("local: app %s: %w", s.Deployable, err)
 	}
-	return run, nil
+	return filepath.Join(dir, name), staged, nil
+}
+
+// stagedDir is the directory, under AppsDir, an app's binary and bundle
+// wait in, in a directory of the app's own, until the app starts from
+// them. No deployable's name begins with a dot.
+const stagedDir = ".next"
+
+// placeStaged puts the directory staged in the place of dir.
+func placeStaged(staged, dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return err
+	}
+	return os.Rename(staged, dir)
 }
 
 // placeBinary puts the binary built at from at to: a hard link, or a copy

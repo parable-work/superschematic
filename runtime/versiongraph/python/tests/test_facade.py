@@ -9,8 +9,8 @@ fixture's part, the kind ordered by a string key, with each history entry's
 row; a branch at an older commit; and a merge's conflicts and resolutions,
 which name each unit by field: a field whose column has another name, the
 fixture's group of a tasting's score and verdict, and a note, which is one
-unit; and the graph's import permission, with the time and the permissions a
-write passes."""
+unit; the graph's epoch steps; and its import permission, with the time and
+the permissions a write passes."""
 
 import json
 from dataclasses import dataclass, field, replace
@@ -203,6 +203,18 @@ def test_the_facade_gives_its_engine_the_graphs_import_permission_before_the_cli
         graph.with_actor("").save(ROOT, 1, edits, at=at)
     assert error_code(ImportForbiddenError()) == "import_forbidden"
     assert error_code(InvalidTimeError()) == "invalid_time"
+
+
+def test_the_facade_gives_its_engine_the_graphs_epoch_steps() -> None:
+    # A generated facade's graph carries its schema's epoch steps (#1254):
+    # the facade builds its engine with them, which the core checks there.
+    assert GRAPH.epochs == ""
+    step = [{"epoch": 1, "kinds": {"part": [{"rename": {"from": "title", "to": "heading"}}]}}]
+    VersionGraphFacade(replace(GRAPH, epochs=json.dumps(step)), Unreachable())
+    step[0]["kinds"] = {"part": [{"drop": {"column": "entity_key"}}]}
+    with pytest.raises(VersionGraphError) as refused:
+        VersionGraphFacade(replace(GRAPH, epochs=json.dumps(step)), Unreachable())
+    assert refused.value.code == "invalid_transform"
 
 
 def test_the_facades_order_keys_are_the_cores() -> None:

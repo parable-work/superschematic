@@ -2,6 +2,7 @@ package ormgen
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -30,6 +31,11 @@ type VersionGraph struct {
 	// with. Empty for none, and the facade then carries none: no write
 	// takes a time.
 	ImportPermission string
+
+	// Epochs are the graph's epoch steps (@versionGraph epochs), the JSON
+	// the engine's Epochs option reads. Empty for none, and the facade then
+	// carries none.
+	Epochs string
 
 	RefType     string // e.g. "RecipeRef"
 	CommitType  string // e.g. "RecipeCommit"
@@ -84,6 +90,12 @@ type VersionGraphColumn struct {
 	Guard string
 }
 
+// GraphEpochs is whether a graph of the schema declares epoch steps, which
+// database.go then hands each graph's engine.
+func (o *ORMOutput) GraphEpochs() bool {
+	return slices.ContainsFunc(o.VersionGraphs, func(g VersionGraph) bool { return g.Epochs != "" })
+}
+
 // versionGraphs builds the facade of every graph schema declares, each with
 // importPermission, the DB service's, as its import permission.
 func versionGraphs(schema *ir.Schema, repositories []Repository, importPermission string) ([]VersionGraph, error) {
@@ -98,6 +110,10 @@ func versionGraphs(schema *ir.Schema, repositories []Repository, importPermissio
 	var graphs []VersionGraph
 	for _, g := range described {
 		descriptor, err := g.Descriptor.JSON()
+		if err != nil {
+			return nil, err
+		}
+		epochs, err := g.EpochsJSON()
 		if err != nil {
 			return nil, err
 		}
@@ -117,6 +133,7 @@ func versionGraphs(schema *ir.Schema, repositories []Repository, importPermissio
 			RefType:       ref.TypeName,
 			CommitType:    commit.TypeName,
 			ReleaseType:   release.TypeName,
+			Epochs:        epochs,
 		}
 		if importPermission != "" {
 			vg.ImportPermission = strconv.Quote(importPermission)

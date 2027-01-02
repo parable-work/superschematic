@@ -72,7 +72,7 @@ var repositoryMembers = []string{
 	"restoreThroughCore", "deletedCondition", "readWhere", "readOrder",
 	"notFound", "keptNotFound", "namesAnother", "operate", "operateTable", "operateView", "operationStamps", "createdColumns", "recordsActor", "bindUses", "refuseOwnedUpdate", "refuseUpsert", "upsertInputs", "actor",
 	"clearActor", "runDeadline", "runChange", "runEvent", "refusePreconditions",
-	"viewer", "sees", "held", "accessConditions", "filterConditions", "reachFilter", "requireReach", "reachesRow", "requireCreatedReach", "grantCreatedTarget", "refuseHeldUpsert",
+	"viewer", "sees", "held", "rowsCaller", "accessConditions", "filterConditions", "reachFilter", "requireReach", "reachesRow", "requireCreatedReach", "grantCreatedTarget", "refuseHeldUpsert",
 	"wakeChanges",
 	"wakeSearch",
 	// A merge's rows and a table operation's answer under per-record

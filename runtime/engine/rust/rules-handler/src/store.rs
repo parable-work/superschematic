@@ -227,7 +227,8 @@ pub enum StoreRead {
     /// One page of the rows of a type whose own fields match every
     /// `(field, value)` entry in `equal`, in key order after `after`, at
     /// most `limit` ([`StoreAnswer::Rows`]). Asked by [`Reading::Queries`]
-    /// alone for `ReadRequest::Rows` and `ReadRequest::HasRows`.
+    /// alone for `ReadRequest::Rows`, `ReadRequest::RowsAsCaller` and
+    /// `ReadRequest::HasRows`.
     Matching {
         #[serde(rename = "type")]
         type_name: String,

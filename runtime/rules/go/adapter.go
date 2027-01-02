@@ -149,6 +149,12 @@ type Host struct {
 	// typeName to rows ctx's caller may read by the read table's @audience and
 	// row access rules. Nil applies no extra filter.
 	ReadFilter func(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error)
+	// RowsFilter is ReadFilter for a read across a table as the command's
+	// caller (ReadKindRowsAsCaller, #1260): the rows Pool's pick chooses
+	// among. The generated ORM's keeps them to ctx's principal, as its
+	// ReadFilter does, and with none in ctx to the caller the behaviors run
+	// as. Nil keeps such a read by ReadFilter.
+	RowsFilter func(ctx context.Context, typeName string, args *[]any, offset int) ([]string, error)
 	// WriteFilter is ReadFilter for a read of what the caller may write
 	// (ReadRequest.Write beside AsCaller, #1360): the rows a delete or a
 	// restore of the caller's reaches. A host that sets a ReadFilter and no
@@ -1423,12 +1429,12 @@ func answerOf(ctx context.Context, host Host, request ReadRequest) (Answer, *raw
 			return Answer{}, nil, err
 		}
 		return Answer{Kind: ReadKindLinked, Linked: holding}, nil, nil
-	case ReadKindRows:
+	case ReadKindRows, ReadKindRowsAsCaller:
 		table := host.Layout.Types[request.Type]
 		if table == nil {
 			return Answer{Kind: ReadKindLinked, Linked: &LinkedRows{Rows: []KeyedRow{}}}, nil, nil
 		}
-		rows, rawSubRows, err := readRows(ctx, host.Store, table, request)
+		rows, rawSubRows, err := readRows(ctx, host, table, request)
 		if err != nil {
 			return Answer{}, nil, err
 		}
@@ -1670,57 +1676,16 @@ func fencesOf(ctx context.Context, host Host, reads []Answered) ([]Statement, er
 				return nil, err
 			}
 			fences = append(fences, pf...)
-		case read.Request.Kind == ReadKindRows && read.Answer.Kind == ReadKindLinked && read.Answer.Linked != nil:
-			names := slices.Sorted(maps.Keys(read.Request.Equal))
+		case (read.Request.Kind == ReadKindRows || read.Request.Kind == ReadKindRowsAsCaller) && read.Answer.Kind == ReadKindLinked && read.Answer.Linked != nil:
+			// The page is checked among the rows it was read among, the
+			// caller's for a read as the caller.
 			var baseValues []any
-			var baseConditions []string
-			impossible := false
-			for _, name := range names {
-				var column *Column
-				for i := range table.Own {
-					if table.Own[i].Field == name {
-						column = &table.Own[i]
-					}
-				}
-				if column == nil {
-					return nil, Internal("%s has no own field %s in the behaviors' layout", table.Type, name)
-				}
-				raw := read.Request.Equal[name]
-				if isNull(raw) {
-					baseConditions = append(baseConditions, quote(column.Column)+" IS NULL")
-					continue
-				}
-				if uuidTypes[column.Type] && !column.List {
-					var text string
-					if json.Unmarshal(raw, &text) != nil {
-						impossible = true
-						break
-					}
-					if _, ok := uuidValue(text); !ok {
-						impossible = true
-						break
-					}
-				}
-				value, err := toColumn(raw, *column, table, dialect)
-				if err != nil {
-					return nil, err
-				}
-				baseValues = append(baseValues, value)
-				baseConditions = append(baseConditions, quote(column.Column)+" = "+placeholder(dialect, len(baseValues)))
+			baseConditions, none, err := rowsConditions(ctx, host, table, read.Request, &baseValues)
+			if err != nil {
+				return nil, err
 			}
-			if impossible {
+			if none {
 				continue
-			}
-			if table.Live != nil {
-				baseConditions = append(baseConditions, quote(table.Live.Column)+" IS NULL")
-			}
-			if read.Request.After != "" {
-				after, err := keyValue(table, read.Request.After)
-				if err != nil {
-					return nil, err
-				}
-				baseValues = append(baseValues, after)
-				baseConditions = append(baseConditions, quote(table.Key.Column)+" > "+placeholder(dialect, len(baseValues)))
 			}
 			pf, err := pageFences(dialect, table, baseConditions, baseValues, read.Answer.Linked)
 			if err != nil {

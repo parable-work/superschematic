@@ -113,9 +113,9 @@ pub struct Bridge<'a> {
 /// core reads every row, as it does on a compiled server, so a behavior's
 /// own rules see what they decide on; a read it makes as the caller
 /// (`as_caller`: Rollups' values, a Comments block's reference, what
-/// Evidence cites) answers the rows the caller may read, and so do the
-/// reads of a command whose answer names rows it was not asked about
-/// ([`Held`]).
+/// Evidence cites; `RowsAsCaller`: Pool's `pick`) answers the rows the
+/// caller may read, and so do the reads of a command whose answer names
+/// rows it was not asked about ([`Held`]).
 pub struct Holds<'a> {
     pub reader: &'a Reader,
     /// Every type's live version, whose audience a read of it is held to.
@@ -130,8 +130,8 @@ pub enum Held {
     /// No other: a command on one row, which the caller was held to first.
     AsCaller,
     /// Those of the command's own type: an operation of the table, whose
-    /// answer names its rows (Pool's `pick`, Aliased's `resolve`,
-    /// Calendar's `findAvailability`).
+    /// answer names its rows (Aliased's `resolve`, Calendar's
+    /// `findAvailability`).
     Table,
     /// Every one: an operation of the namespace.
     Every,
@@ -832,7 +832,15 @@ impl Bridge<'_> {
                 tables,
                 after,
                 limit,
+            }
+            | ReadRequest::RowsAsCaller {
+                type_name,
+                equal,
+                tables,
+                after,
+                limit,
             } => {
+                let as_caller = matches!(request, ReadRequest::RowsAsCaller { .. });
                 self.check_readable(own, caller, type_name)?;
                 let Some(spec) = self.spec_of(own, type_name) else {
                     return Ok(Some(Answer::Linked(LinkedRows::default())));
@@ -883,7 +891,7 @@ impl Bridge<'_> {
                                         value,
                                         uuid_fields.contains(field.as_str()),
                                     )
-                                })
+                                }) && self.sees(own, type_name, as_caller, row)
                             })
                             .map(|row| {
                                 let mut keyed = KeyedRow::new(row.id.clone(), core_row(row));
@@ -914,7 +922,7 @@ impl Bridge<'_> {
                             equal: equal.clone(),
                             after: after.clone(),
                             limit: limit.saturating_add(1),
-                            reader: self.reader(own, type_name, false),
+                            reader: self.reader(own, type_name, as_caller),
                         };
                         let Some(StoreAnswer::Rows(rows)) = answers.get(&read) else {
                             ask(read);
@@ -1797,5 +1805,108 @@ mod tests {
             ask(ReadRequest::row("Source", "s")).unwrap_err().status,
             403
         );
+    }
+
+    // A store that answers a type's rows gives a read across the table as
+    // the caller those alone that its caller may read, kept before the page
+    // is cut, as one that answers queries does (#1260). A plain read answers
+    // every row, but to an operation of the table, whose answer names rows.
+    #[test]
+    fn a_read_as_the_caller_over_the_rows_in_memory_keeps_those_it_may_read() {
+        const ALICE: &str = "5f0c3a52-8a5e-4c1b-9d1e-2f6f1b7c8d90";
+        const BOB: &str = "6a1d4b63-9b6f-4d2c-8e2f-3a7a2c8d9e02";
+        let document = serde_json::json!({"name": "Page", "role": "DBTable",
+            "audience": {"owner": "owner"},
+            "fields": [{"name": "owner", "typeRef": {"name": "Identity.UUID"}}]});
+        let model = crate::document::read(&document, &crate::Declarations::ported())
+            .expect("a type of an audience");
+        let own = model.spec();
+        let specs = BTreeMap::from([("Page".to_owned(), own.clone())]);
+        let models = BTreeMap::from([("Page".to_owned(), model)]);
+        let row = |id: &str, seen_by: Option<&str>| {
+            let mut data = Map::new();
+            data.insert("effectiveAgents".into(), Value::from("followRole"));
+            if let Some(id) = seen_by {
+                data.insert("effectiveAudience".into(), Value::from(vec![id]));
+            }
+            StoredRow {
+                id: id.into(),
+                data,
+                ..StoredRow::default()
+            }
+        };
+        let mut answers = StoreAnswers::new();
+        answers.answer(
+            StoreRead::Rows {
+                type_name: "Page".into(),
+            },
+            StoreAnswer::Rows(vec![
+                row("p1", Some(ALICE)),
+                row("p2", None),
+                row("p3", Some(BOB)),
+            ]),
+        );
+        let bob = Caller::new(BOB, Vec::<String>::new());
+        let reader = Reader::of(&bob).expect("a reader");
+        let read = |request: &ReadRequest, held: Option<Held>| {
+            let bridge = Bridge {
+                core: &Core::new(),
+                specs: &specs,
+                hearing: &BTreeSet::new(),
+                own: None,
+                readable: None,
+                reading: Reading::Rows,
+                keeps: &BTreeSet::new(),
+                namespace: "",
+                holds: held.map(|held| Holds {
+                    reader: &reader,
+                    models: &models,
+                    held,
+                }),
+            };
+            match bridge.answer(
+                &own,
+                &bob,
+                request,
+                &answers,
+                &BTreeMap::new(),
+                &mut IndexedReads::default(),
+            ) {
+                Ok(Some(Answer::Linked(page))) => (
+                    page.rows.into_iter().map(|row| row.key).collect::<Vec<_>>(),
+                    page.more,
+                ),
+                answer => panic!("{request:?} answered {answer:?}"),
+            }
+        };
+        let plain = |limit| ReadRequest::Rows {
+            type_name: "Page".into(),
+            equal: Map::new(),
+            tables: Vec::new(),
+            after: None,
+            limit,
+        };
+        let as_caller = |limit| ReadRequest::RowsAsCaller {
+            type_name: "Page".into(),
+            equal: Map::new(),
+            tables: Vec::new(),
+            after: None,
+            limit,
+        };
+        let page = |keys: &[&str], more| {
+            let keys: Vec<String> = keys.iter().map(|key| (*key).to_owned()).collect();
+            (keys, more)
+        };
+        for held in [Held::AsCaller, Held::Table, Held::Every] {
+            assert_eq!(read(&as_caller(9), Some(held)), page(&["p2", "p3"], false));
+            assert_eq!(read(&as_caller(1), Some(held)), page(&["p2"], true));
+        }
+        assert_eq!(read(&plain(9), Some(Held::AsCaller)).0.len(), 3);
+        assert_eq!(
+            read(&plain(9), Some(Held::Table)),
+            page(&["p2", "p3"], false)
+        );
+        // The background's caller is held to nothing.
+        assert_eq!(read(&as_caller(9), None).0.len(), 3);
     }
 }

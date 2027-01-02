@@ -29,16 +29,18 @@
 //!
 //! An operation of the table as a whole (D104) runs on no row
 //! ([`View::on_table`]): it reads the rows of a type through
-//! [`View::read_rows`], asks the uses that implement a contract about each
-//! ([`View::ask`]), and reaches a row only through [`Cx::call_on`] and
-//! [`Cx::create_row`]; a write of its own state is a defect.
+//! [`View::read_rows`], or those its caller may read through
+//! [`View::read_rows_as_caller`], asks the uses that implement a contract
+//! about each ([`View::ask`]), and reaches a row only through
+//! [`Cx::call_on`] and [`Cx::create_row`]; a write of its own state is a
+//! defect.
 
 use std::collections::BTreeMap;
 use std::ops::Deref;
 
 use serde_json::{Map, Value};
 
-use crate::behavior::{ContractQuery, Hook, Stop};
+use crate::behavior::{ContractQuery, Hook, OperationCall, Stop};
 use crate::changes::{DeadlineChange, OutboxEvent, SharedRowChange, SubRowChange, SubRowWrite};
 use crate::command::Caller;
 use crate::reads::{
@@ -144,6 +146,18 @@ impl<'r, C> View<'r, C> {
     /// request a behavior's code makes for itself presents nothing.
     pub fn precondition(&self) -> Option<&'r Value> {
         self.precondition
+    }
+
+    /// The use's own entry of the command's preconditions, on the command's
+    /// row, whatever the hook is asked about; `None` on another row. A guard
+    /// asked about an operation's write of the row's own fields
+    /// ([`Cx::update`]) is handed no [`View::precondition`], and reads here
+    /// whether the command presented one (Lease's token, #1260).
+    pub fn command_precondition(&self) -> Option<&'r Value> {
+        if self.frame.row != self.run.top.row {
+            return None;
+        }
+        self.run.command.preconditions.get(self.use_id())
     }
 
     /// Whether the caller holds a permission, as the core's matcher
@@ -293,7 +307,7 @@ impl<'r, C> View<'r, C> {
     /// hold its values (null: no value), each with the sub-table rows
     /// `tables` names, in key order, [`crate::LINKED_PAGE`] at most, after
     /// the key `after` when given. A rule over a table's rows pages it to the
-    /// end (Pool's pick); the run's own writes are not in it.
+    /// end (Ordered's arrange); the run's own writes are not in it.
     pub fn read_rows(
         &self,
         type_name: &str,
@@ -302,6 +316,30 @@ impl<'r, C> View<'r, C> {
         after: Option<&str>,
     ) -> Hook<&'r LinkedRows> {
         self.run.read_linked(&ReadRequest::rows(
+            type_name,
+            equal.clone(),
+            tables.to_vec(),
+            after,
+        ))
+    }
+
+    /// One page of the rows [`Self::read_rows`] reads, those the command's
+    /// caller may read alone, by the table's `@audience` and row access
+    /// rules ([`ReadRequest::RowsAsCaller`], #1260). An operation of the
+    /// table that answers one of its rows reads this (Pool's pick), so it
+    /// chooses among the rows its caller sees and says nothing of the
+    /// others. The caller is the principal the host's reads keep to, and
+    /// with none the one the command runs as ([`Self::caller`]). A rule
+    /// whose outcome never depends on the caller reads
+    /// [`Self::read_rows`].
+    pub fn read_rows_as_caller(
+        &self,
+        type_name: &str,
+        equal: &Map<String, Value>,
+        tables: &[TableRef],
+        after: Option<&str>,
+    ) -> Hook<&'r LinkedRows> {
+        self.run.read_linked(&ReadRequest::rows_as_caller(
             type_name,
             equal.clone(),
             tables.to_vec(),
@@ -625,9 +663,9 @@ pub struct Cx<'r, C> {
     /// Whether this is the handler of the command's own operation, the one
     /// whose [`Cx::unchanged`] the core honors.
     pub(crate) own: bool,
-    /// Whether this is an operation's handler, the one context that writes
-    /// its row's own fields ([`Cx::update`]).
-    pub(crate) handler: bool,
+    /// The call this is the handler of, when it is an operation's, the one
+    /// context that writes its row's own fields ([`Cx::update`]).
+    pub(crate) handler: Option<OperationCall<'r>>,
     /// Whether this is a deadline's handler, whose calls on its row a guard
     /// is told are the worker's requests ([`crate::GuardRequest`]'s
     /// `fired`).
@@ -729,8 +767,9 @@ impl<'r, C> Cx<'r, C> {
     /// operation's handler (D103's step 4; the engine's `update()`): the
     /// patch is held to an update's validation and to every use's guard,
     /// as a caller's update of the row is, though no guard is handed a
-    /// precondition, since the command's are the operation's; and the
-    /// operation's after-change hooks hear the own fields as they were
+    /// precondition, since the command's are the operation's, and each is
+    /// told the call this handler runs for ([`crate::GuardRequest::call`]);
+    /// and the operation's after-change hooks hear the own fields as they were
     /// before it ([`crate::Change::Operation`]'s `before`). A field
     /// anchor's field is its behavior's, which no patch writes. A patch
     /// that leaves the fields as they are asks no guard and writes nothing.
@@ -739,11 +778,11 @@ impl<'r, C> Cx<'r, C> {
     pub fn update(&self, patch: &Value) -> Hook<bool> {
         self.off_table("update()")?;
         self.writing("update()")?;
-        if !self.handler {
+        let Some(call) = self.handler else {
             return Err(self.defect(
                 "update() is an operation's: an initializer, a deadline and an after-change hook write the use's own state alone",
             ));
-        }
+        };
         let Some(patch) = patch.as_object() else {
             return Err(self.defect(
                 "update() takes a JSON merge patch of the row's own fields: a JSON object",
@@ -751,7 +790,7 @@ impl<'r, C> Cx<'r, C> {
         };
         self.view
             .run
-            .update_own(self.view.frame, self.view.index, patch, &Map::new())
+            .update_own(self.view.frame, self.view.index, call, patch, &Map::new())
     }
 
     /// Writes the row's own fields as [`Cx::update`] does, saying where each
@@ -766,11 +805,11 @@ impl<'r, C> Cx<'r, C> {
     pub fn update_attributed(&self, patch: &Value, attribution: &Value) -> Hook<bool> {
         self.off_table("update_attributed()")?;
         self.writing("update_attributed()")?;
-        if !self.handler {
+        let Some(call) = self.handler else {
             return Err(self.defect(
                 "update_attributed() is an operation's: an initializer, a deadline and an after-change hook write the use's own state alone",
             ));
-        }
+        };
         let Some(patch) = patch.as_object() else {
             return Err(self.defect(
                 "update_attributed() takes a JSON merge patch of the row's own fields: a JSON object",
@@ -779,7 +818,7 @@ impl<'r, C> Cx<'r, C> {
         let entries = attributed(patch, attribution).map_err(|reason| self.defect(reason))?;
         self.view
             .run
-            .update_own(self.view.frame, self.view.index, patch, &entries)
+            .update_own(self.view.frame, self.view.index, call, patch, &entries)
     }
 
     /// Holds a JSON merge patch of the row's own fields to an update's
@@ -1217,6 +1256,14 @@ impl<'r, C> Cx<'r, C> {
             key,
             patch,
         )
+    }
+
+    /// Runs several calls and writes as one (#1253): when `work` stops,
+    /// refused or waiting, what all of them did is undone, as a refused
+    /// [`Cx::call`] is undone alone, and the stop returns. Writes of this
+    /// row's own state in it ([`Cx::set`]) are undone too.
+    pub fn together<T>(&self, work: impl FnOnce() -> Hook<T>) -> Hook<T> {
+        self.view.run.undoing(work)
     }
 
     /// Creates a row of a type, this one or another, by its key, its own

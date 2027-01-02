@@ -12,10 +12,11 @@ import (
 
 // jsonSchemaFlags holds one json-schema command's flag values.
 type jsonSchemaFlags struct {
-	config     bool
-	taskFile   bool
-	taskPlan   bool
-	namingPath string
+	config      bool
+	taskFile    bool
+	taskPlan    bool
+	checkReport bool
+	namingPath  string
 }
 
 // newJSONSchemaCmd emits the JSON Schema definitions the JSON and YAML
@@ -37,7 +38,10 @@ schema.config.yaml service configuration forms instead (generated from
 
 With --task-file, prints the JSON Schema of the task file a Tasks
 service's build writes, and with --task-plan that of the plan the tasks
-plan command prints. A reader in another language generates its types from them.`,
+plan command prints. A reader in another language generates its types from them.
+
+With --check-report, prints the JSON Schema of the document check --json
+writes.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runJSONSchema(cmd, a, flags)
@@ -46,7 +50,8 @@ plan command prints. A reader in another language generates its types from them.
 	cmd.Flags().BoolVar(&flags.config, "config", false, "emit the schema.config.{json,yaml} JSON Schema instead")
 	cmd.Flags().BoolVar(&flags.taskFile, "task-file", false, "emit the JSON Schema of the task file a Tasks service's build writes instead")
 	cmd.Flags().BoolVar(&flags.taskPlan, "task-plan", false, "emit the JSON Schema of the plan `tasks plan` prints instead")
-	cmd.MarkFlagsMutuallyExclusive("config", "task-file", "task-plan")
+	cmd.Flags().BoolVar(&flags.checkReport, "check-report", false, "emit the JSON Schema of the document `check --json` writes instead")
+	cmd.MarkFlagsMutuallyExclusive("config", "task-file", "task-plan", "check-report")
 	addNamingFlag(cmd, &flags.namingPath, "(default: built-in names; json-schema has no service directory to find superschematic.toml from)")
 	return cmd
 }
@@ -65,6 +70,10 @@ func runJSONSchema(cmd *cobra.Command, a *app, flags *jsonSchemaFlags) error {
 	}
 	if flags.taskPlan {
 		_, _ = cmd.OutOrStdout().Write(tasks.PlanSchema())
+		return nil
+	}
+	if flags.checkReport {
+		_, _ = cmd.OutOrStdout().Write(checkReportSchema)
 		return nil
 	}
 	// The same registry build threads through the loader and generators;

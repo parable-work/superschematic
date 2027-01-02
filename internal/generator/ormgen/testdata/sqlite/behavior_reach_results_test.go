@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	types "example.com/schemas/types/go/fixture-audience-behaviors-db"
 	"github.com/google/uuid"
@@ -251,6 +252,153 @@ func TestBehaviorOperationsKeepToTheCallerOnSQLite(t *testing.T) {
 		for _, ctx := range []context.Context{asUser(alice), setup} {
 			if member := pick(t, ctx); member == nil || member.Key != runner.Id.String() {
 				t.Fatalf("pick = %+v, want the runner %s", member, runner.Id)
+			}
+		}
+	})
+
+	t.Run("a pick keeps to whom its reads keep to, and a behavior caller alone keeps the pick to the runners it sees", func(t *testing.T) {
+		// The private runner of rank 1, then one a team is named on, one
+		// everyone but an agent run sees and one everyone sees. A pick answers
+		// the best of those its caller sees (#1260): the principal the reads
+		// keep to, or with none whom the behaviors run as, whose reads still
+		// list every runner.
+		team := uuid.New()
+		var keys []types.IdentityUUID
+		for rank := int64(2); rank <= 4; rank++ {
+			input := &RunnerCreate{Owner: id(t, alice), Rank: types.GenericInt64(rank), Audience: "everyone"}
+			if rank == 2 {
+				input.Audience, input.AudienceNamed = "named", []types.IdentityUUID{id(t, team)}
+			}
+			if rank == 3 {
+				input.AgentAccess = "none"
+			}
+			row, err := db.GetRunnerRepository().CreateOne(setup, input)
+			if err != nil {
+				t.Fatalf("create the runner of rank %d: %v", rank, err)
+			}
+			keys = append(keys, *row.Id)
+		}
+		named := func(ctx context.Context, caller rules.Caller) context.Context { return WithBehaviorCaller(ctx, caller) }
+		user := rules.Caller{Subject: fmt.Sprint(id(t, bob))}
+		member := rules.Caller{Subject: fmt.Sprint(id(t, bob)), Teams: []string{team.String()}}
+		for _, c := range []struct {
+			who         string
+			ctx         context.Context
+			sees, picks int
+		}{
+			{"no caller", background, 4, 1},
+			{"the system actor", AsSystem(background), 4, 1},
+			{"a behavior caller that names no one", named(background, rules.Caller{Permissions: []string{"runners"}}), 4, 1},
+			{"a behavior caller alone", named(background, user), 4, 3},
+			{"a behavior caller on the system actor's repositories", named(AsSystem(background), user), 4, 3},
+			{"a behavior caller named as the system actor", named(background, rules.Caller{Subject: fmt.Sprint(SystemActorID)}), 4, 3},
+			{"a behavior caller in the team", named(background, member), 4, 2},
+			{"an agent run that acts for the owner", named(background, rules.Caller{Subject: uuid.New().String(), Kind: "agent", ActingFor: alice.String(), ActingForKind: "user"}), 4, 1},
+			{"an agent run that acts for a user", named(background, rules.Caller{Subject: uuid.New().String(), Kind: "agent", ActingFor: bob.String()}), 4, 4},
+			{"a user id alone", WithUserID(background, id(t, bob)), 4, 3},
+			{"the principal", asUser(bob), 2, 3},
+			{"the principal and the owner as the behavior caller", named(asUser(bob), rules.Caller{Subject: alice.String()}), 2, 3},
+			{"the principal and a behavior caller in the team", named(asUser(bob), member), 2, 3},
+		} {
+			rows, _, err := db.GetRunnerRepository().FindMany(c.ctx, nil, &RunnerFindOptions{Fields: RunnerFields{}.All()})
+			if err != nil {
+				t.Fatalf("list the runners under %s: %v", c.who, err)
+			}
+			if len(rows) != c.sees {
+				t.Errorf("a read under %s lists %d runners, want %d", c.who, len(rows), c.sees)
+			}
+			picked, err := db.GetRunnerRepository().Pool().Pick(c.ctx, RunnerPoolPickParams{})
+			if err != nil {
+				t.Fatalf("pick under %s: %v", c.who, err)
+			}
+			if picked.Member == nil || picked.Member.Order == nil || int(*picked.Member.Order) != c.picks {
+				t.Errorf("pick under %s = %+v, want the runner of rank %d", c.who, picked.Member, c.picks)
+			}
+		}
+		for _, key := range keys {
+			if err := db.GetRunnerRepository().DeleteOne(setup, key); err != nil {
+				t.Fatalf("delete the runner %s: %v", key, err)
+			}
+		}
+	})
+
+	t.Run("pick chooses among the runners its caller sees", func(t *testing.T) {
+		// Beside the private runner of rank 1: one a team is named on, then
+		// one everyone sees, then another.
+		team := uuid.New()
+		runner := func(rank int64, audience string, named ...uuid.UUID) types.IdentityUUID {
+			t.Helper()
+			input := &RunnerCreate{Owner: id(t, alice), Rank: types.GenericInt64(rank), Audience: audience}
+			for _, who := range named {
+				input.AudienceNamed = append(input.AudienceNamed, id(t, who))
+			}
+			row, err := db.GetRunnerRepository().CreateOne(setup, input)
+			if err != nil {
+				t.Fatalf("create the runner of rank %d: %v", rank, err)
+			}
+			return *row.Id
+		}
+		shared, open, last := runner(2, "named", team), runner(3, "everyone"), runner(4, "everyone")
+		member := as(access.Principal{Subject: carol.String(), Kind: access.KindUser, Teams: []string{team.String()}})
+		party := as(access.Principal{
+			Subject: uuid.New().String(),
+			Kind:    access.KindParty,
+			Grants:  []access.GrantReach{{ID: "g1", TargetType: "Runner", TargetID: last.String()}},
+		})
+		pick := func(t *testing.T, ctx context.Context) *RunnerPoolPickResult {
+			t.Helper()
+			picked, err := db.GetRunnerRepository().Pool().Pick(ctx, RunnerPoolPickParams{})
+			if err != nil {
+				t.Fatalf("pick: %v", err)
+			}
+			return picked
+		}
+		for _, c := range []struct {
+			who    string
+			ctx    context.Context
+			runner types.IdentityUUID
+		}{
+			{"a user", asUser(bob), open},
+			{"a member of the team", member, shared},
+			{"a party its grant lets reach the last one", party, last},
+		} {
+			if picked := pick(t, c.ctx); picked.Member == nil || picked.Member.Key != c.runner.String() {
+				t.Fatalf("pick for %s = %+v, want the runner %s", c.who, picked.Member, c.runner)
+			}
+		}
+
+		// With every one out, each caller is told the soonest time of the
+		// runners it sees: the private one's, the soonest of all, for its
+		// owner and for no caller alone.
+		now := time.Now().UnixMilli()
+		private := pick(t, setup).Member
+		if private == nil || private.Order == nil || *private.Order != 1 {
+			t.Fatalf("pick for no caller = %+v, want the private runner", private)
+		}
+		privateID, err := types.ParseIdentityUUID(private.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for minutes, key := range []types.IdentityUUID{privateID, shared, open, last} {
+			until := now + int64(minutes+10)*60_000
+			if _, err := db.GetRunnerRepository().Pool().MarkOut(setup, key, RunnerPoolMarkOutParams{Reason: "quota", Until: &until}); err != nil {
+				t.Fatalf("mark %s out: %v", key, err)
+			}
+		}
+		for _, c := range []struct {
+			who     string
+			ctx     context.Context
+			minutes int64
+		}{
+			{"no caller", setup, 10},
+			{"the owner", asUser(alice), 10},
+			{"a member of the team", member, 11},
+			{"a user", asUser(bob), 12},
+			{"a party its grant lets reach the last one", party, 13},
+		} {
+			picked := pick(t, c.ctx)
+			if picked.Member != nil || picked.Until == nil || *picked.Until != now+c.minutes*60_000 {
+				t.Fatalf("pick for %s with every runner out = %+v, until %v, want the time %d minutes on", c.who, picked.Member, picked.Until, c.minutes)
 			}
 		}
 	})

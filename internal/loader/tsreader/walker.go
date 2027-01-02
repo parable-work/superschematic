@@ -518,7 +518,8 @@ func (w *walker) versionedConfigFromDecorator(d decoratorRef) (*ir.VersionedConf
 }
 
 // versionGraphFromDecorator reads @versionGraph({ name?, schemaEpoch?,
-// snapshotEvery? }?). The bare and empty forms give the zero config: the
+// epochs?, snapshotEvery?, enqueueOnCommit?, enqueueOnRelease?, receipts?
+// }?). The bare and empty forms give the zero config: the
 // graph takes the root's name, epoch 0 and the default snapshot interval.
 func (w *walker) versionGraphFromDecorator(d decoratorRef) (*ir.VersionGraphConfig, *SchemaError) {
 	out := &ir.VersionGraphConfig{}
@@ -592,6 +593,12 @@ func (w *walker) versionGraphScalars(d decoratorRef, out *ir.VersionGraphConfig,
 				return errorAtNode(d.node, "@versionGraph schemaEpoch must be an integer literal")
 			}
 			out.SchemaEpoch = int64(f)
+		case "epochs":
+			steps, err := graphEpochs(value)
+			if err != nil {
+				return errorAtNode(d.node, "@versionGraph %v", err)
+			}
+			out.Epochs = steps
 		case "snapshotEvery":
 			f, ok := value.(float64)
 			if !ok || f != float64(int64(f)) {

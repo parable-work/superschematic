@@ -368,7 +368,9 @@ restart, and that includes a publish that moved no model.
 - A step that fails, such as a `data-dependent` step you allowed over rows
   that violate it, stops the publish. The plan stays in progress, and the
   database serves no request until a publish of the same documents
-  resumes it, once the rows are fixed.
+  resumes it, once the rows are fixed. When it changed nothing, because the
+  rows refused its first step, a publish of other documents may take its
+  place.
 
 ## Secret fields
 

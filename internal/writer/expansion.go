@@ -17,8 +17,9 @@ import (
 // types of those events, which carry an Origin, the operations and types a
 // batch and an export option add (#819, #820), the uses a bundle adds for
 // the bundle a table lists (D103, step 5), the checks a type takes from the
-// class it extends or is a view of, and what a RichText field's blocks
-// hold, with the key each reference of a block became (#1348). The
+// class it extends or is a view of, what a RichText field's blocks hold,
+// with the key each reference of a block became (#1348), and the mark of a
+// body's member whose null clears its column (#1260). The
 // declarations stay, so a written schema file expands to the
 // same IR when it is read back. schema itself is not modified.
 func withoutExpansion(schema *ir.Schema) *ir.Schema {
@@ -154,7 +155,7 @@ func typeHasExpansion(td *ir.TypeDef) bool {
 		return true
 	}
 	for _, fd := range td.Fields {
-		if fd.Origin != "" || fd.Owned() || fd.IsRichText() {
+		if fd.Origin != "" || fd.Owned() || fd.IsRichText() || fd.TakesNull {
 			return true
 		}
 	}
@@ -207,6 +208,11 @@ func authoredType(td *ir.TypeDef) *ir.TypeDef {
 	for _, fd := range td.Fields {
 		owned = owned || fd.Owned()
 		if fd.Origin == "" && !fd.Owned() {
+			if fd.TakesNull {
+				authored := *fd
+				authored.TakesNull = false
+				fd = &authored
+			}
 			copied.Fields = append(copied.Fields, authoredRichText(td, fd))
 		}
 	}

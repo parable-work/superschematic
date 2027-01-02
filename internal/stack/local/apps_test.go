@@ -338,7 +338,7 @@ func TestRunJobWithAnApp(t *testing.T) {
 	}
 
 	f.runner.mu.Lock()
-	f.runner.inUse = slices.DeleteFunc(f.runner.inUse, func(p int) bool { return p == port })
+	f.runner.listens = nil
 	f.runner.mu.Unlock()
 	err := run.RunJob(context.Background(), f.req, shipOrders)
 	if want := "app " + backofficeApp + " does not listen at " + local.ServerURL(port); err == nil || !strings.Contains(err.Error(), want) {

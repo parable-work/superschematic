@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +18,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/parable-work/superschematic/internal/jsonschemas"
 	"github.com/parable-work/superschematic/internal/loader/tsreader"
 	"github.com/parable-work/superschematic/internal/loader/verify"
+	"github.com/parable-work/superschematic/internal/sentinel"
+	"github.com/parable-work/superschematic/stack/stacktest"
 )
 
 // runCheckCommand runs `check` with args and returns its stdout and error.
@@ -36,9 +41,20 @@ func runCheckCommand(t *testing.T, args ...string) (string, error) {
 func checkJSON(t *testing.T, args ...string) (checkReport, error) {
 	t.Helper()
 	out, err := runCheckCommand(t, append([]string{"--json"}, args...)...)
+	return decodeCheckReport(t, out), err
+}
+
+// decodeCheckReport decodes a document of check --json, which the schema
+// json-schema --check-report prints describes.
+func decodeCheckReport(t *testing.T, document string) checkReport {
+	t.Helper()
+	schema, err := jsonschemas.Compile("superschematic://cli/check-report.schema.json", checkReportSchema)
+	require.NoError(t, err)
+	require.NoError(t, jsonschemas.Validate(schema, []byte(document)), document)
 	var report checkReport
-	require.NoError(t, json.Unmarshal([]byte(out), &report), out)
-	return report, err
+	require.NoError(t, json.Unmarshal([]byte(document), &report), document)
+	require.Equal(t, checkReportVersion, report.Version)
+	return report
 }
 
 func serviceStatuses(report checkReport) map[string]string {
@@ -305,6 +321,35 @@ func TestCheckWatchRechecksWhatAnEditAffects(t *testing.T) {
 	}
 }
 
+// TestCheckWatchOfAnEditThatAffectsNothingNamed: --watch of one service
+// prints a document for an edit to one it does not depend on, which checked
+// no service: an empty list, as the document's schema has it.
+func TestCheckWatchOfAnEditThatAffectsNothingNamed(t *testing.T) {
+	servicesRoot := prepareTSServicesRoot(t, "fixture-chain-base", "fixture-db")
+	ctx, cancel := context.WithCancel(context.Background())
+	out := &lockedBuffer{}
+	root := New(Config{})
+	root.SetOut(out)
+	root.SetErr(new(bytes.Buffer))
+	root.SetArgs([]string{"check", "--watch", "--json", "--interval", "20ms", filepath.Join(servicesRoot, "fixture-db")})
+	done := make(chan error, 1)
+	go func() { done <- root.ExecuteContext(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	next := watchReports(t, out)
+	assert.Equal(t, []string{"fixture-db"}, next().Checked)
+	other := firstSchemaFile(t, filepath.Join(servicesRoot, "fixture-chain-base"))
+	writeByRename(t, other, append(mustRead(t, other), "\n"...))
+	report := next()
+	assert.True(t, report.OK)
+	assert.Equal(t, []string{other}, report.Changed)
+	assert.Equal(t, map[string]string{"fixture-db": "ok"}, serviceStatuses(report))
+	assert.Contains(t, out.String(), `"checked":[]`)
+}
+
 // watchReports returns a function that waits for the next document a
 // watch writes to out and decodes it.
 func watchReports(t *testing.T, out *lockedBuffer) func() checkReport {
@@ -320,16 +365,244 @@ func watchReports(t *testing.T, out *lockedBuffer) func() checkReport {
 				lines = append(lines, scanner.Text())
 			}
 			if len(lines) > read {
-				var report checkReport
-				require.NoError(t, json.Unmarshal([]byte(lines[read]), &report), lines[read])
 				read++
-				return report
+				return decodeCheckReport(t, lines[read-1])
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
 		t.Fatalf("no watch result after %d; output:\n%s", read, out.String())
 		return checkReport{}
 	}
+}
+
+// TestCheckWatchPassesOverWhatACheckWrites: the sentinel, the generated
+// tables and their lines in the service's index that the first check wrote
+// are no edit, so the next document is the next edit's.
+func TestCheckWatchPassesOverWhatACheckWrites(t *testing.T) {
+	servicesRoot := prepareTSServicesRoot(t, "fixture-version-graph-db")
+	service := filepath.Join(servicesRoot, "fixture-version-graph-db")
+	for _, written := range []string{sentinel.GeneratedFile, sentinel.TablesFile} {
+		require.NoError(t, os.Remove(filepath.Join(service, filepath.FromSlash(written))))
+	}
+	index := filepath.Join(service, filepath.FromSlash(sentinel.IndexFile))
+	require.NoError(t, os.WriteFile(index, []byte("export const own = 1;"), 0o644))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := &lockedBuffer{}
+	root := New(Config{})
+	root.SetOut(out)
+	root.SetErr(new(bytes.Buffer))
+	root.SetArgs([]string{"check", "--watch", "--json", "--interval", "20ms", servicesRoot})
+	done := make(chan error, 1)
+	go func() { done <- root.ExecuteContext(ctx) }()
+
+	next := watchReports(t, out)
+	require.True(t, next().OK)
+	for _, written := range []string{sentinel.GeneratedFile, sentinel.TablesFile} {
+		require.FileExists(t, filepath.Join(service, filepath.FromSlash(written)))
+	}
+	require.Contains(t, string(mustRead(t, index)), "./tables.generated")
+	time.Sleep(200 * time.Millisecond)
+	edited := firstSchemaFile(t, service)
+	writeByRename(t, edited, append(mustRead(t, edited), "\n"...))
+	assert.Equal(t, []string{edited}, next().Changed)
+	cancel()
+	require.NoError(t, <-done)
+}
+
+// TestCheckWatchFollowsARemovedReExport: taking the line a check maintains
+// out of a service's index, or removing an index that holds nothing else, is
+// an edit, and the check of it writes the line back. That it does is none.
+func TestCheckWatchFollowsARemovedReExport(t *testing.T) {
+	const line = "export * from \"./service.generated\";\n"
+	services := prepareStackServicesRoot(t)
+	index := filepath.Join(services, "shop-api", "src", "index.ts")
+	managed := filepath.Join(services, "shop-media", "src", "index.ts")
+	require.NoError(t, os.WriteFile(managed, []byte(line), 0o644))
+	ctx, cancel := context.WithCancel(context.Background())
+	out := &lockedBuffer{}
+	root := New(Config{}, &stacktest.Extension{})
+	root.SetOut(out)
+	root.SetErr(new(bytes.Buffer))
+	root.SetArgs([]string{"check", "--watch", "--json", "--interval", "20ms", services})
+	done := make(chan error, 1)
+	go func() { done <- root.ExecuteContext(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	next := watchReports(t, out)
+	first := next()
+	require.True(t, first.OK, "%+v", first.Diagnostics)
+
+	schema := filepath.Join(services, "shop-stack", "src", "stack.schema.ts")
+	for _, take := range []struct {
+		path string
+		out  func()
+	}{
+		{index, func() {
+			content := mustRead(t, index)
+			require.Contains(t, string(content), line)
+			writeByRename(t, index, bytes.Replace(content, []byte(line), nil, 1))
+		}},
+		{managed, func() { require.NoError(t, os.Remove(managed)) }},
+		{managed, func() { writeByRename(t, managed, nil) }},
+	} {
+		// Twice, since the line is back after the first.
+		for range 2 {
+			take.out()
+			report := next()
+			assert.Equal(t, []string{take.path}, report.Changed)
+			assert.True(t, report.OK, "%+v", report.Diagnostics)
+			require.Contains(t, string(mustRead(t, take.path)), line)
+		}
+		time.Sleep(100 * time.Millisecond)
+		writeByRename(t, schema, append(mustRead(t, schema), "// edited\n"...))
+		report := next()
+		assert.Equal(t, []string{schema}, report.Changed, "the line the check wrote is an edit")
+		assert.True(t, report.OK, "%+v", report.Diagnostics)
+	}
+
+	// Of a service that does not load, the line stays out, and the index is
+	// not checked again until an edit.
+	api := firstSchemaFile(t, filepath.Dir(filepath.Dir(index)))
+	whole := mustRead(t, api)
+	writeByRename(t, api, append(bytes.Clone(whole), "\nexport abstract class Broken { value: NoSuchType; }\n"...))
+	require.False(t, next().OK)
+	writeByRename(t, index, bytes.Replace(mustRead(t, index), []byte(line), nil, 1))
+	assert.Equal(t, []string{index}, next().Changed)
+	time.Sleep(100 * time.Millisecond)
+	writeByRename(t, api, whole)
+	report := next()
+	assert.Equal(t, []string{api}, report.Changed)
+	assert.True(t, report.OK, "%+v", report.Diagnostics)
+	assert.Contains(t, string(mustRead(t, index)), line)
+}
+
+// TestTheDocumentedVSCodeTaskReadsAWatch: the problem matchers of the task
+// the CLI reference gives take every finding check --watch prints that
+// names a file, and no other line, and its patterns tell where one check's
+// findings begin and end.
+func TestTheDocumentedVSCodeTaskReadsAWatch(t *testing.T) {
+	type pattern struct {
+		Kind                                  string
+		Regexp                                *regexp.Regexp
+		File, Line, Column, Severity, Message int
+	}
+	var documented struct {
+		Tasks []struct {
+			Command        string
+			Args           []string
+			ProblemMatcher []struct {
+				Pattern    pattern
+				Background struct {
+					BeginsPattern, EndsPattern *regexp.Regexp
+				}
+			}
+		}
+	}
+	page := string(mustRead(t, filepath.Join("..", "docs", "src", "content", "docs", "reference", "cli.md")))
+	for _, block := range strings.Split(page, "```json\n")[1:] {
+		block, _, _ = strings.Cut(block, "```")
+		if strings.Contains(block, "problemMatcher") {
+			require.NoError(t, json.Unmarshal([]byte(block), &documented), block)
+		}
+	}
+	require.Len(t, documented.Tasks, 1)
+	task := documented.Tasks[0]
+	require.Equal(t, []string{"check", "--watch"}, task.Args)
+	require.Len(t, task.ProblemMatcher, 2)
+
+	// A TypeScript service with an error at a position, a JSON one with an
+	// error that has none, and one with two warnings, one accepted.
+	servicesRoot := prepareTSServicesRoot(t, "fixture-db")
+	edited := firstSchemaFile(t, filepath.Join(servicesRoot, "fixture-db"))
+	original := mustRead(t, edited)
+	located := append(append([]byte(nil), original...), "\nexport abstract class Broken { value: NoSuchType; }\n"...)
+	writeJSONService(t, servicesRoot, "shop-db", `{"name": "shop-db", "kind": "DB", "outputs": {"types": {"go": {"enabled": true}}}}`, `{"types": {"Product": {"name": "Product", "role": "Nothing"}}}`)
+	view := func(name string) string {
+		return fmt.Sprintf(`%q: {"name": %q, "role": "APIView", "source": {"target": "temp-api.Tenant"}, "fields": [{"name": "id", "typeRef": {"name": "string"}, "required": true}]}`, name, name)
+	}
+	writeJSONService(t, servicesRoot, "temp-api", `{"name": "temp-api", "kind": "API", "outputs": {}}`, `{"types": {
+		"Tenant": {"name": "Tenant", "role": "EmbeddedStruct", "fields": [
+			{"name": "id", "typeRef": {"name": "string"}, "required": true},
+			{"name": "name", "typeRef": {"name": "string"}, "required": true, "sourceMustProject": true}]},
+		`+view("TenantView")+`, `+view("OtherView")+`}}`)
+	writeAccepted(t, servicesRoot, `{"accepted": [{"service": "temp-api", "message": "OtherView omits", "reason": "private (see #12), kept"}]}`)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	out := &lockedBuffer{}
+	root := New(Config{})
+	root.SetOut(out)
+	root.SetErr(new(bytes.Buffer))
+	root.SetArgs(append(append([]string(nil), task.Args...), "--interval", "20ms", servicesRoot))
+	done := make(chan error, 1)
+	go func() { done <- root.ExecuteContext(ctx) }()
+
+	// problems is what VS Code shows of the lines of each check: the first
+	// ends with no beginning.
+	problems := func(check int) []string {
+		t.Helper()
+		ends := task.ProblemMatcher[0].Background.EndsPattern
+		require.Eventually(t, func() bool {
+			n := 0
+			for line := range strings.Lines(out.String()) {
+				if ends.MatchString(line) {
+					n++
+				}
+			}
+			return n > check
+		}, 20*time.Second, 10*time.Millisecond, "check %d did not end", check)
+		var found []string
+		at, inside := 0, true
+		for line := range strings.Lines(out.String()) {
+			line = strings.TrimSuffix(line, "\n")
+			for _, matcher := range task.ProblemMatcher {
+				if matcher.Background.BeginsPattern.MatchString(line) {
+					inside, found = true, nil
+				}
+			}
+			for _, matcher := range task.ProblemMatcher {
+				m := matcher.Pattern.Regexp.FindStringSubmatch(line)
+				if m == nil {
+					continue
+				}
+				require.True(t, inside, "%q is outside a check", line)
+				where := m[matcher.Pattern.File]
+				if matcher.Pattern.Kind != "file" {
+					where += ":" + m[matcher.Pattern.Line] + ":" + m[matcher.Pattern.Column]
+				}
+				found = append(found, where+" "+m[matcher.Pattern.Severity]+" "+m[matcher.Pattern.Message])
+			}
+			if ends.MatchString(line) {
+				if at == check {
+					return found
+				}
+				at, inside = at+1, false
+			}
+		}
+		return nil
+	}
+
+	shop, temp := filepath.Join(servicesRoot, "shop-db", "src", "service.schema.json"), filepath.Join(servicesRoot, "temp-api", "src", "service.schema.json")
+	always := []string{shop + " error ", temp + " warning OtherView omits", temp + " warning TenantView omits"}
+	expect := func(check int, want ...string) {
+		t.Helper()
+		got := problems(check)
+		require.Len(t, got, len(want), "%s\nin:\n%s", strings.Join(got, "\n"), out.String())
+		for _, prefix := range want {
+			assert.True(t, slices.ContainsFunc(got, func(p string) bool { return strings.HasPrefix(p, prefix) }), "no problem %q in:\n%s", prefix, strings.Join(got, "\n"))
+		}
+	}
+	expect(0, always...)
+	writeByRename(t, edited, located)
+	line := strings.Count(string(original), "\n") + 2
+	expect(1, append([]string{fmt.Sprintf("%s:%d:39 error ", edited, line)}, always...)...)
+	writeByRename(t, edited, original)
+	expect(2, always...)
+	cancel()
+	require.NoError(t, <-done)
 }
 
 // firstSchemaFile returns the first *.schema.ts file of a service.

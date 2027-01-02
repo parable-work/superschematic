@@ -50,7 +50,8 @@ console.log(JSON.stringify({ baseUrl: tsShop.baseUrl, cart, email: parseContactE
 // build with its WebAssembly module inlined. Node runs it as a browser
 // would, since it reaches for no Node API: it reads the site's config,
 // calls ts-shop at the address the config names, and parses an address
-// through superscalar's WebAssembly core.
+// through superscalar's WebAssembly core. Then `bun add` in the scaffold's
+// own directory adds a dependency, and the site still builds (#1050).
 func TestASiteBundlesItsAPIsSDKForTheBrowser(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the site bundle in -short mode")
@@ -158,6 +159,33 @@ func TestASiteBundlesItsAPIsSDKForTheBrowser(t *testing.T) {
 	want = `{"baseUrl":"https://ts-shop.example","cart":{"id":"tea","cents":300,"region":"eu"},"email":"ada@example.com","calls":["/__superschematic/config.json","https://ts-shop.example/api/carts/tea"]}`
 	if strings.TrimSpace(out) != want {
 		t.Errorf("the bundle printed\n%s\nwant\n%s", out, want)
+	}
+
+	// The scaffold's package.json and bunfig.toml are what bun add needs.
+	// It builds both before the output root's install records the
+	// dependency and after.
+	kit := filepath.Join(repoRoot, "vendor", "ui-kit")
+	if err := os.MkdirAll(kit, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for file, content := range map[string]string{
+		"package.json": `{"name": "ui-kit", "version": "1.0.0", "type": "module", "exports": "./index.ts"}`,
+		"index.ts":     "export const kit = 'ui-kit';\n",
+	} {
+		if err := os.WriteFile(filepath.Join(kit, file), []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run(site, bun, "add", "file:../../vendor/ui-kit")
+	if err := os.WriteFile(filepath.Join(site, "src", "kit.ts"), []byte("import { kit } from 'ui-kit';\n\nexport const name: string = kit;\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(site, bun, "run", "build")
+	run(filepath.Join(repoRoot, "schemas", "dist"), bun, "install")
+	run(filepath.Join(repoRoot, "schemas", "dist"), bun, "install", "--frozen-lockfile")
+	run(site, bun, "run", "build")
+	if _, err := os.Stat(filepath.Join(site, "bun.lock")); err == nil {
+		t.Error("bun add in the site wrote a lockfile of its own")
 	}
 }
 

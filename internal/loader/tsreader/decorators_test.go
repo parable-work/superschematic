@@ -408,6 +408,29 @@ export abstract class Step {
 			},
 		},
 		{
+			name: "version graph epoch step errors",
+			kind: "DB",
+			source: `import { Identity } from "superscalar";
+import { Relation, graphMember, key, versionGraph, versioned } from "@superschematic/db";
+// @ts-expect-error a drop takes no when
+@versionGraph({ schemaEpoch: 1, epochs: [{ epoch: 1, kinds: { step: [{ drop: { column: "draft", when: "always" } }] } }] })
+export abstract class Recipe {
+  @key
+  id: Identity.UUID;
+}
+@versioned
+@graphMember({ graph: Recipe })
+export abstract class Step {
+  @key
+  id: Identity.UUID;
+  recipe: Relation<Recipe>;
+}
+`,
+			want: []string{
+				`a.schema.ts:4:1: @versionGraph epochs[0].kinds.step[0].drop has unknown key "when"`,
+			},
+		},
+		{
 			name: "middleware errors keep the operation",
 			kind: "API",
 			source: `import { rateLimit } from "@superschematic/api";

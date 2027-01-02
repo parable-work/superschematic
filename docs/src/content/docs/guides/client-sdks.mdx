@@ -397,6 +397,46 @@ not decode. The one value that cannot be sent is `.` or `..` through the
 TypeScript or Rust SDK, whose URL parsers remove a dot segment; the Go and
 Python SDKs send it as it is.
 
+## Null and a member left out
+
+In some bodies a null says something that a missing member does not. An
+update's null clears the column and a member left out keeps it
+([An update's members](/superschematic/guides/api-routes/#an-updates-members)).
+The loader knows these members from the schema, and each SDK's input holds
+the two apart in them (#1260):
+
+| Language | Left out | Null | A value |
+| --- | --- | --- | --- |
+| Go | `types.UpdateIssueInput{}` | `types.UpdateIssueInput{Body: types.InputField[string]{Set: true, Null: true}}` | `types.UpdateIssueInput{Body: types.InputField[string]{Set: true, Value: "b"}}` |
+| TypeScript | `{}`, or `{ body: undefined }` | `{ body: null }` | `{ body: "b" }` |
+| Python | `UpdateIssueInput()` | `UpdateIssueInput(body=None)` | `UpdateIssueInput(body="b")` |
+| Rust | `body: None` | `body: Some(None)` | `body: Some(Some("b".to_string()))` |
+
+They are:
+
+- each member of the body of a `@tableOperation` update or restore, one row
+  or a batch, whose column may be null. A member whose column may not be
+  null keeps its plain type, since its null is a 400.
+- each optional parameter that a behavior's operation takes as null or a
+  value, and each such member of an object it takes: Tree's `parent`, and
+  the members of [Pool](/superschematic/guides/api-routes/#a-tables-pool-and-its-rechecks)'s
+  `match`.
+- the `description` of a webhook endpoint's update.
+
+A null says nothing of its own in any other member, as in a create's body,
+where a null and a member left out both mean unset. Two bodies hold no null
+apart though one might mean something:
+
+- **An update's body that an operation also answers.** A class that is a
+  result, or that a result holds, has one type in both places, so the Go,
+  Python and Rust SDKs leave its null out. Give the update a class of its
+  own.
+- **The body of an operation you implement by hand.** The schema does not
+  say what its null means, so the Python and Rust SDKs leave it out; a Go
+  input class that is no `@source` view still holds it. Type the member
+  `Generic.JSON` to have every SDK send its null
+  ([Null in an optional Generic.JSON](/superschematic/reference/json-scalars/#null-in-an-optional-genericjson)).
+
 ## A table's behavior operations
 
 An API that serves a table's behavior operations
@@ -433,19 +473,9 @@ An SDK leaves an unset `from` out of the body.
 
 A few parameters take null as a value of its own: `null` as the `parent`
 of [Tree](/superschematic/guides/tree/#move-a-row)'s `moveTo` is the top,
-and a `moveTo` with no `parent` is refused (#1360). Each SDK tells the two
-apart in the input of a behavior's operation:
-
-| Language | Left out | Null |
-| --- | --- | --- |
-| Go | `types.PageTreeMoveToInput{}` | `types.PageTreeMoveToInput{Parent: types.InputField[string]{Set: true, Null: true}}` |
-| TypeScript | `{}`, or `{ parent: undefined }` | `{ parent: null }` |
-| Python | `PageTreeMoveToInput()` | `PageTreeMoveToInput(parent=None)` |
-| Rust | `parent: None` | `parent: Some(None)`; a value is `Some(Some(id))` |
-
-The body of an update or a restore of a `@tableOperation` is not one of
-these. There the Go, Python and Rust SDKs leave a null out, so the field
-keeps its value. The TypeScript SDK sends it.
+and a `moveTo` with no `parent` is refused (#1360). An input that holds
+such a member tells the two apart in every language
+([Null and a member left out](#null-and-a-member-left-out)).
 
 A behavior the table implements, rather than one on a field, puts its
 operations under a member named for the behavior, in each language's case

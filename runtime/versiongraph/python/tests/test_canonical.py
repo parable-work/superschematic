@@ -1,8 +1,8 @@
 """Runs every canonical vector in runtime/versiongraph/testdata/canonical
 through the package's canonical rules (canonical_value and canonical_row),
 and, when SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL names a Postgres,
-checks each vector's postgres member against what Postgres renders and runs
-the rules on that rendering. The Python counterpart of the Go module's
+checks the postgres member of each vector with SQL against what Postgres
+renders and runs the rules on that rendering. The Python counterpart of the Go module's
 canonical_test.go and canonical_postgres_test.go."""
 
 import json
@@ -15,6 +15,7 @@ from superschematic_versiongraph.canonical import (
     ELEMENT_CLASSES,
     CanonicalError,
     UnknownClassError,
+    canonical_recorded_row,
     canonical_row,
     canonical_value,
     duration_nanos,
@@ -70,6 +71,10 @@ def test_value_vector(case: Dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("case", ROWS, ids=[c["name"] for c in ROWS])
 def test_row_vector(case: Dict[str, Any]) -> None:
+    # recorded is a refused row as canonical_recorded_row reads it; any other
+    # row it reads as its canonical row.
+    want = case["recorded"] if "error" in case else case["canonical"]
+    assert canonical_recorded_row(case["columns"], case["postgres"]) == want
     if "error" in case:
         with pytest.raises(CanonicalError):
             canonical_row(case["columns"], case["postgres"])
@@ -83,6 +88,8 @@ def test_an_unknown_class_is_refused() -> None:
             canonical_value(value_class, '"x"')
     with pytest.raises(UnknownClassError):
         canonical_row({"id": "point"}, '{"id":1}')
+    with pytest.raises(UnknownClassError):
+        canonical_recorded_row({"id": "point"}, '{"id":1}')
 
 
 def test_input_that_is_not_one_json_value_is_refused() -> None:
@@ -171,8 +178,12 @@ def _render(connection: Any, time_zone: str, query: str) -> str:
     return bytes(value).decode()
 
 
+# A vector with no sql is JSON Postgres never renders.
+RENDERED = [c for c in VALUES if "sql" in c]
+
+
 @requires_database
-@pytest.mark.parametrize("case", VALUES, ids=[f"{c['class']}/{c['name']}" for c in VALUES])
+@pytest.mark.parametrize("case", RENDERED, ids=[f"{c['class']}/{c['name']}" for c in RENDERED])
 def test_value_vector_renders_as_postgres_renders_it(postgres: Any, case: Dict[str, Any]) -> None:
     got = _render(postgres, case.get("timeZone", ""), f"SELECT to_jsonb(t)::text FROM (SELECT {case['sql']} AS v) AS t")
     # The member's JSON text as Postgres wrote it: the rendering is

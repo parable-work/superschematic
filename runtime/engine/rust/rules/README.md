@@ -486,13 +486,24 @@ in its key column's order, paged as a linked read is, each row's `KeyedRow`
 with `tables`: the rows of each sub-table the request names (`TableRef {
 use_id, table }`), by use id and table name, each table's rows in key order,
 `[]` for a row that has none, read with one query per sub-table per page.
-What a rule over a table's rows reads (Pool's pick): equality over own
+What a rule over a table's rows reads (Ordered's arrange): equality over own
 columns is the one rule a host learns of it, and the core applies every
 other (a behavior's predicate, its order, the contracts it asks) to the
 rows it is answered. A field that is no own column of the type, or a
 sub-table the layout does not give its use, is refused as `internal`; on
 SQLite or D1 a page read under a lock is checked when the command writes,
-as a `linked` read's is (below). `Composing { behavior }` (`Answer::Specs(Vec<TypeSpec>)`, D77's primitive 3) is the live versions of the types that compose a behavior and that the command's caller may read, in name order: what an operation of the namespace runs over. A host asks its access policy whether the caller may read each type and leaves out one it may not; an adapter of one database, whose API authorizes, answers every type of its layout that composes it. The enum is open: sub-table rows by a condition and counts
+as a `linked` read's is (below). `RowsAsCaller` is that read, member for
+member, of the rows the command's caller may read by the table's
+`@audience` and grants, every row for a caller the host holds to neither
+(#1260): what an operation of the table reads to answer its caller one of
+its rows (Pool's pick). The caller is the principal the host's reads keep
+to, and with none the command's own, by its subject, its kind, whom it acts
+for and its teams; a command with neither, a job's, reads every row. The
+host leaves the others out before it counts
+`limit`, in its statement where it reads with one, so a page is full while
+rows follow and none of them is another's. It is a kind of its own rather
+than a member of `Rows`, so a host that does not know it refuses the
+command instead of answering every row. `Composing { behavior }` (`Answer::Specs(Vec<TypeSpec>)`, D77's primitive 3) is the live versions of the types that compose a behavior and that the command's caller may read, in name order: what an operation of the namespace runs over. A host asks its access policy whether the caller may read each type and leaves out one it may not; an adapter of one database, whose API authorizes, answers every type of its layout that composes it. The enum is open: sub-table rows by a condition and counts
 join it as behaviors need them, so a host matches it with a fallback arm,
 which refuses the command as `internal`. An answer of
 another kind than its request asks for is refused as `invalid_argument`.
@@ -523,7 +534,8 @@ its ledger so), `ctx.read_linked(type, field, key, after)?` (one page of a linke
 `read_linked_as_caller` the same as the command's caller, #1087),
 `ctx.read_holding(type, use_id, field, &value, after)?` (one page of a
 holding read), `ctx.read_rows(type, &equal, &tables, after)?` (one page of
-a read across a table, D104), `ctx.implementers(type, contract)?` and
+a read across a table, D104; `read_rows_as_caller` the same as the command's
+caller, #1260), `ctx.implementers(type, contract)?` and
 `ctx.contract_tables(type, contract)?` (the uses of a type that implement a
 contract, by their declarations, and the sub-tables a read across it takes
 for them), `ctx.ask(type, &keyed_row, &ContractQuery::new(contract, query,
@@ -776,7 +788,12 @@ and the hooks it needs, each with a default:
   Lease holds so too);
   `GuardRequest::Table` asks about an operation of the table as a whole,
   with no row, which no guard of the behaviors so far refuses;
-  `request.operation_of(use_id, name)` matches the use's own operation. A
+  `request.operation_of(use_id, name)` matches the use's own operation, and
+  `request.call()` is the call a request comes from: an operation's own, and
+  for an `Update` the operation's handler made of the row's own fields
+  (`cx.update(..)`) the one call that handler ran for, so a rule that lets an
+  operation through applies to what it writes (Lease's exemptions, #1260).
+  A caller's update and a `cx.update_on(..)` come from none. A
   guard refuses otherwise through its error (`view.forbidden(..)`,
   `Refusal::operation_params(..)`).
 - `validate(view, request)`: issues with the own fields a write would store.
@@ -863,7 +880,9 @@ Every hook returns `Hook<T>`, a `Result<T, Stop>`, and passes on with `?`
 every `Stop` it does not make itself. A hook runs on one row, the command's
 or one a call reached. A `View` (guards, validation) reads: `config()`,
 `type_name()`, `use_id()`, `behavior()`, `anchor()`, `field()`, `action()`,
-`key()`, `now()`, `caller()`, `precondition()`, `can(permission)?`, `own()`,
+`key()`, `now()`, `caller()`, `precondition()`, `command_precondition()`
+(the command's own, on its row, which the guard of an operation's write of
+the row's own fields reads), `can(permission)?`, `own()`,
 `own_field(name)`, `get(field)`, `get_of(use_id, field)`, `version()`, the
 reads and `lock(key)?`, and makes refusals: `veto(..)`, `forbidden(..)`,
 `defect(..)`. A `Cx` (initializers, handlers, deadlines, after-change hooks)
@@ -1615,7 +1634,11 @@ armed, moved, fired and vetoed, directives, the fencing token presented as
 the command's precondition (stale on a free row, passed for a read-only
 operation, required, absent in a call), a use's call of its own operation
 held as the caller's, a raised hold after a cut renewal, `active` at a
-read's time and a row with no token; and Retries' caps, limitsField,
+read's time, a row with no token, the deadline of a use exemptCallers
+names, and the own fields an operation that passes writes, itself and
+through the moves it makes; and Retries' caps, limitsField of JSON and of
+a class, each read from its JSON text where a store keeps one, a result
+written under the token the attempt presents,
 keepBest and stuckAfter, a backoff's wait, backing_off on a move into
 retryInto and on Lease's acquire, then's deadline (armed again at a
 status's entry, a veto falling due again, another principal's lease, the
@@ -1625,7 +1648,7 @@ Lease; Seats' take and assign, a full seat refused and displaced (ties by
 key, never the fromField's subject), a repeat and a leave of a seat not
 held settled before any guard, held_by_field, a subject kept in base62, a
 UUID fromField in either form, listSeats' order, a dropped seat and a
-lowered max, a leased row, and a Workflow transition's and a StateRules
+lowered max, a leased row, an acquireOnly seat, and a Workflow transition's and a StateRules
 state's `by` naming a seat; and Reconcile's config along transitions, the
 fewest transitions and their tie, an older and an equal observation
 settled before any guard, drift on each use's veto and on `forbidden`,

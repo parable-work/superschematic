@@ -915,7 +915,7 @@ func TestSeatsAndReconcileAreTheCoresAlone(t *testing.T) {
 	for _, veto := range seats.Vetoes {
 		vetoes = append(vetoes, veto.Code)
 	}
-	if !slices.Equal(seatsOps, []string{"takeSeat:true", "leaveSeat:true", "listSeats:false"}) || !slices.Equal(vetoes, []string{"seat_full", "held_by_field"}) {
+	if !slices.Equal(seatsOps, []string{"takeSeat:true", "leaveSeat:true", "listSeats:false"}) || !slices.Equal(vetoes, []string{"seat_full", "held_by_field", "seated_by_another"}) {
 		t.Errorf("Seats operations %v, vetoes %v", seatsOps, vetoes)
 	}
 	var fields []string

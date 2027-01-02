@@ -37,6 +37,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -92,7 +93,7 @@ type Engine struct {
 	storage       storage.Storage
 	schemaEpoch   int64
 	epochs        json.RawMessage
-	steps         []int64
+	steps         []epochStep
 	walkCeiling   int
 	snapshotEvery int
 	// importPermission is the permission a write that names a time needs;
@@ -117,7 +118,7 @@ func New(descriptor json.RawMessage, s storage.Storage, opts Options) (*Engine, 
 	if err := json.Unmarshal(descriptor, &d); err != nil {
 		return nil, fmt.Errorf("engine: read the descriptor: %w", err)
 	}
-	epochs, steps, err := checkEpochs(descriptor, opts)
+	epochs, steps, err := checkEpochs(descriptor, d.Kinds, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -150,9 +151,38 @@ func New(descriptor json.RawMessage, s storage.Storage, opts Options) (*Engine, 
 	return e, nil
 }
 
+// epochStep is one of the graph's epoch steps.
+type epochStep struct {
+	epoch int64
+	// columns are, by kind, the classes to read a history image by when this
+	// is the first step above its epoch (see stepBack).
+	columns map[string]map[string]string
+}
+
+// transform is a transform of an epoch step, which has one member.
+type transform struct {
+	Rename *struct {
+		From string `json:"from"`
+		To   string `json:"to"`
+	} `json:"rename,omitempty"`
+	Drop *struct {
+		Column string `json:"column"`
+	} `json:"drop,omitempty"`
+	Fill *struct {
+		Column string          `json:"column"`
+		Value  json.RawMessage `json:"value"`
+	} `json:"fill,omitempty"`
+	Map *struct {
+		Column string `json:"column"`
+		// Values are pairs of an old value and the new one.
+		Values [][2]json.RawMessage `json:"values"`
+	} `json:"map,omitempty"`
+}
+
 // checkEpochs has the core check the graph's epoch steps against the
-// descriptor and the engine's epoch, and returns them with each step's epoch.
-func checkEpochs(descriptor json.RawMessage, opts Options) (json.RawMessage, []int64, error) {
+// descriptor and the engine's epoch, and returns them, their constants in
+// canonical form (see stepBack), with each step as the engine reads it.
+func checkEpochs(descriptor json.RawMessage, kinds []kindRoles, opts Options) (json.RawMessage, []epochStep, error) {
 	if len(opts.Epochs) == 0 {
 		return json.RawMessage(`[]`), nil, nil
 	}
@@ -162,27 +192,102 @@ func checkEpochs(descriptor json.RawMessage, opts Options) (json.RawMessage, []i
 		return nil, nil, err
 	}
 	var steps []struct {
-		Epoch int64 `json:"epoch"`
+		Epoch int64                  `json:"epoch"`
+		Kinds map[string][]transform `json:"kinds"`
 	}
-	if err := json.Unmarshal(epochs, &steps); err != nil {
+	err := json.Unmarshal(epochs, &steps)
+	if err != nil {
 		return nil, nil, fmt.Errorf("engine: read the epoch steps: %w", err)
 	}
-	out := make([]int64, len(steps))
-	for i, step := range steps {
-		out[i] = step.Epoch
+	// After the last step a row has the descriptor's columns, so the steps
+	// are read from the last to the first.
+	out := make([]epochStep, len(steps))
+	after := make(map[string]map[string]string, len(kinds))
+	for _, k := range kinds {
+		after[k.Kind] = k.Columns
+	}
+	for i := len(steps) - 1; i >= 0; i-- {
+		before := make(map[string]map[string]string, len(kinds))
+		for _, k := range kinds {
+			if before[k.Kind], err = stepBack(after[k.Kind], steps[i].Kinds[k.Kind]); err != nil {
+				return nil, nil, fmt.Errorf("engine: epoch step %d of kind %s: %w", steps[i].Epoch, k.Kind, err)
+			}
+		}
+		out[i] = epochStep{epoch: steps[i].Epoch, columns: before}
+		after = before
+	}
+	if epochs, err = json.Marshal(steps); err != nil {
+		return nil, nil, fmt.Errorf("engine: write the epoch steps: %w", err)
 	}
 	return epochs, out, nil
+}
+
+// stepBack gives each column of a row, before transforms, the class of the
+// column its value is in after them: a renamed column has its new name's
+// class, whatever column has its old name since, so an image has one form for
+// every step above it to name (#1254). A column the transforms drop, or leave
+// in one after lacks, has none. It reads each constant the transforms write, a
+// fill's value or a map's new one, by the class its column has there, so a
+// later step finds it in the form it finds an image's value in.
+func stepBack(after map[string]string, transforms []transform) (map[string]string, error) {
+	before := maps.Clone(after)
+	for _, t := range slices.Backward(transforms) {
+		var err error
+		if t.Fill != nil {
+			if t.Fill.Value, err = recordedValue(before, t.Fill.Column, t.Fill.Value); err != nil {
+				return nil, err
+			}
+		}
+		if t.Map != nil {
+			for i := range t.Map.Values {
+				if t.Map.Values[i][1], err = recordedValue(before, t.Map.Column, t.Map.Values[i][1]); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if t.Drop != nil {
+			delete(before, t.Drop.Column)
+		}
+		if t.Rename != nil {
+			if class, ok := before[t.Rename.To]; ok {
+				before[t.Rename.From] = class
+			} else {
+				delete(before, t.Rename.From)
+			}
+		}
+	}
+	return before, nil
+}
+
+// recordedValue reads value as canonical.RecordedRow reads it in column.
+func recordedValue(columns map[string]string, column string, value json.RawMessage) (json.RawMessage, error) {
+	row, err := json.Marshal(map[string]json.RawMessage{column: value})
+	if err != nil {
+		return nil, err
+	}
+	if row, err = canonical.RecordedRow(columns, row); err != nil {
+		return nil, err
+	}
+	var read map[string]json.RawMessage
+	err = json.Unmarshal(row, &read)
+	return read[column], err
+}
+
+// stepAbove is the index of the first epoch step above epoch, or how many
+// steps there are when none is. Every step is at most the engine's epoch.
+func (e *Engine) stepAbove(epoch int64) int {
+	for i, step := range e.steps {
+		if step.epoch > epoch {
+			return i
+		}
+	}
+	return len(e.steps)
 }
 
 // transformsBetween reports whether an epoch step lies above from and at
 // most to: whether a row written at from reads differently at to.
 func (e *Engine) transformsBetween(from, to int64) bool {
-	for _, step := range e.steps {
-		if step > from && step <= to {
-			return true
-		}
-	}
-	return false
+	return e.stepAbove(from) < e.stepAbove(to)
 }
 
 // WithStorage returns a copy of e over s.
@@ -1250,26 +1355,23 @@ func (e *Engine) EntityHistory(ctx context.Context, root, kind, key string) ([]E
 			}
 			// The row versions the patches pin, read from history: each is
 			// the entity's row in its commit's tree.
-			var pins []storage.Pin
 			byCommit := make(map[string]storage.Patch, len(patches))
 			for _, p := range patches {
 				byCommit[p.Commit] = p
-				if p.Operation != "DELETE" {
-					pins = append(pins, storage.Pin{ID: p.EntityID, Version: p.EntityVersion})
+			}
+			// The images of each commit are read by its own epoch: those with
+			// the same step first above them together.
+			pins := make([][]storage.Pin, len(e.steps)+1)
+			for _, c := range commits {
+				if p, ok := byCommit[c.ID]; ok && p.Operation != "DELETE" {
+					step := e.stepAbove(c.SchemaEpoch)
+					pins[step] = append(pins[step], storage.Pin{ID: p.EntityID, Version: p.EntityVersion})
 				}
 			}
-			images := make(map[storage.Pin]json.RawMessage, len(pins))
-			if len(pins) > 0 {
-				read, err := tx.Images(ctx, kind, pins)
-				if err != nil {
+			images := make([]map[storage.Pin]json.RawMessage, len(pins))
+			for step := range pins {
+				if images[step], err = e.entityImages(ctx, tx, step, roles, pins[step]); err != nil {
 					return err
-				}
-				for _, image := range read {
-					r, err := e.readRow(roles, image)
-					if err != nil {
-						return err
-					}
-					images[storage.Pin{ID: r.id, Version: r.version}] = image
 				}
 			}
 			for _, c := range commits {
@@ -1280,7 +1382,7 @@ func (e *Engine) EntityHistory(ctx context.Context, root, kind, key string) ([]E
 				change := EntityChange{Commit: c, Operation: patch.Operation}
 				// A DELETE has no row, and neither has a row version history
 				// no longer holds.
-				image, held := images[storage.Pin{ID: patch.EntityID, Version: patch.EntityVersion}]
+				image, held := images[e.stepAbove(c.SchemaEpoch)][storage.Pin{ID: patch.EntityID, Version: patch.EntityVersion}]
 				if patch.Operation != "DELETE" && held {
 					if c.SchemaEpoch > e.schemaEpoch {
 						return fmt.Errorf("%w: commit %s has epoch %d, this graph %d", ErrSchemaEpoch, c.ID, c.SchemaEpoch, e.schemaEpoch)
@@ -1300,6 +1402,27 @@ func (e *Engine) EntityHistory(ctx context.Context, root, kind, key string) ([]E
 		return nil
 	})
 	return changes, err
+}
+
+// entityImages reads the row versions pins name of one kind, by pin (see
+// readImages).
+func (e *Engine) entityImages(ctx context.Context, tx storage.Tx, step int, roles *kindRoles, pins []storage.Pin) (map[storage.Pin]json.RawMessage, error) {
+	out := make(map[storage.Pin]json.RawMessage, len(pins))
+	if len(pins) == 0 {
+		return out, nil
+	}
+	images, err := e.readImages(ctx, tx, step, roles.Kind, pins)
+	if err != nil {
+		return nil, err
+	}
+	for _, image := range images {
+		r, err := e.readRow(roles, image)
+		if err != nil {
+			return nil, err
+		}
+		out[storage.Pin{ID: r.id, Version: r.version}] = image
+	}
+	return out, nil
 }
 
 // Discard soft-deletes a ref at version, which frees its name.
@@ -1551,8 +1674,21 @@ func (s pinSet) entries() []storage.SnapshotEntry {
 	return out
 }
 
-// images reads the history image of every row version a pin set holds.
-func (e *Engine) images(ctx context.Context, tx storage.Tx, pins pinSet) (Tree, error) {
+// readImages reads the history images of row versions of a kind that commits
+// pinned with step the first above their epoch (see stepAbove): as the kind's
+// rows when no step is, and else as history recorded them, each column by the
+// class of the one the steps leave its value in.
+func (e *Engine) readImages(ctx context.Context, tx storage.Tx, step int, kind string, pins []storage.Pin) ([]json.RawMessage, error) {
+	if step == len(e.steps) {
+		return tx.Images(ctx, kind, pins)
+	}
+	return tx.RecordedImages(ctx, kind, e.steps[step].columns[kind], pins)
+}
+
+// images reads the history image of every row version a pin set of a commit
+// of epoch holds (see readImages).
+func (e *Engine) images(ctx context.Context, tx storage.Tx, pins pinSet, epoch int64) (Tree, error) {
+	step := e.stepAbove(epoch)
 	byKind := map[string][]storage.Pin{}
 	for _, entry := range pins {
 		byKind[entry.Kind] = append(byKind[entry.Kind], storage.Pin{ID: entry.EntityID, Version: entry.EntityVersion})
@@ -1563,7 +1699,7 @@ func (e *Engine) images(ctx context.Context, tx storage.Tx, pins pinSet) (Tree, 
 		if len(want) == 0 {
 			continue
 		}
-		images, err := tx.Images(ctx, k.Kind, want)
+		images, err := e.readImages(ctx, tx, step, k.Kind, want)
 		if err != nil {
 			return nil, err
 		}
@@ -1606,7 +1742,7 @@ func (e *Engine) materializePins(ctx context.Context, tx storage.Tx, commit stri
 	if e.transformsBetween(r.oldest, r.epoch) {
 		return nil, r, fmt.Errorf("%w: commit %s, of epoch %d, holds rows a commit of epoch %d pinned, with an epoch step between them", ErrSchemaEpoch, commit, r.epoch, r.oldest)
 	}
-	tree, err := e.images(ctx, tx, r.pins)
+	tree, err := e.images(ctx, tx, r.pins, r.epoch)
 	if err != nil {
 		return nil, r, err
 	}
@@ -1623,7 +1759,10 @@ func (e *Engine) materializePins(ctx context.Context, tx storage.Tx, commit stri
 }
 
 // upgrade reads a tree of rows written at epoch from as the engine's epoch
-// reads them, through every epoch step between.
+// reads them, through every epoch step between. The rows it takes are as
+// history recorded them, so each is then read by its kind's columns: a
+// renamed column has its new column's class, and a row the steps leave in
+// another shape is ErrSchemaEpoch.
 func (e *Engine) upgrade(tree Tree, from int64) (Tree, error) {
 	if !e.transformsBetween(from, e.schemaEpoch) {
 		return tree, nil
@@ -1636,7 +1775,18 @@ func (e *Engine) upgrade(tree Tree, from int64) (Tree, error) {
 	if err != nil {
 		return nil, err
 	}
-	return decodeTree(result.Tree)
+	out, err := decodeTree(result.Tree)
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range e.kinds {
+		for i, row := range out[k.Kind] {
+			if out[k.Kind][i], err = canonical.Row(k.Columns, row); err != nil {
+				return nil, fmt.Errorf("%w: the epoch steps above %d leave a %s row epoch %d does not read: %w", ErrSchemaEpoch, from, k.Kind, e.schemaEpoch, err)
+			}
+		}
+	}
+	return out, nil
 }
 
 // stale reports whether rows a commit pinned, or a ref's own rows written

@@ -1,6 +1,6 @@
 {
   "name": "Seats",
-  "description": "Named seats on the row, each holding the subjects seated in it. A caller takes a seat for itself, or seats and unseats another, and leaves a seat it holds without a permission. A seat may cap how many it holds (max), and a take of a full seat is refused, or unseats the subject seated longest (onFull). A seat may seat the subject an own field holds (fromField), who counts in it and cannot leave it while the field holds them. A Workflow transition's by and a StateRules state's by name a seat as seat:<name>, which a caller seated in it passes. The behaviors' core alone implements it, on a table; no engine type composes it.",
+  "description": "Named seats on the row, each holding the subjects seated in it. A caller takes a seat for itself, or seats and unseats another, and leaves a seat it holds without a permission. A seat may cap how many it holds (max), and a take of a full seat is refused, or unseats the subject seated longest (onFull). A seat may seat the subject an own field holds (fromField), who counts in it and cannot leave it while the field holds them. A seat may keep the row's lease for the subjects seated in it (acquireOnly). A Workflow transition's by and a StateRules state's by name a seat as seat:<name>, which a caller seated in it passes. The behaviors' core alone implements it, on a table; no engine type composes it.",
   "configSchema": {
     "additionalProperties": false,
     "properties": {
@@ -8,6 +8,10 @@
         "additionalProperties": {
           "additionalProperties": false,
           "properties": {
+            "acquireOnly": {
+              "description": "When true, only a subject seated in the seat acquires the row's lease while the seat seats anyone; an empty seat lets anyone acquire it. Who holds a lease already keeps it. Needs Lease on the table.",
+              "type": "boolean"
+            },
             "assign": {
               "description": "The permission a caller needs to seat or unseat another subject; no caller may when absent. A caller leaves a seat it holds without it.",
               "minLength": 1,
@@ -269,6 +273,10 @@
     {
       "code": "held_by_field",
       "description": "leaveSeat of the subject the seat's fromField holds, who leaves only when the field holds another; details give the seat, the subject and the field."
+    },
+    {
+      "code": "seated_by_another",
+      "description": "Lease's acquire by a caller not seated in a seat that is acquireOnly and seats someone; details give the seat."
     }
   ]
 }

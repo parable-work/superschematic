@@ -452,6 +452,21 @@
         "limit": 500
       },
       {
+        "kind": "rowsAsCaller",
+        "type": "Account",
+        "equal": {
+          "vendor": "anthropic"
+        },
+        "tables": [
+          {
+            "useId": "Approvals",
+            "table": "signOffs"
+          }
+        ],
+        "after": "a1",
+        "limit": 500
+      },
+      {
         "kind": "neighbor",
         "type": "Row",
         "useId": "rank",

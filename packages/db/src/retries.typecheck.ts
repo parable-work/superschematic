@@ -2,7 +2,13 @@
 // `bun run typecheck`, which `make ts` runs, checks it, and fails on an
 // expected error (@ts-expect-error) that no longer errors.
 import { behavior } from "@superschematic/schema";
-import type { Retries, RetriesOn, RetryClassOn, Workflow } from "./index";
+import type { JsonField, Retries, RetriesOn, RetryClassOn, Workflow } from "./index";
+
+// A row's own caps, each one the config's when the row leaves it out.
+interface JobCaps {
+  totalAttempts?: number;
+  timeout?: number;
+}
 
 // The carrier imposes no members: a table implements it with its own
 // fields alone, and its first type argument is the table itself. A timeout
@@ -24,27 +30,31 @@ export abstract class Job implements Retries<Job, {
 }> {
   id: string;
   revision: number;
-  caps?: Readonly<Record<string, number>>;
+  caps?: JsonField<JobCaps>;
+  report?: string;
   status: Workflow<{ states: ["queued", "running", "waiting", "failed"]; transitions: [{ from: "queued"; to: "running" }, { from: "running"; to: "waiting" }, { from: "waiting"; to: "queued" }, { from: "running"; to: "failed" }] }>;
 }
 
-// limitsField, keyField and status name fields of the table, and a class's
-// backoff takes a factor.
+// limitsField, resultField, keyField and status name fields of the table, and
+// a class's backoff takes a factor.
 const capped: RetriesOn<Job> = {
   classes: { timeout: { attempts: 3, backoff: { firstMs: 1000, maxMs: 8000, factor: 3 } } },
   totalAttempts: 3,
   exhaustedState: "failed",
   limitsField: "caps",
+  resultField: "report",
   keyField: "revision",
   status: "status",
   retryInto: ["running"],
 };
 const terminal: RetryClassOn = { attempts: 1, hint: "Fix the build." };
 
-// resultField waits for an update an operation makes; keyField names a field
-// of the table; a backoff gives its longest wait.
-// @ts-expect-error a table's Retries takes no resultField
-type ResultField = Retries<Job, { classes: { timeout: { attempts: 1 } }; totalAttempts: 1; exhaustedState: "failed"; resultField: "result" }>;
+// limitsField, resultField and keyField name fields of the table; a backoff
+// gives its longest wait.
+// @ts-expect-error limitsField names a field of the table
+type NoSuchLimitsField = Retries<Job, { classes: { timeout: { attempts: 1 } }; totalAttempts: 1; exhaustedState: "failed"; limitsField: "limits" }>;
+// @ts-expect-error resultField names a field of the table
+type NoSuchResultField = Retries<Job, { classes: { timeout: { attempts: 1 } }; totalAttempts: 1; exhaustedState: "failed"; resultField: "result" }>;
 // @ts-expect-error keyField names a field of the table
 type NoSuchKeyField = Retries<Job, { classes: { timeout: { attempts: 1 } }; totalAttempts: 1; exhaustedState: "failed"; keyField: "version" }>;
 // @ts-expect-error a backoff gives maxMs
@@ -80,4 +90,4 @@ export abstract class EngineBackoff {}
 export abstract class EngineJob {}
 
 export const checked: readonly unknown[] = [capped, terminal];
-export type Refused = ResultField | NoSuchKeyField | NoMaxMs | NoFrom;
+export type Refused = NoSuchLimitsField | NoSuchResultField | NoSuchKeyField | NoMaxMs | NoFrom;

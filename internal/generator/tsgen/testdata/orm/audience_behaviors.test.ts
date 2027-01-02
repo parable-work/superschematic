@@ -16,7 +16,9 @@
 // word as it answers a key no row holds, so the answer never says which.
 // On each, a create that names neither audience nor agentAccess takes its
 // table's defaults: a task is everyone's, and a note its author's alone.
-// And Pool's pick answers no member for a runner its caller does not see.
+// And Pool's pick chooses among the runners its caller sees, by audience,
+// team and grant, the caller being the principal the repositories read as,
+// or with none whom the behaviors run as (#1260).
 // A Comments ref block names a row its caller reads: one that names a row
 // kept from its caller is vetoed ref_not_found word for word as one that
 // names a key no row holds, so the answer never says which.
@@ -35,6 +37,9 @@ import { createOrm as createSqliteOrm } from './orm-sqlite';
 import { alice, bob, database, dsn, type TestDatabase } from './harness';
 
 const carol = '3cKSm7Pv2EM8Wl4z4XvMh1';
+
+/** A team, which an audience names by its id. */
+const team = '2bJRl6Ou1DL7Vk3y3WuLg0';
 
 /** A key no Task holds. */
 const nowhere = '2aZ9QxW4rT6yU8iO0pL1kJ';
@@ -129,15 +134,99 @@ async function defaultAudience(orm: FixtureAudienceBehaviorsDbOrm, as: (user: st
   await expect(as(carol).note.getOne(note.id as never)).rejects.toBeInstanceOf(NotFoundError);
 }
 
-/**
- * Pool's pick, a read of the table as a whole that the core runs over
- * every row, answers no member for a runner the caller does not see.
- */
+/** Pool's pick, an operation of the table as a whole, answers no member for a caller who sees no runner. */
 async function pickedRunner(orm: FixtureAudienceBehaviorsDbOrm, as: (user: string) => FixtureAudienceBehaviorsDbOrm): Promise<void> {
   const runner = (await orm.runner.createOne({ owner: alice, rank: 1 } as never)) as any;
   const pick = async (by: FixtureAudienceBehaviorsDbOrm) => ((await by.runner.pool.pick({} as never)) as { member: { key: string } | null }).member;
   expect(await pick(as(carol))).toBeNull();
   expect((await pick(orm))?.key).toBe(runner.id);
+  await orm.runner.deleteOne(runner.id as never);
+}
+
+/**
+ * A pick answers the best of the runners its caller sees (#1260): the
+ * principal the repositories read as, or with none whom the behaviors run
+ * as, withBehaviorCaller's or the call's own caller, whose reads still list
+ * every runner. The private runner ranks first, then one a team is named
+ * on, one everyone but an agent run sees and one everyone sees.
+ */
+async function pickedAsCaller(orm: FixtureAudienceBehaviorsDbOrm): Promise<void> {
+  const runners: string[] = [];
+  for (const row of [
+    { rank: 1, audience: 'private' },
+    { rank: 2, audience: 'named', audienceNamed: [team] },
+    { rank: 3, audience: 'everyone', agentAccess: 'none' },
+    { rank: 4, audience: 'everyone' },
+  ])
+    runners.push(((await orm.runner.createOne({ owner: alice, ...row } as never)) as { id: string }).id);
+  const system = orm.asSystem();
+  const user = { subject: bob, permissions: [] };
+  const member = { ...user, teams: [team] };
+  const agent = { subject: carol, permissions: [], kind: 'agent' };
+  const principal = system.as({ subject: bob, kind: 'user' } as never);
+  const callers: [string, FixtureAudienceBehaviorsDbOrm, number[], number, object?][] = [
+    ['the system actor', system, [1, 2, 3, 4], 1],
+    ['a behavior caller that names no one', system.withBehaviorCaller({ subject: '', permissions: ['runners'] }), [1, 2, 3, 4], 1],
+    ['a behavior caller alone', system.withBehaviorCaller(user), [1, 2, 3, 4], 3],
+    ['a behavior caller named as the system actor', system.withBehaviorCaller({ subject: system.actingUser!, permissions: [] }), [1, 2, 3, 4], 3],
+    ['a behavior caller in the team', system.withBehaviorCaller(member), [1, 2, 3, 4], 2],
+    ['an agent run that acts for the owner', system.withBehaviorCaller({ ...agent, actingFor: alice, actingForKind: 'user' }), [1, 2, 3, 4], 1],
+    ['an agent run that acts for a user', system.withBehaviorCaller({ ...agent, actingFor: bob }), [1, 2, 3, 4], 4],
+    ["the call's own caller", system, [1, 2, 3, 4], 3, { caller: user }],
+    ["the call's own caller before the behavior caller", system.withBehaviorCaller({ subject: alice, permissions: [] }), [1, 2, 3, 4], 2, { caller: member }],
+    ['the principal', principal, [3, 4], 3],
+    ['the user', system.withUser(bob), [3, 4], 3],
+    ['the principal and the owner as the behavior caller', principal.withBehaviorCaller({ subject: alice, permissions: [] }), [3, 4], 3],
+    ["the principal and a call's own caller in the team", principal, [3, 4], 3, { caller: member }],
+  ];
+  const answers: Record<string, unknown> = {};
+  for (const [who, by, , , options] of callers) {
+    const { rows } = await by.runner.findMany(undefined, { orderBy: [{ field: 'rank' }] } as never);
+    const { member } = (await by.runner.pool.pick({} as never, options as never)) as { member: { order: number } | null };
+    answers[who] = [rows.map((row: any) => row.rank), member?.order];
+  }
+  expect(answers).toEqual(Object.fromEntries(callers.map(([who, , sees, picks]) => [who, [sees, picks]])));
+  for (const id of runners) await orm.runner.deleteOne(id as never);
+}
+
+/**
+ * A pick chooses among the runners its caller sees (#1260): a private one
+ * ranks first, then one a team is named on, then two everyone sees, the
+ * last of which a party's grant reaches. Each caller picks the best of its
+ * own, the system actor of every one; with every one out, each is told the
+ * soonest time of its own.
+ */
+async function pickedAmongSeen(orm: FixtureAudienceBehaviorsDbOrm, as: (user: string) => FixtureAudienceBehaviorsDbOrm): Promise<void> {
+  const runners: string[] = [];
+  for (const row of [
+    { rank: 1, audience: 'private' },
+    { rank: 2, audience: 'named', audienceNamed: [team] },
+    { rank: 3, audience: 'everyone' },
+    { rank: 4, audience: 'everyone' },
+  ])
+    runners.push(((await orm.runner.createOne({ owner: alice, ...row } as never)) as { id: string }).id);
+  const system = orm.asSystem();
+  const callers: [string, FixtureAudienceBehaviorsDbOrm, number][] = [
+    ['the system actor', system, 0],
+    ['the owner', orm, 0],
+    ['a member of the team', system.as({ subject: carol, kind: 'user', teams: [team] } as never), 1],
+    ['a user', as(bob), 2],
+    ['a party', system.as({ subject: carol, kind: 'party', grants: [{ id: 'g1', targetType: 'Runner', targetId: runners[3]!, reaches: {} }] } as never), 3],
+  ];
+  const picks = async () => {
+    const out: Record<string, unknown> = {};
+    for (const [who, by] of callers) {
+      const { member, until } = (await by.runner.pool.pick({} as never)) as { member: { key: string } | null; until?: number };
+      out[who] = member?.key ?? until;
+    }
+    return out;
+  };
+  const want = (of: (at: number) => unknown) => Object.fromEntries(callers.map(([who, , at]) => [who, of(at)]));
+  expect(await picks()).toEqual(want(at => runners[at]));
+  const now = Date.now();
+  const back = (at: number) => now + 60_000 * (at + 10);
+  for (const [at, key] of runners.entries()) await orm.runner.pool.markOut(key as never, { reason: 'quota', until: back(at) } as never);
+  expect(await picks()).toEqual(want(back));
 }
 
 /** A ref block of a type's row. */
@@ -243,6 +332,14 @@ describe('bun:sqlite', () => {
     await pickedRunner(createSqliteOrm(db, alice), user => createSqliteOrm(db, user));
   });
 
+  test('a pick keeps to whom its reads keep to, and a behavior caller alone keeps the pick to the runners it sees, on bun:sqlite', async () => {
+    await pickedAsCaller(createSqliteOrm(db, alice));
+  });
+
+  test('pick chooses among the runners its caller sees, on bun:sqlite', async () => {
+    await pickedAmongSeen(createSqliteOrm(db, alice), user => createSqliteOrm(db, user));
+  });
+
   test('a ref block names a row its caller reads, and none it is kept from, on bun:sqlite', async () => {
     await refBlocks(createSqliteOrm(db, alice), user => createSqliteOrm(db, user));
   });
@@ -275,6 +372,14 @@ describe.skipIf(dsn === '')('Postgres', () => {
 
   test("pick answers no runner its caller does not see, on Postgres", async () => {
     await pickedRunner(orm, user => createOrm(db.pool, user));
+  });
+
+  test('a pick keeps to whom its reads keep to, and a behavior caller alone keeps the pick to the runners it sees, on Postgres', async () => {
+    await pickedAsCaller(orm);
+  });
+
+  test('pick chooses among the runners its caller sees, on Postgres', async () => {
+    await pickedAmongSeen(orm, user => createOrm(db.pool, user));
   });
 
   test('a ref block names a row its caller reads, and none it is kept from, on Postgres', async () => {

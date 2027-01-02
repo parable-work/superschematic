@@ -21,8 +21,9 @@ export abstract class Job implements Lease<Job, {
   review: Workflow<{ states: ["pending", "done"]; transitions: [{ from: "pending"; to: "done" }] }>;
 }
 
-// maxHoldField and status name fields of the table.
-const heldJob: LeaseOn<Job> = { ttlMs: 30000, maxHoldField: "holdMs", status: "status", exempt: ["Retries.recordAttempt"] };
+// maxHoldField and status name fields of the table, and exemptCallers the
+// uses whose deadlines pass an active lease.
+const heldJob: LeaseOn<Job> = { ttlMs: 30000, maxHoldField: "holdMs", status: "status", exempt: ["Retries.recordAttempt"], exemptCallers: ["Retries"] };
 
 // sweepMs is the engine's runner's, directOn waits for Revisions and
 // Branches, and maxHoldField and status name the table's fields.
@@ -36,10 +37,13 @@ type NoSuchHoldField = Lease<Job, { maxHoldField: "limitMs" }>;
 type NoSuchStatus = Lease<Job, { status: "phase" }>;
 
 // An engine type's @behavior("Lease", ...) takes @superschematic/schema's
-// config, which has no status.
+// config, which has no status and no exemptCallers.
 // @ts-expect-error status is a table's Lease's
 @behavior("Lease", { status: "s" })
 export abstract class EngineTask {}
+// @ts-expect-error exemptCallers is a table's Lease's
+@behavior("Lease", { exemptCallers: ["Retries"] })
+export abstract class EngineExemptCallers {}
 @behavior("Lease", { ttlMs: 30000, sweepMs: 1000 })
 export abstract class EngineJob {}
 
