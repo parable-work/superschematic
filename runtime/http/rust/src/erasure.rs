@@ -2144,9 +2144,164 @@ pub mod postgres {
     /// The erasure executor's store over a pool of connections.
     pub struct PostgresErasureStore {
         pool: Pool,
-        requests: String,
+        sql: Statements,
+    }
+
+    // The service tables are fixed for this store. Keep their SQL here,
+    // independent of the physical connection that caches the prepared
+    // statement. Per-root table and column names come from the erasure
+    // plan later, so those statements are built when that plan runs.
+    struct Statements {
         manifests: String,
-        serving_leases: String,
+        insert_chunk: String,
+        insert_if_absent: String,
+        find: String,
+        fenced: String,
+        acquire_serving_lease: String,
+        renew_serving_lease: String,
+        release_serving_lease: String,
+        is_serving_lease_alive: String,
+        reap_leases: String,
+        count_leases: String,
+        submit_request: String,
+        claim_work_lease: String,
+        transition_stage: String,
+        write_manifest_chunks: String,
+        amend_manifest: String,
+        read_fence_writers: String,
+        record_fence_writers: String,
+        list_manifest_chunks: String,
+        mark_chunk_purged: String,
+        record_diagnostic: String,
+        approve_request: String,
+        abort_request: String,
+    }
+
+    impl Statements {
+        fn new(tables: &ErasureTables) -> Self {
+            let requests = quote_ident(&tables.requests);
+            let manifests = quote_ident(&tables.manifests);
+            let serving_leases = quote_ident(&tables.serving_leases);
+            let insert_chunk = format!(
+                "INSERT INTO {manifests} \
+                 (id, request_id, store_kind, chunk_seq, payload, chunk_digest, created_at) \
+                 VALUES ($1::uuid, $2::uuid, $3, $4, $5::jsonb, $6, $7::timestamptz)"
+            );
+            Self {
+                insert_if_absent: format!("{insert_chunk} ON CONFLICT (request_id, store_kind, chunk_seq) DO NOTHING"),
+                insert_chunk,
+                find: format!(
+                    "SELECT {REQUEST_COLUMNS} FROM {requests} WHERE id = $1::uuid"
+                ),
+                fenced: format!(
+                    "SELECT 1 FROM {requests} WHERE root_type = $1 AND root_id = $2::uuid \
+                     AND stage IN ('fenced', 'drained', 'purging', 'verifying') LIMIT 1"
+                ),
+                acquire_serving_lease: format!(
+                    "INSERT INTO {serving_leases} (id, root_type, root_id, operation, holder, expires_at, created_at) \
+                     VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6::timestamptz, $7::timestamptz)"
+                ),
+                renew_serving_lease: format!(
+                    "UPDATE {serving_leases} SET expires_at = $1::timestamptz \
+                     WHERE id = $2::uuid AND released_at IS NULL AND expires_at > $3::timestamptz"
+                ),
+                release_serving_lease: format!(
+                    "UPDATE {serving_leases} SET released_at = $1::timestamptz \
+                     WHERE id = $2::uuid AND released_at IS NULL"
+                ),
+                is_serving_lease_alive: format!(
+                    "SELECT 1 FROM {serving_leases} \
+                     WHERE id = $1::uuid AND released_at IS NULL AND expires_at > $2::timestamptz"
+                ),
+                reap_leases: format!(
+                    "UPDATE {serving_leases} SET released_at = $1::timestamptz \
+                     WHERE root_type = $2 AND root_id = $3::uuid \
+                     AND released_at IS NULL AND expires_at <= $1::timestamptz"
+                ),
+                count_leases: format!(
+                    "SELECT count(*) FROM {serving_leases} WHERE root_type = $2 AND root_id = $3::uuid \
+                     AND released_at IS NULL AND expires_at > $1::timestamptz"
+                ),
+                submit_request: format!(
+                    "INSERT INTO {requests} (id, root_type, root_id, stage, requested_by, mediating_actor, \
+                     lease_generation, created_at, updated_at) \
+                     VALUES ($1::uuid, $2, $3::uuid, 'submitted', $4::uuid, $5::uuid, 0, \
+                     $6::timestamptz, $6::timestamptz) \
+                     ON CONFLICT DO NOTHING RETURNING {REQUEST_COLUMNS}"
+                ),
+                claim_work_lease: format!(
+                    "UPDATE {requests} SET lease_holder = $1, lease_generation = lease_generation + 1, \
+                     lease_expires_at = $2::timestamptz \
+                     WHERE id = $4::uuid AND (lease_expires_at IS NULL \
+                     OR lease_expires_at <= $3::timestamptz OR lease_holder = $1) \
+                     RETURNING lease_generation::bigint"
+                ),
+                transition_stage: format!(
+                    "UPDATE {requests} SET stage = $1, inventory_digest = COALESCE($2, inventory_digest), \
+                     diagnostic = COALESCE($3, diagnostic), \
+                     completed_at = COALESCE($4::timestamptz, completed_at), \
+                     updated_at = $5::timestamptz \
+                     WHERE id = $6::uuid AND stage = $7 AND lease_generation = $8 \
+                     RETURNING {REQUEST_COLUMNS}"
+                ),
+                write_manifest_chunks: format!(
+                    "SELECT 1 FROM {requests} WHERE id = $1::uuid AND lease_generation = $2"
+                ),
+                amend_manifest: format!(
+                    "UPDATE {requests} SET inventory_digest = $1, approved_by = NULL, approved_at = NULL, \
+                     diagnostic = $2, updated_at = $3::timestamptz \
+                     WHERE id = $4::uuid AND stage = $5 AND lease_generation = $6 \
+                     RETURNING {REQUEST_COLUMNS}"
+                ),
+                read_fence_writers: format!(
+                    "SELECT fence_writers::text FROM {requests} WHERE id = $1::uuid AND lease_generation = $2"
+                ),
+                record_fence_writers: format!(
+                    "UPDATE {requests} SET fence_writers = $1 WHERE id = $2::uuid AND lease_generation = $3"
+                ),
+                list_manifest_chunks: format!(
+                    "SELECT id::text, request_id::text, store_kind::text, chunk_seq::bigint, \
+                     payload::text, chunk_digest::text, purged_at, created_at \
+                     FROM {manifests} WHERE request_id = $1::uuid"
+                ),
+                mark_chunk_purged: format!(
+                    "UPDATE {manifests} m SET purged_at = $1::timestamptz FROM {requests} r \
+                     WHERE m.id = $2::uuid AND m.request_id = r.id AND r.id = $3::uuid \
+                     AND r.lease_generation = $4 RETURNING m.id::text"
+                ),
+                record_diagnostic: format!(
+                    "UPDATE {requests} SET diagnostic = $1, updated_at = $2::timestamptz \
+                     WHERE id = $3::uuid AND lease_generation = $4"
+                ),
+                approve_request: format!(
+                    "UPDATE {requests} SET \
+                     stage = CASE stage WHEN 'inventoried' THEN 'approved' ELSE stage END, \
+                     diagnostic = CASE stage WHEN 'inventoried' THEN diagnostic END, \
+                     approved_by = $1::uuid, \
+                     approved_at = $2::timestamptz, updated_at = $2::timestamptz \
+                     WHERE id = $3::uuid \
+                     AND stage IN ('inventoried', 'fenced', 'purging', 'verifying') \
+                     AND approved_at IS NULL AND inventory_digest = $4 \
+                     RETURNING {REQUEST_COLUMNS}"
+                ),
+                abort_request: format!(
+                    "UPDATE {requests} SET stage = 'aborted', aborted_at = $1::timestamptz, \
+                     updated_at = $1::timestamptz WHERE id = $2::uuid \
+                     AND stage IN ('submitted', 'inventoried', 'approved', 'fenced') \
+                     RETURNING {REQUEST_COLUMNS}"
+                ),
+                manifests,
+            }
+        }
+    }
+
+    async fn cached(
+        tx: &Transaction<'_>,
+        sql: &str,
+    ) -> Result<tokio_postgres::Statement, ErasureError> {
+        tx.prepare_cached(sql)
+            .await
+            .map_err(failed("prepare an erasure statement"))
     }
 
     const REQUEST_COLUMNS: &str = "id::text, root_type::text, root_id::text, stage::text, \
@@ -2284,9 +2439,12 @@ pub mod postgres {
     async fn begin(client: &mut Client) -> Result<Transaction<'_>, ErasureError> {
         let doing = "begin an erasure's transaction";
         let tx = client.transaction().await.map_err(failed(doing))?;
-        tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
-            .await
-            .map_err(failed(doing))?;
+        tx.execute(
+            &cached(&tx, "SELECT set_config('app.tenant_bypass', 'on', true)").await?,
+            &[],
+        )
+        .await
+        .map_err(failed(doing))?;
         Ok(tx)
     }
 
@@ -2301,9 +2459,7 @@ pub mod postgres {
         pub fn new(pool: Pool, tables: &ErasureTables) -> Self {
             Self {
                 pool,
-                requests: quote_ident(&tables.requests),
-                manifests: quote_ident(&tables.manifests),
-                serving_leases: quote_ident(&tables.serving_leases),
+                sql: Statements::new(tables),
             }
         }
 
@@ -2323,7 +2479,10 @@ pub mod postgres {
         ) -> Result<Vec<Row>, ErasureError> {
             let mut client = self.connection().await?;
             let tx = begin(&mut client).await?;
-            let rows = tx.query(sql, params).await.map_err(failed(doing))?;
+            let rows = tx
+                .query(&cached(&tx, sql).await?, params)
+                .await
+                .map_err(failed(doing))?;
             commit(tx).await?;
             Ok(rows)
         }
@@ -2339,12 +2498,12 @@ pub mod postgres {
         }
 
         async fn find(&self, request_id: &str) -> Result<Option<ErasureRequest>, ErasureError> {
-            let sql = format!(
-                "SELECT {REQUEST_COLUMNS} FROM {} WHERE id = $1::uuid",
-                self.requests
-            );
-            self.request("read an erasure request", &sql, &[&Text::of(request_id)])
-                .await
+            self.request(
+                "read an erasure request",
+                &self.sql.find,
+                &[&Text::of(request_id)],
+            )
+            .await
         }
 
         async fn insert_chunks(
@@ -2352,14 +2511,12 @@ pub mod postgres {
             tx: &Transaction<'_>,
             lease: &WorkLease,
             chunks: &[ManifestChunk],
-            on_conflict: &str,
+            insert: &str,
         ) -> Result<(), ErasureError> {
-            let insert = format!(
-                "INSERT INTO {} \
-                 (id, request_id, store_kind, chunk_seq, payload, chunk_digest, created_at) \
-                 VALUES ($1::uuid, $2::uuid, $3, $4, $5::jsonb, $6, $7::timestamptz) {on_conflict}",
-                self.manifests
-            );
+            if chunks.is_empty() {
+                return Ok(());
+            }
+            let insert = cached(tx, insert).await?;
             for chunk in chunks {
                 tx.execute(
                     &insert,
@@ -2398,7 +2555,7 @@ pub mod postgres {
                 let sql = format!(
                     "SELECT 1 FROM {parent} WHERE {parent_key}::text = ANY($1::text[]) FOR UPDATE"
                 );
-                tx.execute(&sql, &[&payload.keys])
+                tx.execute(&cached(tx, &sql).await?, &[&payload.keys])
                     .await
                     .map_err(failed(doing))?;
             }
@@ -2417,10 +2574,13 @@ pub mod postgres {
                     quote_ident(&table.table_name),
                     quote_ident(&hop.column),
                     key_column(&hop.parent_pk_column),
-                    self.manifests
+                    self.sql.manifests
                 );
                 let params: Params<'_> = &[&payload.keys, &Text::of(request_id), &table.table_name];
-                let rows = tx.query(&sql, params).await.map_err(failed(doing))?;
+                let rows = tx
+                    .query(&cached(tx, &sql).await?, params)
+                    .await
+                    .map_err(failed(doing))?;
                 let keys: Vec<String> = rows
                     .iter()
                     .map(|row| column(row, 0))
@@ -2434,13 +2594,11 @@ pub mod postgres {
         }
 
         async fn fenced(&self, tx: &Transaction<'_>, root: &RootRef) -> Result<bool, ErasureError> {
-            let sql = format!(
-                "SELECT 1 FROM {} WHERE root_type = $1 AND root_id = $2::uuid \
-                 AND stage IN ('fenced', 'drained', 'purging', 'verifying') LIMIT 1",
-                self.requests
-            );
             let row = tx
-                .query_opt(&sql, &[&root.root_type, &Text::of(&root.root_id)])
+                .query_opt(
+                    &cached(tx, &self.sql.fenced).await?,
+                    &[&root.root_type, &Text::of(&root.root_id)],
+                )
                 .await
                 .map_err(failed("read a root's fence"))?;
             Ok(row.is_some())
@@ -2472,13 +2630,8 @@ pub mod postgres {
             if self.fenced(&tx, root).await? {
                 return Err(root_fenced());
             }
-            let sql = format!(
-                "INSERT INTO {} (id, root_type, root_id, operation, holder, expires_at, created_at) \
-                 VALUES ($1::uuid, $2, $3::uuid, $4, $5, $6::timestamptz, $7::timestamptz)",
-                self.serving_leases
-            );
             tx.execute(
-                &sql,
+                &cached(&tx, &self.sql.acquire_serving_lease).await?,
                 &[
                     &Text::of(&lease.id),
                     &lease.root_type,
@@ -2508,14 +2661,9 @@ pub mod postgres {
             if self.fenced(&tx, root).await? {
                 return Err(root_fenced());
             }
-            let sql = format!(
-                "UPDATE {} SET expires_at = $1::timestamptz \
-                 WHERE id = $2::uuid AND released_at IS NULL AND expires_at > $3::timestamptz",
-                self.serving_leases
-            );
             let renewed = tx
                 .execute(
-                    &sql,
+                    &cached(&tx, &self.sql.renew_serving_lease).await?,
                     &[&time(expires_at_ms), &Text::of(lease_id), &time(now)],
                 )
                 .await
@@ -2530,13 +2678,13 @@ pub mod postgres {
         }
 
         async fn release_serving_lease(&self, lease_id: &str) -> Result<(), ErasureError> {
-            let sql = format!(
-                "UPDATE {} SET released_at = $1::timestamptz \
-                 WHERE id = $2::uuid AND released_at IS NULL",
-                self.serving_leases
-            );
             let params: Params<'_> = &[&time(now_ms()), &Text::of(lease_id)];
-            self.rows("release a serving lease", &sql, params).await?;
+            self.rows(
+                "release a serving lease",
+                &self.sql.release_serving_lease,
+                params,
+            )
+            .await?;
             Ok(())
         }
 
@@ -2550,13 +2698,11 @@ pub mod postgres {
             if self.fenced(&tx, root).await? {
                 return Ok(false);
             }
-            let sql = format!(
-                "SELECT 1 FROM {} \
-                 WHERE id = $1::uuid AND released_at IS NULL AND expires_at > $2::timestamptz",
-                self.serving_leases
-            );
             let alive = tx
-                .query_opt(&sql, &[&Text::of(lease_id), &time(now_ms())])
+                .query_opt(
+                    &cached(&tx, &self.sql.is_serving_lease_alive).await?,
+                    &[&Text::of(lease_id), &time(now_ms())],
+                )
                 .await
                 .map_err(failed("read a serving lease"))?;
             commit(tx).await?;
@@ -2578,19 +2724,13 @@ pub mod postgres {
             let doing = "reap a root's serving leases";
             let mut client = self.connection().await?;
             let tx = begin(&mut client).await?;
-            let reap = format!(
-                "UPDATE {} SET released_at = $1::timestamptz \
-                 WHERE root_type = $2 AND root_id = $3::uuid \
-                 AND released_at IS NULL AND expires_at <= $1::timestamptz",
-                self.serving_leases
-            );
-            tx.execute(&reap, params).await.map_err(failed(doing))?;
-            let count = format!(
-                "SELECT count(*) FROM {} WHERE root_type = $2 AND root_id = $3::uuid \
-                 AND released_at IS NULL AND expires_at > $1::timestamptz",
-                self.serving_leases
-            );
-            let active = tx.query_one(&count, params).await.map_err(failed(doing))?;
+            tx.execute(&cached(&tx, &self.sql.reap_leases).await?, params)
+                .await
+                .map_err(failed(doing))?;
+            let active = tx
+                .query_one(&cached(&tx, &self.sql.count_leases).await?, params)
+                .await
+                .map_err(failed(doing))?;
             commit(tx).await?;
             Ok(column::<i64>(&active, 0)?.unsigned_abs())
         }
@@ -2607,18 +2747,10 @@ pub mod postgres {
         ) -> Result<(ErasureRequest, bool), ErasureError> {
             // A request already there is answered when it is the same one;
             // any other holds the root.
-            let sql = format!(
-                "INSERT INTO {} (id, root_type, root_id, stage, requested_by, mediating_actor, \
-                 lease_generation, created_at, updated_at) \
-                 VALUES ($1::uuid, $2, $3::uuid, 'submitted', $4::uuid, $5::uuid, 0, \
-                 $6::timestamptz, $6::timestamptz) \
-                 ON CONFLICT DO NOTHING RETURNING {REQUEST_COLUMNS}",
-                self.requests
-            );
             let created = self
                 .request(
                     "submit an erasure request",
-                    &sql,
+                    &self.sql.submit_request,
                     &[
                         &Text::of(request_id),
                         &root.root_type,
@@ -2656,21 +2788,15 @@ pub mod postgres {
         ) -> Result<WorkLease, ErasureError> {
             let now = now_ms();
             let expires_at_ms = now + ttl.as_millis() as u64;
-            let sql = format!(
-                "UPDATE {} SET lease_holder = $1, lease_generation = lease_generation + 1, \
-                 lease_expires_at = $2::timestamptz \
-                 WHERE id = $4::uuid AND (lease_expires_at IS NULL \
-                 OR lease_expires_at <= $3::timestamptz OR lease_holder = $1) \
-                 RETURNING lease_generation::bigint",
-                self.requests
-            );
             let params: Params<'_> = &[
                 &holder,
                 &time(expires_at_ms),
                 &time(now),
                 &Text::of(request_id),
             ];
-            let rows = self.rows("claim an erasure", &sql, params).await?;
+            let rows = self
+                .rows("claim an erasure", &self.sql.claim_work_lease, params)
+                .await?;
             Ok(WorkLease {
                 request_id: request_id.to_owned(),
                 holder: holder.to_owned(),
@@ -2692,15 +2818,6 @@ pub mod postgres {
                 ErasureStage::Deleted => now.clone(),
                 _ => Text(None),
             };
-            let sql = format!(
-                "UPDATE {} SET stage = $1, inventory_digest = COALESCE($2, inventory_digest), \
-                 diagnostic = COALESCE($3, diagnostic), \
-                 completed_at = COALESCE($4::timestamptz, completed_at), \
-                 updated_at = $5::timestamptz \
-                 WHERE id = $6::uuid AND stage = $7 AND lease_generation = $8 \
-                 RETURNING {REQUEST_COLUMNS}",
-                self.requests
-            );
             let params: Params<'_> = &[
                 &stage_name(to),
                 &optional(inventory_digest),
@@ -2711,7 +2828,7 @@ pub mod postgres {
                 &stage_name(from),
                 &Text::of(lease.generation),
             ];
-            self.request("advance an erasure", &sql, params)
+            self.request("advance an erasure", &self.sql.transition_stage, params)
                 .await?
                 .ok_or_else(lease_lost)
         }
@@ -2727,20 +2844,19 @@ pub mod postgres {
             let doing = "write an erasure's manifest";
             let mut client = self.connection().await?;
             let tx = begin(&mut client).await?;
-            let held = format!(
-                "SELECT 1 FROM {} WHERE id = $1::uuid AND lease_generation = $2",
-                self.requests
-            );
             let request = Text::of(&lease.request_id);
             let holds = tx
-                .query_opt(&held, &[&request, &Text::of(lease.generation)])
+                .query_opt(
+                    &cached(&tx, &self.sql.write_manifest_chunks).await?,
+                    &[&request, &Text::of(lease.generation)],
+                )
                 .await
                 .map_err(failed(doing))?;
             if holds.is_none() {
                 return Err(lease_lost());
             }
-            let on_conflict = "ON CONFLICT (request_id, store_kind, chunk_seq) DO NOTHING";
-            self.insert_chunks(&tx, lease, chunks, on_conflict).await?;
+            self.insert_chunks(&tx, lease, chunks, &self.sql.insert_if_absent)
+                .await?;
             commit(tx).await
         }
 
@@ -2756,13 +2872,6 @@ pub mod postgres {
             let tx = begin(&mut client).await?;
             // The update comes first: it holds the request's row, so no
             // executor purges under the approval this takes back.
-            let sql = format!(
-                "UPDATE {} SET inventory_digest = $1, approved_by = NULL, approved_at = NULL, \
-                 diagnostic = $2, updated_at = $3::timestamptz \
-                 WHERE id = $4::uuid AND stage = $5 AND lease_generation = $6 \
-                 RETURNING {REQUEST_COLUMNS}",
-                self.requests
-            );
             let params: Params<'_> = &[
                 &inventory_digest,
                 &diagnostic,
@@ -2772,11 +2881,12 @@ pub mod postgres {
                 &Text::of(lease.generation),
             ];
             let row = tx
-                .query_opt(&sql, params)
+                .query_opt(&cached(&tx, &self.sql.amend_manifest).await?, params)
                 .await
                 .map_err(failed("amend an erasure's manifest"))?
                 .ok_or_else(lease_lost)?;
-            self.insert_chunks(&tx, lease, chunks, "").await?;
+            self.insert_chunks(&tx, lease, chunks, &self.sql.insert_chunk)
+                .await?;
             commit(tx).await?;
             request_of(&row)
         }
@@ -2789,13 +2899,12 @@ pub mod postgres {
             let doing = "wait for a root's open writers";
             let mut client = self.connection().await?;
             let tx = begin(&mut client).await?;
-            let sql = format!(
-                "SELECT fence_writers::text FROM {} WHERE id = $1::uuid AND lease_generation = $2",
-                self.requests
-            );
             let (request, generation) = (Text::of(&lease.request_id), Text::of(lease.generation));
             let row = tx
-                .query_opt(&sql, &[&request, &generation])
+                .query_opt(
+                    &cached(&tx, &self.sql.read_fence_writers).await?,
+                    &[&request, &generation],
+                )
                 .await
                 .map_err(failed(doing))?
                 .ok_or_else(lease_lost)?;
@@ -2814,7 +2923,10 @@ pub mod postgres {
                  AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
                  AND relation IN (SELECT to_regclass(name) FROM unnest($1::text[]) AS name)";
             let names: Vec<String> = tables.iter().map(|name| quote_ident(name)).collect();
-            let rows = tx.query(sql, &[&names]).await.map_err(failed(doing))?;
+            let rows = tx
+                .query(&cached(&tx, sql).await?, &[&names])
+                .await
+                .map_err(failed(doing))?;
             let mut writers: Vec<String> = rows
                 .iter()
                 .map(|row| column(row, 0))
@@ -2822,13 +2934,12 @@ pub mod postgres {
             if let Some(recorded) = &recorded {
                 writers.retain(|writer| recorded.split(' ').any(|was| was == writer));
             }
-            let sql = format!(
-                "UPDATE {} SET fence_writers = $1 WHERE id = $2::uuid AND lease_generation = $3",
-                self.requests
-            );
-            tx.execute(&sql, &[&writers.join(" "), &request, &generation])
-                .await
-                .map_err(failed(doing))?;
+            tx.execute(
+                &cached(&tx, &self.sql.record_fence_writers).await?,
+                &[&writers.join(" "), &request, &generation],
+            )
+            .await
+            .map_err(failed(doing))?;
             commit(tx).await?;
             Ok(writers.len() as u64)
         }
@@ -2837,14 +2948,12 @@ pub mod postgres {
             &self,
             request_id: &str,
         ) -> Result<Vec<ManifestChunk>, ErasureError> {
-            let sql = format!(
-                "SELECT id::text, request_id::text, store_kind::text, chunk_seq::bigint, \
-                 payload::text, chunk_digest::text, purged_at, created_at \
-                 FROM {} WHERE request_id = $1::uuid",
-                self.manifests
-            );
             let rows = self
-                .rows("read an erasure's manifest", &sql, &[&Text::of(request_id)])
+                .rows(
+                    "read an erasure's manifest",
+                    &self.sql.list_manifest_chunks,
+                    &[&Text::of(request_id)],
+                )
                 .await?;
             let mut chunks = rows
                 .iter()
@@ -2872,19 +2981,15 @@ pub mod postgres {
             lease: &WorkLease,
             chunk_id: &str,
         ) -> Result<(), ErasureError> {
-            let sql = format!(
-                "UPDATE {} m SET purged_at = $1::timestamptz FROM {} r \
-                 WHERE m.id = $2::uuid AND m.request_id = r.id AND r.id = $3::uuid \
-                 AND r.lease_generation = $4 RETURNING m.id::text",
-                self.manifests, self.requests
-            );
             let params: Params<'_> = &[
                 &time(now_ms()),
                 &Text::of(chunk_id),
                 &Text::of(&lease.request_id),
                 &Text::of(lease.generation),
             ];
-            let marked = self.rows("mark a chunk purged", &sql, params).await?;
+            let marked = self
+                .rows("mark a chunk purged", &self.sql.mark_chunk_purged, params)
+                .await?;
             marked.first().map(|_| ()).ok_or_else(lease_lost)
         }
 
@@ -2893,19 +2998,18 @@ pub mod postgres {
             lease: &WorkLease,
             diagnostic: &str,
         ) -> Result<(), ErasureError> {
-            let sql = format!(
-                "UPDATE {} SET diagnostic = $1, updated_at = $2::timestamptz \
-                 WHERE id = $3::uuid AND lease_generation = $4",
-                self.requests
-            );
             let params: Params<'_> = &[
                 &diagnostic,
                 &time(now_ms()),
                 &Text::of(&lease.request_id),
                 &Text::of(lease.generation),
             ];
-            self.rows("record an erasure's diagnostic", &sql, params)
-                .await?;
+            self.rows(
+                "record an erasure's diagnostic",
+                &self.sql.record_diagnostic,
+                params,
+            )
+            .await?;
             Ok(())
         }
 
@@ -2934,25 +3038,13 @@ pub mod postgres {
             }
             // A request that stopped after the fence, over an amended
             // manifest, goes on in the stage it stopped in.
-            let sql = format!(
-                "UPDATE {} SET \
-                 stage = CASE stage WHEN 'inventoried' THEN 'approved' ELSE stage END, \
-                 diagnostic = CASE stage WHEN 'inventoried' THEN diagnostic END, \
-                 approved_by = $1::uuid, \
-                 approved_at = $2::timestamptz, updated_at = $2::timestamptz \
-                 WHERE id = $3::uuid \
-                 AND stage IN ('inventoried', 'fenced', 'purging', 'verifying') \
-                 AND approved_at IS NULL AND inventory_digest = $4 \
-                 RETURNING {REQUEST_COLUMNS}",
-                self.requests
-            );
             let params: Params<'_> = &[
                 &optional(approved_by),
                 &time(now_ms()),
                 &Text::of(request_id),
                 &inventory_digest,
             ];
-            self.request("approve an erasure", &sql, params)
+            self.request("approve an erasure", &self.sql.approve_request, params)
                 .await?
                 .ok_or_else(|| {
                     ErasureError::Conflict(format!(
@@ -2967,15 +3059,8 @@ pub mod postgres {
             if request.stage == ErasureStage::Aborted {
                 return Ok(request);
             }
-            let sql = format!(
-                "UPDATE {} SET stage = 'aborted', aborted_at = $1::timestamptz, \
-                 updated_at = $1::timestamptz WHERE id = $2::uuid \
-                 AND stage IN ('submitted', 'inventoried', 'approved', 'fenced') \
-                 RETURNING {REQUEST_COLUMNS}",
-                self.requests
-            );
             let params: Params<'_> = &[&time(now_ms()), &Text::of(request_id)];
-            self.request("abort an erasure", &sql, params)
+            self.request("abort an erasure", &self.sql.abort_request, params)
                 .await?
                 .ok_or_else(|| {
                     ErasureError::Irreversible(
@@ -3014,9 +3099,12 @@ pub mod postgres {
             let tx = begin(&mut client).await?;
             // The fence the root is under stops every write but the
             // executor's.
-            tx.execute("SELECT set_config('app.erasure_bypass', 'on', true)", &[])
-                .await
-                .map_err(failed(doing))?;
+            tx.execute(
+                &cached(&tx, "SELECT set_config('app.erasure_bypass', 'on', true)").await?,
+                &[],
+            )
+            .await
+            .map_err(failed(doing))?;
             if !payload.retain {
                 // A row written since the listing still names one of these:
                 // found under their locks, which a new child's foreign key
@@ -3042,7 +3130,7 @@ pub mod postgres {
                     "UPDATE {table} SET {} WHERE {key} = ANY($1::text[])",
                     cleared.join(", ")
                 );
-                tx.execute(&sql, &[&payload.keys])
+                tx.execute(&cached(&tx, &sql).await?, &[&payload.keys])
                     .await
                     .map_err(failed(doing))?;
             }
@@ -3055,12 +3143,15 @@ pub mod postgres {
                     "DELETE FROM {} WHERE target_table = $1 AND target_key = ANY($2::text[])",
                     quote_ident(reference)
                 );
-                tx.execute(&sql, &[&Text::of(&payload.type_name), &payload.keys])
-                    .await
-                    .map_err(failed(doing))?;
+                tx.execute(
+                    &cached(&tx, &sql).await?,
+                    &[&Text::of(&payload.type_name), &payload.keys],
+                )
+                .await
+                .map_err(failed(doing))?;
             }
             let sql = format!("DELETE FROM {table} WHERE {key} = ANY($1::text[])");
-            tx.execute(&sql, &[&payload.keys])
+            tx.execute(&cached(&tx, &sql).await?, &[&payload.keys])
                 .await
                 .map_err(failed(doing))?;
             // The history goes last: deleting a row writes its delete to it.
@@ -3073,7 +3164,7 @@ pub mod postgres {
                     "DELETE FROM {} WHERE {key} = ANY($1::text[])",
                     quote_ident(&history)
                 );
-                tx.execute(&sql, &[&payload.keys])
+                tx.execute(&cached(&tx, &sql).await?, &[&payload.keys])
                     .await
                     .map_err(failed(doing))?;
             }

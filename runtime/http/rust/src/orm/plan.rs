@@ -2015,6 +2015,27 @@ impl<'a> Plan<'a> {
         Ok(Statement { sql, args })
     }
 
+    /// A grant ending when a field equals a particular state is live
+    /// only while its target exists and that comparison does not hold.
+    /// Check the state in SQL with the column's own equality semantics.
+    /// A NULL field does not end a grant for a non-null value.
+    pub(crate) fn live_targets(&self, ids: &[Value], end: &Values) -> Result<Statement, Error> {
+        let filter = Values::from_iter([(self.table.key.clone(), serde_json::json!({"in": ids}))]);
+        let mut args = Vec::new();
+        let mut conditions = self.conditions(self.table, Some(&filter), &mut args)?;
+        let state = self.filter_conditions(self.table, Some(end), &mut args, true)?;
+        if state.is_empty() {
+            return Err(invalid("a grant needs a target end condition"));
+        }
+        conditions.push(format!("({}) IS NOT TRUE", state.join(" AND ")));
+        let where_ = self.live_where(self.where_of(&conditions), false);
+        let sql = fill(
+            &self.table.statements.find_many,
+            &[&self.table.key_column().qualified, &where_, &"", &""],
+        )?;
+        Ok(Statement { sql, args })
+    }
+
     /// `find_many`'s count, unless the options skip it, and its read, in
     /// the order the Go ORM runs them.
     pub(crate) fn find_many(

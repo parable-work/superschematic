@@ -50,10 +50,13 @@ use super::events::{
     EVENT_DELIVERY_POLL, EVENT_DELIVERY_PUSH, EVENT_DELIVERY_WEBHOOK,
 };
 use super::json::canonical_object;
+use super::sql::{int, one, optional, scoped, text, transaction, Database, Dialect};
 use super::tasks::{rfc3339_ms, system_now_ms};
-use super::tasks_sql::Dialect;
 use super::webhook_policy::WebhookPolicy;
+use crate::orm::store::{Db, PoolTransaction, SqlRow, SqlValue, StoreClient};
+use crate::orm::Error;
 use crate::orm::{FieldCell, FieldKeys};
+use crate::sql_text::quote_identifier as quote;
 
 const INTERNAL_ERROR: i64 = -32603;
 
@@ -298,20 +301,6 @@ struct Page {
     rows: Vec<LogRow>,
 }
 
-/// An error and its sources, as one line: a Postgres error's own text is
-/// only "db error", and its source says what the database refused.
-#[cfg(feature = "postgres")]
-fn chain(err: &(dyn std::error::Error + 'static)) -> String {
-    let mut text = err.to_string();
-    let mut source = err.source();
-    while let Some(next) = source {
-        text.push_str(": ");
-        text.push_str(&next.to_string());
-        source = next.source();
-    }
-    text
-}
-
 // internal is the internal error of a store's failure, which carries
 // what failed: the endpoint logs it, once, and answers "Internal error"
 // (#1170); a worker logs it as its message's failure.
@@ -320,22 +309,6 @@ fn internal(operation: &str, err: impl std::fmt::Display) -> EventError {
         code: INTERNAL_ERROR,
         message: format!("mcp events: {operation} failed: {err}"),
         data: None,
-    }
-}
-
-pub(super) fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
-
-/// The tenant the task runs as, by its id (#923).
-pub(super) fn current_tenant_id() -> Option<String> {
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    {
-        crate::tenancy::current_tenant().map(|tc| tc.tenant_id().to_owned())
-    }
-    #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
-    {
-        None
     }
 }
 
@@ -351,7 +324,7 @@ pub(super) fn tenant_for(
     if column.is_none() {
         return Ok(None);
     }
-    current_tenant_id().map(Some).ok_or_else(|| {
+    super::sql::current_tenant_id().map(Some).ok_or_else(|| {
         internal(
             operation,
             format!("no tenant context: the {what} is a tenant's"),
@@ -375,6 +348,8 @@ fn seq_param(value: u64) -> i64 {
 pub(super) struct Statements {
     /// The log's newest and oldest `seq`, 0 for an empty log.
     bounds: String,
+    /// The newest seq alone, under the append lock.
+    head: String,
     /// A page of an event's occurrences past a `seq`: name, seq, limit.
     page: String,
     /// The `seq` of an event id's occurrence under a name: event id, name.
@@ -402,7 +377,6 @@ pub(super) struct Statements {
     pub(super) live: Option<String>,
     /// The key one publish holds while it takes the next `seq`, a
     /// tenant's own on a tenant's log.
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     lock: String,
     /// The tenant's column of the log, when it is a tenant's.
     pub(super) log_tenant: Option<&'static str>,
@@ -428,7 +402,12 @@ impl Statements {
                 format!(", {}", q(column)),
                 format!(", {uuid}"),
                 format!(" AND {} = {uuid}", q(column)),
-                format!(" WHERE {} = {uuid}", q(column)),
+                // The two edge subqueries share their only parameter.
+                format!(
+                    " WHERE {} = {}",
+                    q(column),
+                    if postgres { "$1::text::uuid" } else { "?1" }
+                ),
             ),
             None => Default::default(),
         };
@@ -486,11 +465,16 @@ impl Statements {
                 q(sc.created_at),
             ))
         });
+        let edge = |order: &str| {
+            format!(
+                "COALESCE((SELECT {seq} FROM {t}{log_where} ORDER BY {seq} {order} LIMIT 1), 0)",
+                seq = q(c.seq),
+            )
+        };
+        let newest = edge("DESC");
         Self {
-            bounds: d.bind(format!(
-                "SELECT COALESCE(MAX({seq}), 0), COALESCE(MIN({seq}), 0) FROM {t}{log_where}",
-                seq = q(c.seq)
-            )),
+            bounds: format!("SELECT {newest}, {}", edge("ASC")),
+            head: format!("SELECT {newest}"),
             page: d.bind(format!(
                 "SELECT {}, {}, {}, {}, {}, {}, {} FROM {t} WHERE {} = ? AND {} > ?{log_and} ORDER BY {} LIMIT ?",
                 q(c.seq),
@@ -538,20 +522,12 @@ impl Statements {
     }
 }
 
-#[derive(Clone)]
-enum Db {
-    #[cfg(feature = "postgres")]
-    Postgres(crate::postgres::Pool),
-    #[cfg(feature = "sqlite")]
-    Sqlite(Arc<crate::orm::sqlite::Database>),
-}
-
 /// The durable [`EventSet`] over an `@mcpEvents("log")` table, and an
 /// `@mcpEvents("subscriptions")` table for `events/subscribe`, on Postgres
 /// or on a SQLite file.
 #[derive(Clone)]
 pub struct SqlEventSet {
-    db: Db,
+    pub(super) db: Database,
     sql: Arc<Statements>,
     log: McpEventLogTable,
     subscriptions: Option<McpEventSubscriptionTable>,
@@ -591,7 +567,7 @@ impl SqlEventSet {
         log: &McpEventLogTable,
         definitions: Vec<EventDefinition>,
     ) -> Self {
-        Self::of(Db::Postgres(pool), log, definitions)
+        Self::of(Database::Postgres(pool), log, definitions)
     }
 
     /// The event set of `definitions` on the API's SQLite file (D116), in
@@ -602,10 +578,10 @@ impl SqlEventSet {
         log: &McpEventLogTable,
         definitions: Vec<EventDefinition>,
     ) -> Self {
-        Self::of(Db::Sqlite(db), log, definitions)
+        Self::of(Database::Sqlite(db), log, definitions)
     }
 
-    fn of(db: Db, log: &McpEventLogTable, definitions: Vec<EventDefinition>) -> Self {
+    fn of(db: Database, log: &McpEventLogTable, definitions: Vec<EventDefinition>) -> Self {
         let mut order = Vec::with_capacity(definitions.len());
         let mut defs = HashMap::with_capacity(definitions.len());
         let retention = definitions
@@ -779,30 +755,6 @@ impl SqlEventSet {
         self.db.postgres()
     }
 
-    // Read by the deliveries worker, with the http-client feature.
-    #[cfg_attr(not(feature = "http-client"), allow(dead_code))]
-    /// The set's Postgres pool; `None` on SQLite.
-    #[cfg(feature = "postgres")]
-    pub(super) fn pool(&self) -> Option<&crate::postgres::Pool> {
-        match &self.db {
-            Db::Postgres(pool) => Some(pool),
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(_) => None,
-        }
-    }
-
-    // Read by the deliveries worker, with the http-client feature.
-    #[cfg_attr(not(feature = "http-client"), allow(dead_code))]
-    /// The set's SQLite file; `None` on Postgres.
-    #[cfg(feature = "sqlite")]
-    pub(super) fn file(&self) -> Option<&Arc<crate::orm::sqlite::Database>> {
-        match &self.db {
-            Db::Sqlite(file) => Some(file),
-            #[cfg(feature = "postgres")]
-            Db::Postgres(_) => None,
-        }
-    }
-
     /// The set's clock, in Unix milliseconds.
     pub(super) fn now_ms(&self) -> u64 {
         self.now()
@@ -845,16 +797,8 @@ impl SqlEventSet {
 
     /// A connection of the set's database, whose transactions run on
     /// either dialect.
-    pub(super) async fn client(&self) -> Result<crate::orm::store::StoreClient, crate::orm::Error> {
-        use crate::orm::store::StoreClient;
-        match &self.db {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => pool.get().await.map(StoreClient::Postgres).map_err(|err| {
-                crate::orm::Error::Database(format!("the database is unreachable: {err}"))
-            }),
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(file) => Ok(StoreClient::Sqlite(Arc::clone(file))),
-        }
+    pub(super) async fn client(&self) -> Result<StoreClient, Error> {
+        self.db.client().await
     }
 
     /// The subscriptions' table, when the set keeps them.
@@ -919,16 +863,18 @@ impl SqlEventSet {
             payload: Some(event.data.to_string()),
             created_at_ms,
         };
-        let append = self.append_of(&row.name, now);
+        let mut append = self.append_of(&row.name, now);
+        append.generated = event.event_id.as_deref().unwrap_or_default().is_empty();
         let tenant = tenant_for(self.log.tenant, "event log", "publish")?;
-        let (seq, appended) = match &self.db {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => {
-                pg::append(pool, &self.sql, &row, &append, tenant.as_deref()).await?
-            }
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => lite::append(db, &self.sql, row.clone(), append, tenant).await?,
-        };
+        let failed = |err| internal("publish", err);
+        let mut client = self.client().await.map_err(failed)?;
+        let tx = transaction(&mut client, tenant.as_deref())
+            .await
+            .map_err(failed)?;
+        let (seq, appended) = append_in(tx.db(), &self.sql, &row, &append, tenant.as_deref())
+            .await
+            .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
         if appended {
             self.local.notify_waiters();
         }
@@ -945,6 +891,7 @@ impl SqlEventSet {
             .unwrap_or(DEFAULT_EVENT_RETENTION_SECONDS)
             .saturating_mul(1000);
         Append {
+            generated: false,
             cutoff_ms: now.saturating_sub(retention_ms),
             max_retained: self.max_retained,
             notice_table: self.log.table,
@@ -956,14 +903,64 @@ impl SqlEventSet {
         tenant_for(self.log.tenant, "event log", operation)
     }
 
+    /// Both statements must see the same log. Keep the Postgres
+    /// read-only, repeatable-read transaction and the SQLite read
+    /// connection's snapshot, including when the page is empty.
     async fn read(&self, name: &str, after: u64, tenant: Option<&str>) -> Result<Page, EventError> {
-        match &self.db {
+        let failed = |err| internal("read", err);
+        let sql = Arc::clone(&self.sql);
+        let tenant = sql.log_tenant.and(tenant);
+        let scope = scoped(Vec::new(), tenant);
+        let name = name.to_owned();
+        let page_params = move |scope: Vec<SqlValue>| {
+            let mut params = vec![text(name), int(seq_param(after))];
+            params.extend(scope);
+            params.push(int(PAGE));
+            params
+        };
+        let d = self.db.dialect();
+        let read = move |row: &SqlRow<'_>| LogRow::read(row, d);
+        match self.client().await.map_err(failed)? {
             #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => pg::read(pool, &self.sql, name, after, tenant).await,
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => {
-                lite::read(db, &self.sql, name, after, tenant.map(str::to_owned)).await
+            StoreClient::Postgres(mut client) => {
+                let tx = client
+                    .build_transaction()
+                    .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+                    .read_only(true)
+                    .start()
+                    .await
+                    .map_err(|err| failed(crate::orm::postgres::failure("BEGIN", &err)))?;
+                let tx = crate::orm::store::StoreTx::Postgres(tx);
+                super::sql::set_tenant(tx.db(), tenant)
+                    .await
+                    .map_err(failed)?;
+                let mut page = tx
+                    .query(&sql.bounds, &scope, Page::bounds)
+                    .await
+                    .and_then(one)
+                    .map_err(failed)?;
+                if after < page.watermark {
+                    page.rows = tx
+                        .query(&sql.page, &page_params(scope), read)
+                        .await
+                        .map_err(failed)?;
+                }
+                tx.commit().await.map_err(failed)?;
+                Ok(page)
             }
+            #[cfg(feature = "sqlite")]
+            StoreClient::Sqlite(file) => file
+                .read_async(move |connection| {
+                    use crate::orm::store::sqlite_query;
+                    let mut page =
+                        one(sqlite_query(connection, &sql.bounds, &scope, Page::bounds)?)?;
+                    if after < page.watermark {
+                        page.rows = sqlite_query(connection, &sql.page, &page_params(scope), read)?;
+                    }
+                    Ok(page)
+                })
+                .await
+                .map_err(failed),
         }
     }
 
@@ -1022,9 +1019,9 @@ impl SqlEventSet {
     fn commits_seen(&self) -> Option<u64> {
         match &self.db {
             #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => Some(db.wake().seen()),
+            Database::Sqlite(db) => Some(db.wake().seen()),
             #[cfg(feature = "postgres")]
-            Db::Postgres(_) => None,
+            Database::Postgres(_) => None,
         }
     }
 
@@ -1041,7 +1038,7 @@ impl SqlEventSet {
         let nap = left.min(self.fallback);
         let woken = async {
             #[cfg(feature = "sqlite")]
-            if let (Db::Sqlite(db), Some(seen)) = (&self.db, seen) {
+            if let (Database::Sqlite(db), Some(seen)) = (&self.db, seen) {
                 db.wake().woken(seen).await;
                 return;
             }
@@ -1062,21 +1059,12 @@ impl SqlEventSet {
 
 /// What an append does besides its insert.
 pub(super) struct Append {
+    // Only a fresh local publish can skip checking for a retry. Bridge
+    // occurrences always carry their stable upstream event ID.
+    generated: bool,
     cutoff_ms: u64,
     max_retained: Option<u64>,
-    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
     notice_table: &'static str,
-}
-
-impl Db {
-    fn postgres(&self) -> bool {
-        match self {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(_) => true,
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(_) => false,
-        }
-    }
 }
 
 #[async_trait]
@@ -1255,24 +1243,33 @@ impl EventSet for SqlEventSet {
             .await?
             .watermark;
         let filter = (!req.arguments.is_empty()).then(|| canonical_object(&req.arguments));
-        let insert = Subscription {
-            id: sub_id.clone(),
-            caller: subscriber.recorded(),
-            name: req.name,
-            filter,
-            callback_url: req.callback_url,
-            secret: sealed,
-            expires_at_ms,
-            last_seq: watermark,
-            now_ms: now,
+        let failed = |err| internal("subscribe", err);
+        let statement = self
+            .sql
+            .subscribe
+            .as_deref()
+            .ok_or_else(|| internal("subscribe", "no table"))?;
+        let mut client = self.client().await.map_err(failed)?;
+        let tenant = tenant.as_deref();
+        let tx = transaction(&mut client, tenant).await.map_err(failed)?;
+        let d = self.db.dialect();
+        let params = scoped(
+            vec![
+                text(sub_id),
+                text(subscriber.recorded()),
+                text(req.name),
+                SqlValue::Text(filter),
+                text(req.callback_url),
+                text(sealed),
+                d.time(expires_at_ms),
+                int(seq_param(watermark)),
+                d.time(now),
+                d.time(now),
+            ],
             tenant,
-        };
-        match &self.db {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => pg::subscribe(pool, &self.sql, &insert).await?,
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => lite::subscribe(db, &self.sql, insert).await?,
-        }
+        );
+        tx.execute(statement, &params).await.map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
         Ok(EventSubscribeResult {
             subscription_id: format!("sub_{}", id.simple()),
             expires_at: rfc3339_ms(expires_at_ms),
@@ -1299,584 +1296,139 @@ impl EventSet for SqlEventSet {
             });
         };
         let tenant = tenant_for(table.tenant, "webhook subscriptions", "unsubscribe")?;
-        let id = id.to_string();
-        let deleted = match &self.db {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => {
-                pg::unsubscribe(pool, &self.sql, &id, caller, tenant.as_deref()).await?
-            }
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => {
-                lite::unsubscribe(db, &self.sql, id, caller.to_owned(), tenant).await?
-            }
+        let failed = |err| internal("unsubscribe", err);
+        let (Some(read), Some(delete)) = (
+            self.sql.subscriber.as_deref(),
+            self.sql.unsubscribe.as_deref(),
+        ) else {
+            return Err(internal("unsubscribe", "no table"));
         };
+        let mut client = self.client().await.map_err(failed)?;
+        let tenant = tenant.as_deref();
+        let tx = transaction(&mut client, tenant).await.map_err(failed)?;
+        let params = scoped(vec![text(id.to_string())], tenant);
+        let recorded = tx
+            .query(read, &params, |row| row.get::<String>(0))
+            .await
+            .and_then(optional)
+            .map_err(failed)?;
+        if !recorded.is_some_and(|s| EventSubscriber::parse(&s).caller == caller) {
+            return Ok(EventUnsubscribeResult {
+                unsubscribed: false,
+            });
+        }
+        let deleted = tx.execute(delete, &params).await.map_err(failed)? == 1;
+        tx.commit().await.map_err(failed)?;
         Ok(EventUnsubscribeResult {
             unsubscribed: deleted,
         })
     }
 }
 
-/// A webhook subscription's row.
-struct Subscription {
-    id: String,
-    caller: String,
-    name: String,
-    filter: Option<String>,
-    callback_url: String,
-    secret: String,
-    expires_at_ms: u64,
-    last_seq: u64,
-    now_ms: u64,
-    /// The tenant it is made at, on a tenant's subscriptions.
-    tenant: Option<String>,
-}
-
-#[cfg_attr(not(feature = "postgres"), allow(dead_code))]
 fn notice(table: &str, seq: u64) -> String {
     json!({"table": table, "key": seq.to_string(), "seq": seq}).to_string()
 }
 
-#[cfg(feature = "postgres")]
-pub(super) mod pg {
-    use super::chain;
-    use super::{
-        internal, notice, seq_of, seq_param, Append, LogRow, Page, Statements, Subscription,
-        MCP_EVENTS_NOTICE_CHANNEL, PAGE,
+impl Page {
+    fn bounds(row: &SqlRow<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            watermark: seq_of(row.get(0)?),
+            min_seq: seq_of(row.get(1)?),
+            rows: Vec::new(),
+        })
+    }
+}
+
+impl LogRow {
+    fn read(row: &SqlRow<'_>, d: Dialect) -> Result<Self, Error> {
+        Ok(Self {
+            seq: seq_of(row.get(0)?),
+            event_id: row.get(1)?,
+            name: row.get(2)?,
+            subject_table: row.get(3)?,
+            subject_key: row.get(4)?,
+            payload: row.get(5)?,
+            created_at_ms: d.millis(row, 6)?,
+        })
+    }
+}
+
+/// The publisher and the bridge both append on the caller's transaction.
+/// The Postgres advisory lock or SQLite IMMEDIATE writer protects the
+/// next sequence through commit, so a cursor cannot pass a later commit.
+/// A retry reuses its sequence and skips both notice and fan-out.
+pub(super) async fn append_in(
+    db: Db<'_, PoolTransaction<'_>>,
+    sql: &Statements,
+    row: &LogRow,
+    append: &Append,
+    tenant: Option<&str>,
+) -> Result<(u64, bool), Error> {
+    if sql.log_tenant.is_some() && tenant.is_none() {
+        return Err(Error::Database(
+            "no tenant context: the event log is a tenant's".to_owned(),
+        ));
+    }
+    let tenant = sql.log_tenant.and(tenant);
+    let d = Dialect {
+        postgres: !db.is_sqlite(),
     };
-    use crate::mcp::events::{EventError, EventSubscriber};
-    use crate::postgres::deadpool_postgres::GenericClient;
-    use crate::postgres::Pool;
-    use tokio_postgres::types::ToSql;
-    use tokio_postgres::IsolationLevel;
-
-    #[allow(clippy::cast_precision_loss)]
-    pub(in crate::mcp) fn ms(value: u64) -> f64 {
-        value as f64
-    }
-
-    /// Sets the transaction's tenant for row-level security, when it is a
-    /// tenant's (#1166), as the repositories set it (#923).
-    pub(in crate::mcp) async fn set_tenant<C: GenericClient + Sync>(
-        client: &C,
-        tenant: Option<&str>,
-    ) -> Result<(), tokio_postgres::Error> {
-        if let Some(tenant) = tenant {
-            client
-                .execute("SELECT set_config('app.tenant_id', $1, true)", &[&tenant])
-                .await?;
-        }
-        Ok(())
-    }
-
-    /// `params` and, last, the tenant, when there is one.
-    pub(in crate::mcp) fn with_tenant<'a>(
-        mut params: Vec<&'a (dyn ToSql + Sync)>,
-        tenant: &'a Option<&'a str>,
-    ) -> Vec<&'a (dyn ToSql + Sync)> {
-        if let Some(tenant) = tenant {
-            params.push(tenant);
-        }
-        params
-    }
-
-    pub(super) async fn append(
-        pool: &Pool,
-        sql: &Statements,
-        row: &LogRow,
-        append: &Append,
-        tenant: Option<&str>,
-    ) -> Result<(u64, bool), EventError> {
-        let failed = |err: &dyn std::fmt::Display| internal("publish", err);
-        let mut client = pool.get().await.map_err(|err| failed(&chain(&err)))?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        set_tenant(&tx, tenant)
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let appended = append_in(&tx, sql, row, append, tenant)
-            .await
-            .map_err(|err| failed(&err))?;
-        tx.commit().await.map_err(|err| failed(&chain(&err)))?;
-        Ok(appended)
-    }
-
-    /// Appends `row` to the log in `client`'s transaction: its `seq`, and
-    /// whether it appended, false when the log holds its event id under
-    /// its name. One append takes the next seq at a time, and holds it
-    /// until its transaction commits, so no reader's cursor passes a seq
-    /// that commits later; the commit notifies every replica's streams.
-    /// On a tenant's log (#1166) the seq is `tenant`'s, each tenant's
-    /// appends take their own lock, and the transaction's tenant is the
-    /// caller's to set ([`set_tenant`]).
-    pub(in crate::mcp) async fn append_in<C: GenericClient + Sync>(
-        client: &C,
-        sql: &Statements,
-        row: &LogRow,
-        append: &Append,
-        tenant: Option<&str>,
-    ) -> Result<(u64, bool), String> {
-        let failed = |err: tokio_postgres::Error| chain(&err);
-        if sql.log_tenant.is_some() && tenant.is_none() {
-            return Err("no tenant context: the event log is a tenant's".to_owned());
-        }
+    if d.postgres {
+        // A global log has one lock even when subscriptions are scoped.
         let lock = match tenant {
             Some(tenant) => format!("{}/{tenant}", sql.lock),
             None => sql.lock.clone(),
         };
-        let tenant = sql.log_tenant.and(tenant);
-        client
-            .execute("SELECT pg_advisory_xact_lock(hashtext($1))", &[&lock])
-            .await
-            .map_err(failed)?;
-        if let Some(found) = client
-            .query_opt(
-                sql.find_event.as_str(),
-                &with_tenant(vec![&row.event_id, &row.name], &tenant),
-            )
-            .await
-            .map_err(failed)?
+        db.execute("SELECT pg_advisory_xact_lock(hashtext($1))", &[text(lock)])
+            .await?;
+    }
+    if !append.generated {
+        let params = scoped(vec![text(&row.event_id), text(&row.name)], tenant);
+        if let Some(found) = optional(db.query(&sql.find_event, &params, |row| row.get(0)).await?)?
         {
-            return Ok((seq_of(found.get(0)), false));
+            return Ok((seq_of(found), false));
         }
-        let bounds = client
-            .query_one(sql.bounds.as_str(), &with_tenant(vec![], &tenant))
-            .await
-            .map_err(failed)?;
-        let seq = seq_of(bounds.get::<_, i64>(0)) + 1;
-        let created_at = ms(row.created_at_ms);
-        let seq_value = seq_param(seq);
-        client
-            .execute(
-                sql.insert.as_str(),
-                &with_tenant(
-                    vec![
-                        &seq_value,
-                        &row.event_id,
-                        &row.name,
-                        &row.subject_table,
-                        &row.subject_key,
-                        &row.payload,
-                        &created_at,
-                    ],
-                    &tenant,
-                ),
-            )
-            .await
-            .map_err(failed)?;
-        let cutoff = ms(append.cutoff_ms);
-        client
-            .execute(
-                sql.trim_age.as_str(),
-                &with_tenant(vec![&row.name, &cutoff, &seq_value], &tenant),
-            )
-            .await
-            .map_err(failed)?;
-        if let Some(max) = append.max_retained {
-            let keep_from = seq_param(seq.saturating_sub(max) + 1);
-            client
-                .execute(
-                    sql.trim_count.as_str(),
-                    &with_tenant(vec![&keep_from], &tenant),
-                )
-                .await
-                .map_err(failed)?;
-        }
-        client
-            .execute(
-                "SELECT pg_notify($1, $2)",
-                &[
-                    &MCP_EVENTS_NOTICE_CHANNEL,
-                    &notice(append.notice_table, seq),
-                ],
-            )
-            .await
-            .map_err(failed)?;
-        Ok((seq, true))
     }
-
-    pub(super) async fn read(
-        pool: &Pool,
-        sql: &Statements,
-        name: &str,
-        after: u64,
-        tenant: Option<&str>,
-    ) -> Result<Page, EventError> {
-        let failed = |err: &dyn std::fmt::Display| internal("read", err);
-        let mut client = pool.get().await.map_err(|err| failed(&chain(&err)))?;
-        // The bounds and the page read one state of the log.
-        let tx = client
-            .build_transaction()
-            .isolation_level(IsolationLevel::RepeatableRead)
-            .read_only(true)
-            .start()
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        set_tenant(&tx, tenant)
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let tenant = sql.log_tenant.and(tenant);
-        let bounds = tx
-            .query_one(sql.bounds.as_str(), &with_tenant(vec![], &tenant))
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let (watermark, min_seq) = (seq_of(bounds.get(0)), seq_of(bounds.get(1)));
-        let mut rows = Vec::new();
-        if after < watermark {
-            let after = seq_param(after);
-            let mut params = with_tenant(vec![&name, &after], &tenant);
-            params.push(&PAGE);
-            for row in tx
-                .query(sql.page.as_str(), &params)
-                .await
-                .map_err(|err| failed(&chain(&err)))?
-            {
-                rows.push(LogRow {
-                    seq: seq_of(row.get(0)),
-                    event_id: row.get(1),
-                    name: row.get(2),
-                    subject_table: row.get(3),
-                    subject_key: row.get(4),
-                    payload: row.get(5),
-                    created_at_ms: seq_of(row.get(6)),
-                });
-            }
-        }
-        tx.commit().await.map_err(|err| failed(&chain(&err)))?;
-        Ok(Page {
-            watermark,
-            min_seq,
-            rows,
-        })
+    let head = one(db
+        .query(&sql.head, &scoped(Vec::new(), tenant), |row| row.get(0))
+        .await?)?;
+    let seq = seq_of(head) + 1;
+    let params = scoped(
+        vec![
+            int(seq_param(seq)),
+            text(&row.event_id),
+            text(&row.name),
+            text(&row.subject_table),
+            text(&row.subject_key),
+            SqlValue::Text(row.payload.clone()),
+            d.time(row.created_at_ms),
+        ],
+        tenant,
+    );
+    db.execute(&sql.insert, &params).await?;
+    let trim = scoped(
+        vec![
+            text(&row.name),
+            d.time(append.cutoff_ms),
+            int(seq_param(seq)),
+        ],
+        tenant,
+    );
+    db.execute(&sql.trim_age, &trim).await?;
+    if let Some(max) = append.max_retained {
+        let keep_from = seq_param(seq.saturating_sub(max) + 1);
+        db.execute(&sql.trim_count, &scoped(vec![int(keep_from)], tenant))
+            .await?;
     }
-
-    pub(super) async fn subscribe(
-        pool: &Pool,
-        sql: &Statements,
-        s: &Subscription,
-    ) -> Result<(), EventError> {
-        let failed = |err: &dyn std::fmt::Display| internal("subscribe", err);
-        let statement = sql
-            .subscribe
-            .as_deref()
-            .ok_or_else(|| failed(&"no table"))?;
-        let mut client = pool.get().await.map_err(|err| failed(&chain(&err)))?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let tenant = sql.subscription_tenant.and(s.tenant.as_deref());
-        set_tenant(&tx, tenant)
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let (expires_at, last_seq, now) =
-            (ms(s.expires_at_ms), seq_param(s.last_seq), ms(s.now_ms));
-        tx.execute(
-            statement,
-            &with_tenant(
-                vec![
-                    &s.id,
-                    &s.caller,
-                    &s.name,
-                    &s.filter,
-                    &s.callback_url,
-                    &s.secret,
-                    &expires_at,
-                    &last_seq,
-                    &now,
-                    &now,
-                ],
-                &tenant,
-            ),
+    if d.postgres {
+        db.execute(
+            "SELECT pg_notify($1, $2)",
+            &[
+                text(MCP_EVENTS_NOTICE_CHANNEL),
+                text(notice(append.notice_table, seq)),
+            ],
         )
-        .await
-        .map_err(|err| failed(&chain(&err)))?;
-        tx.commit().await.map_err(|err| failed(&chain(&err)))?;
-        Ok(())
+        .await?;
     }
-
-    pub(super) async fn unsubscribe(
-        pool: &Pool,
-        sql: &Statements,
-        id: &str,
-        caller: &str,
-        tenant: Option<&str>,
-    ) -> Result<bool, EventError> {
-        let failed = |err: &dyn std::fmt::Display| internal("unsubscribe", err);
-        let (Some(read), Some(delete)) = (sql.subscriber.as_deref(), sql.unsubscribe.as_deref())
-        else {
-            return Err(failed(&"no table"));
-        };
-        let mut client = pool.get().await.map_err(|err| failed(&chain(&err)))?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let tenant = sql.subscription_tenant.and(tenant);
-        set_tenant(&tx, tenant)
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let Some(row) = tx
-            .query_opt(read, &with_tenant(vec![&id], &tenant))
-            .await
-            .map_err(|err| failed(&chain(&err)))?
-        else {
-            return Ok(false);
-        };
-        if EventSubscriber::parse(row.get::<_, &str>(0)).caller != caller {
-            return Ok(false);
-        }
-        let deleted = tx
-            .execute(delete, &with_tenant(vec![&id], &tenant))
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        tx.commit().await.map_err(|err| failed(&chain(&err)))?;
-        Ok(deleted == 1)
-    }
-}
-
-#[cfg(feature = "sqlite")]
-pub(super) mod lite {
-    use std::sync::Arc;
-
-    use super::{
-        internal, rfc3339_ms, seq_of, seq_param, Append, LogRow, Page, Statements, Subscription,
-        PAGE,
-    };
-    use crate::mcp::events::{EventError, EventSubscriber};
-    use crate::mcp::tasks_sql::time_of;
-    use crate::orm::sqlite::Database;
-
-    pub(in crate::mcp) struct Failed(pub(in crate::mcp) String);
-
-    impl From<crate::orm::Error> for Failed {
-        fn from(err: crate::orm::Error) -> Self {
-            Self(err.to_string())
-        }
-    }
-
-    impl From<rusqlite::Error> for Failed {
-        fn from(err: rusqlite::Error) -> Self {
-            Self(err.to_string())
-        }
-    }
-
-    /// `params` and, last, the tenant, when there is one.
-    pub(in crate::mcp) fn with_tenant<'a>(
-        mut params: Vec<&'a dyn rusqlite::ToSql>,
-        tenant: &'a Option<&'a str>,
-    ) -> Vec<&'a dyn rusqlite::ToSql> {
-        if let Some(tenant) = tenant {
-            params.push(tenant);
-        }
-        params
-    }
-
-    fn bounds(
-        connection: &rusqlite::Connection,
-        sql: &Statements,
-        tenant: Option<&str>,
-    ) -> Result<(u64, u64), Failed> {
-        Ok(connection.query_row(
-            &sql.bounds,
-            rusqlite::params_from_iter(with_tenant(vec![], &tenant)),
-            |row| Ok((seq_of(row.get(0)?), seq_of(row.get(1)?))),
-        )?)
-    }
-
-    pub(super) async fn append(
-        db: &Arc<Database>,
-        sql: &Arc<Statements>,
-        row: LogRow,
-        append: Append,
-        tenant: Option<String>,
-    ) -> Result<(u64, bool), EventError> {
-        let sql = Arc::clone(sql);
-        db.write_async(move |connection| {
-            append_in(connection, &sql, &row, &append, tenant.as_deref())
-        })
-        .await
-        .map_err(|Failed(err)| internal("publish", err))
-    }
-
-    /// Appends `row` to the log in `connection`'s transaction: its `seq`,
-    /// and whether it appended, false when the log holds its event id under
-    /// its name. The writing connection holds the file, so one append takes
-    /// the next seq at a time. On a tenant's log (#1166) the seq is
-    /// `tenant`'s.
-    pub(in crate::mcp) fn append_in(
-        connection: &rusqlite::Connection,
-        sql: &Statements,
-        row: &LogRow,
-        append: &Append,
-        tenant: Option<&str>,
-    ) -> Result<(u64, bool), Failed> {
-        use rusqlite::OptionalExtension as _;
-        if sql.log_tenant.is_some() && tenant.is_none() {
-            return Err(Failed(
-                "no tenant context: the event log is a tenant's".to_owned(),
-            ));
-        }
-        let tenant = sql.log_tenant.and(tenant);
-        if let Some(seq) = connection
-            .query_row(
-                &sql.find_event,
-                rusqlite::params_from_iter(with_tenant(vec![&row.event_id, &row.name], &tenant)),
-                |found| found.get::<_, i64>(0),
-            )
-            .optional()?
-        {
-            return Ok((seq_of(seq), false));
-        }
-        let seq = bounds(connection, sql, tenant)?.0 + 1;
-        let (seq_value, created_at) = (seq_param(seq), rfc3339_ms(row.created_at_ms));
-        connection.execute(
-            &sql.insert,
-            rusqlite::params_from_iter(with_tenant(
-                vec![
-                    &seq_value,
-                    &row.event_id,
-                    &row.name,
-                    &row.subject_table,
-                    &row.subject_key,
-                    &row.payload,
-                    &created_at,
-                ],
-                &tenant,
-            )),
-        )?;
-        let cutoff = rfc3339_ms(append.cutoff_ms);
-        connection.execute(
-            &sql.trim_age,
-            rusqlite::params_from_iter(with_tenant(vec![&row.name, &cutoff, &seq_value], &tenant)),
-        )?;
-        if let Some(max) = append.max_retained {
-            let keep_from = seq_param(seq.saturating_sub(max) + 1);
-            connection.execute(
-                &sql.trim_count,
-                rusqlite::params_from_iter(with_tenant(vec![&keep_from], &tenant)),
-            )?;
-        }
-        Ok((seq, true))
-    }
-
-    pub(super) async fn read(
-        db: &Arc<Database>,
-        sql: &Arc<Statements>,
-        name: &str,
-        after: u64,
-        tenant: Option<String>,
-    ) -> Result<Page, EventError> {
-        let (sql, name) = (Arc::clone(sql), name.to_owned());
-        db.read_async(move |connection| {
-            let tenant = sql.log_tenant.and(tenant.as_deref());
-            let (watermark, min_seq) = bounds(connection, &sql, tenant)?;
-            let mut rows = Vec::new();
-            if after < watermark {
-                let mut statement = connection.prepare(&sql.page)?;
-                let after = seq_param(after);
-                let mut params = with_tenant(vec![&name, &after], &tenant);
-                params.push(&PAGE);
-                let mut found = statement.query(rusqlite::params_from_iter(params))?;
-                while let Some(row) = found.next()? {
-                    rows.push(LogRow {
-                        seq: seq_of(row.get(0)?),
-                        event_id: row.get(1)?,
-                        name: row.get(2)?,
-                        subject_table: row.get(3)?,
-                        subject_key: row.get(4)?,
-                        payload: row.get(5)?,
-                        created_at_ms: time_of(&row.get::<_, String>(6)?),
-                    });
-                }
-            }
-            Ok(Page {
-                watermark,
-                min_seq,
-                rows,
-            })
-        })
-        .await
-        .map_err(|Failed(err)| internal("read", err))
-    }
-
-    pub(super) async fn subscribe(
-        db: &Arc<Database>,
-        sql: &Arc<Statements>,
-        s: Subscription,
-    ) -> Result<(), EventError> {
-        let sql = Arc::clone(sql);
-        db.write_async(move |connection| {
-            let statement = sql
-                .subscribe
-                .as_deref()
-                .ok_or_else(|| Failed("no table".to_owned()))?;
-            let tenant = sql.subscription_tenant.and(s.tenant.as_deref());
-            let (expires_at, last_seq, now) = (
-                rfc3339_ms(s.expires_at_ms),
-                seq_param(s.last_seq),
-                rfc3339_ms(s.now_ms),
-            );
-            connection.execute(
-                statement,
-                rusqlite::params_from_iter(with_tenant(
-                    vec![
-                        &s.id,
-                        &s.caller,
-                        &s.name,
-                        &s.filter,
-                        &s.callback_url,
-                        &s.secret,
-                        &expires_at,
-                        &last_seq,
-                        &now,
-                        &now,
-                    ],
-                    &tenant,
-                )),
-            )?;
-            Ok(())
-        })
-        .await
-        .map_err(|Failed(err)| internal("subscribe", err))
-    }
-
-    pub(super) async fn unsubscribe(
-        db: &Arc<Database>,
-        sql: &Arc<Statements>,
-        id: String,
-        caller: String,
-        tenant: Option<String>,
-    ) -> Result<bool, EventError> {
-        use rusqlite::OptionalExtension as _;
-        let sql = Arc::clone(sql);
-        db.write_async(move |connection| {
-            let (Some(read), Some(delete)) =
-                (sql.subscriber.as_deref(), sql.unsubscribe.as_deref())
-            else {
-                return Err(Failed("no table".to_owned()));
-            };
-            let tenant = sql.subscription_tenant.and(tenant.as_deref());
-            let Some(recorded) = connection
-                .query_row(
-                    read,
-                    rusqlite::params_from_iter(with_tenant(vec![&id], &tenant)),
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-            else {
-                return Ok(false);
-            };
-            if EventSubscriber::parse(&recorded).caller != caller {
-                return Ok(false);
-            }
-            Ok(connection.execute(
-                delete,
-                rusqlite::params_from_iter(with_tenant(vec![&id], &tenant)),
-            )? == 1)
-        })
-        .await
-        .map_err(|Failed(err)| internal("unsubscribe", err))
-    }
+    Ok((seq, true))
 }

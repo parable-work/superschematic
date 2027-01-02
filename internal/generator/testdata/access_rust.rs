@@ -753,6 +753,24 @@ async fn per_record_access() {
         .system(async |db| active_grants(db.client(), db.definition(), &ActiveGrantsFilter::default()).await.unwrap())
         .await;
     assert_eq!(active.iter().map(|grant| grant["holder"].clone()).collect::<Vec<_>>(), [Value::from(party.clone())]);
+    // Two live grants share one encrypted target. The same end condition
+    // excludes a closed target, while a different state keeps it live.
+    let shared = uuid(0xcd);
+    let end = |state: &str| Some(EndsWhen { field: "status".to_owned(), state: state.to_owned() });
+    let first = issue(shared.clone(), &contract_a, None, end("closed")).await;
+    let second = issue(shared.clone(), &contract_a, None, end("closed")).await;
+    let ended = issue(shared.clone(), &contract_b, None, end("closed")).await;
+    let other = issue(shared.clone(), &contract_b, None, end("open")).await;
+    let filter = ActiveGrantsFilter { holder: Some(shared.clone()), ..Default::default() };
+    let listed = app.system(async |db| active_grants(db.client(), db.definition(), &filter).await.unwrap()).await;
+    assert_eq!(listed.len(), 3);
+    for grant in [&first, &second, &other] {
+        assert!(listed.iter().any(|row| row["id"] == grant.grant["id"]));
+    }
+    for grant in [first, second, ended, other] {
+        let key = grant.grant["id"].as_str().unwrap();
+        app.system(async |db| revoke_grant(db.client(), db.definition(), key, SystemTime::now()).await.unwrap()).await;
+    }
     case("an expired or revoked grant is refused on the very next call");
 
     // A reveal opens the value for a holder of its permission and writes

@@ -387,11 +387,12 @@ impl<'a> StoreTx<'a> {
     }
 }
 
-/// A value of a statement a [`StoreTx`] runs: text, or a whole number.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A parameter for a statement shared by the two store drivers.
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum SqlValue {
     Text(Option<String>),
     Int(Option<i64>),
+    Float(Option<f64>),
 }
 
 #[cfg(feature = "postgres")]
@@ -401,6 +402,7 @@ fn postgres_values(values: &[SqlValue]) -> Vec<&(dyn tokio_postgres::types::ToSq
         .map(|value| match value {
             SqlValue::Text(text) => text as &(dyn tokio_postgres::types::ToSql + Sync),
             SqlValue::Int(number) => number,
+            SqlValue::Float(number) => number,
         })
         .collect()
 }
@@ -412,60 +414,116 @@ fn sqlite_values(values: &[SqlValue]) -> Vec<&dyn rusqlite::ToSql> {
         .map(|value| match value {
             SqlValue::Text(text) => text as &dyn rusqlite::ToSql,
             SqlValue::Int(number) => number,
+            SqlValue::Float(number) => number,
         })
         .collect()
 }
 
+/// A borrowed driver row. Statements project the same column types on
+/// both databases. A bad projection is an ordinary, fallible store read.
+pub(crate) enum SqlRow<'a> {
+    #[cfg(feature = "postgres")]
+    Postgres(&'a tokio_postgres::Row),
+    #[cfg(feature = "sqlite")]
+    Sqlite(&'a rusqlite::Row<'a>),
+}
+
+// Only require the decoding traits of the drivers compiled into the runtime.
+macro_rules! row_get {
+    ($($bounds:tt)+) => {
+        pub(crate) fn get<T: $($bounds)+>(&self, index: usize) -> Result<T, Error> {
+            match self {
+                #[cfg(feature = "postgres")]
+                Self::Postgres(row) => row.try_get(index).map_err(|err| postgres::failure("read a column", &err)),
+                #[cfg(feature = "sqlite")]
+                Self::Sqlite(row) => row.get(index).map_err(|err| sqlite::failure("read a column", &err)),
+            }
+        }
+    };
+}
+
+impl SqlRow<'_> {
+    #[cfg(all(feature = "postgres", feature = "sqlite"))]
+    row_get!(tokio_postgres::types::FromSqlOwned + rusqlite::types::FromSql);
+    #[cfg(all(feature = "postgres", not(feature = "sqlite")))]
+    row_get!(tokio_postgres::types::FromSqlOwned);
+    #[cfg(all(feature = "sqlite", not(feature = "postgres")))]
+    row_get!(rusqlite::types::FromSql);
+}
+
+#[cfg(feature = "postgres")]
+async fn postgres_query<T>(
+    client: &impl PgClient,
+    sql: &str,
+    values: &[SqlValue],
+    mut map: impl FnMut(&SqlRow<'_>) -> Result<T, Error> + Send,
+) -> Result<Vec<T>, Error> {
+    let failed = |err| postgres::failure("run a query", &err);
+    let statement = client.prepare_cached(sql).await.map_err(failed)?;
+    let rows = client
+        .query(&statement, &postgres_values(values))
+        .await
+        .map_err(failed)?;
+    rows.iter().map(|row| map(&SqlRow::Postgres(row))).collect()
+}
+
+#[cfg(feature = "sqlite")]
+pub(crate) fn sqlite_query<T>(
+    connection: &Connection,
+    sql: &str,
+    values: &[SqlValue],
+    mut map: impl FnMut(&SqlRow<'_>) -> Result<T, Error>,
+) -> Result<Vec<T>, Error> {
+    let failed = |err| sqlite::failure("run a query", &err);
+    let mut statement = connection.prepare_cached(sql).map_err(failed)?;
+    let mut rows = statement
+        .query(sqlite_values(values).as_slice())
+        .map_err(failed)?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(failed)? {
+        out.push(map(&SqlRow::Sqlite(row))?);
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "sqlite")]
+pub(crate) fn sqlite_execute(
+    connection: &Connection,
+    sql: &str,
+    values: &[SqlValue],
+) -> Result<u64, Error> {
+    connection
+        .prepare_cached(sql)
+        .and_then(|mut statement| statement.execute(sqlite_values(values).as_slice()))
+        .map(|changed| changed as u64)
+        .map_err(|err| sqlite::failure("run a statement", &err))
+}
+
 impl StoreTx<'_> {
-    /// Runs a statement in the transaction, and answers how many rows it
-    /// changed.
+    /// Runs a statement and answers how many rows it changed.
     pub(crate) async fn execute(&self, sql: &str, values: &[SqlValue]) -> Result<u64, Error> {
+        self.db().execute(sql, values).await
+    }
+
+    /// Reads or writes with RETURNING on the caller's existing transaction.
+    /// The mapper can borrow local state because the connection is held.
+    pub(crate) async fn query<T: Send>(
+        &self,
+        sql: &str,
+        values: &[SqlValue],
+        map: impl FnMut(&SqlRow<'_>) -> Result<T, Error> + Send,
+    ) -> Result<Vec<T>, Error> {
         match self {
             #[cfg(feature = "postgres")]
-            StoreTx::Postgres(tx) => {
-                let failed = |err| postgres::failure("run a statement", &err);
-                let statement = tx.prepare_cached(sql).await.map_err(failed)?;
-                tx.execute(&statement, &postgres_values(values))
-                    .await
-                    .map_err(failed)
-            }
+            StoreTx::Postgres(tx) => postgres_query(tx, sql, values, map).await,
             #[cfg(feature = "sqlite")]
-            StoreTx::Sqlite(held, _) => held.with(|connection| {
-                connection
-                    .prepare_cached(sql)
-                    .and_then(|mut statement| statement.execute(sqlite_values(values).as_slice()))
-                    .map(|changed| changed as u64)
-                    .map_err(|err| sqlite::failure("run a statement", &err))
-            }),
+            StoreTx::Sqlite(held, _) => held.with(|conn| sqlite_query(conn, sql, values, map)),
         }
     }
 
-    /// The rows of a statement that answers one column of text, run in the
-    /// transaction.
+    /// The rows of a statement that answers one column of text.
     pub(crate) async fn texts(&self, sql: &str, values: &[SqlValue]) -> Result<Vec<String>, Error> {
-        match self {
-            #[cfg(feature = "postgres")]
-            StoreTx::Postgres(tx) => {
-                let failed = |err| postgres::failure("run a query", &err);
-                let statement = tx.prepare_cached(sql).await.map_err(failed)?;
-                let rows = tx
-                    .query(&statement, &postgres_values(values))
-                    .await
-                    .map_err(failed)?;
-                rows.iter()
-                    .map(|row| row.try_get(0).map_err(failed))
-                    .collect()
-            }
-            #[cfg(feature = "sqlite")]
-            StoreTx::Sqlite(held, _) => held.with(|connection| {
-                let failed = |err| sqlite::failure("run a query", &err);
-                let mut statement = connection.prepare_cached(sql).map_err(failed)?;
-                let rows = statement
-                    .query_map(sqlite_values(values).as_slice(), |row| row.get(0))
-                    .map_err(failed)?;
-                rows.collect::<Result<_, _>>().map_err(failed)
-            }),
-        }
+        self.query(sql, values, |row| row.get(0)).await
     }
 
     /// Runs a table operation of `store` for `principal` in a savepoint of
@@ -653,30 +711,59 @@ impl<'c, C: PgClient> Db<'c, C> {
         Ok(StoreRepositories { db: self, inner })
     }
 
-    /// The rows of a statement that answers one column of text.
-    pub(crate) async fn texts(self, sql: &str, values: &[SqlValue]) -> Result<Vec<String>, Error> {
+    /// Runs a statement on this connection. On SQLite a standalone
+    /// write takes the file's writer on the blocking pool.
+    pub(crate) async fn execute(self, sql: &str, values: &[SqlValue]) -> Result<u64, Error> {
         match self {
             #[cfg(feature = "postgres")]
             Db::Postgres(client) => {
-                let failed = |err| postgres::failure("run a query", &err);
-                let rows = client
-                    .query(sql, &postgres_values(values))
+                let failed = |err| postgres::failure("run a statement", &err);
+                let statement = client.prepare_cached(sql).await.map_err(failed)?;
+                client
+                    .execute(&statement, &postgres_values(values))
                     .await
-                    .map_err(failed)?;
-                rows.iter()
-                    .map(|row| row.try_get(0).map_err(failed))
-                    .collect()
+                    .map_err(failed)
             }
             #[cfg(feature = "sqlite")]
-            Db::Sqlite(lite, _) => lite.run(false, |connection| {
-                let failed = |err| sqlite::failure("run a query", &err);
-                let mut statement = connection.prepare_cached(sql).map_err(failed)?;
-                let rows = statement
-                    .query_map(sqlite_values(values).as_slice(), |row| row.get(0))
-                    .map_err(failed)?;
-                rows.collect::<Result<_, _>>().map_err(failed)
-            }),
+            Db::Sqlite(LiteDb::Auto(db), _) => {
+                let (sql, args) = (sql.to_owned(), values.to_vec());
+                db.write_async(move |conn| sqlite_execute(conn, &sql, &args))
+                    .await
+            }
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(LiteDb::Held(held), _) => {
+                held.with(|conn| sqlite_execute(conn, sql, values))
+            }
         }
+    }
+
+    /// A standalone read uses a reading connection. For writes with
+    /// RETURNING, use a transaction to keep the SQLite writer.
+    pub(crate) async fn query<T: Send + 'static>(
+        self,
+        sql: &str,
+        values: &[SqlValue],
+        map: impl FnMut(&SqlRow<'_>) -> Result<T, Error> + Send + 'static,
+    ) -> Result<Vec<T>, Error> {
+        match self {
+            #[cfg(feature = "postgres")]
+            Db::Postgres(client) => postgres_query(client, sql, values, map).await,
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(LiteDb::Auto(db), _) => {
+                let (sql, args) = (sql.to_owned(), values.to_vec());
+                db.read_async(move |conn| sqlite_query(conn, &sql, &args, map))
+                    .await
+            }
+            #[cfg(feature = "sqlite")]
+            Db::Sqlite(LiteDb::Held(held), _) => {
+                held.with(|conn| sqlite_query(conn, sql, values, map))
+            }
+        }
+    }
+
+    /// The rows of a statement that answers one column of text.
+    pub(crate) async fn texts(self, sql: &str, values: &[SqlValue]) -> Result<Vec<String>, Error> {
+        self.query(sql, values, |row| row.get(0)).await
     }
 
     /// The Postgres client the statements run on; `None` on SQLite.
@@ -699,21 +786,6 @@ impl<'c, C: PgClient> Db<'c, C> {
     ) -> Option<Result<T, E>> {
         match self {
             Db::Sqlite(lite, _) => Some(lite.run(false, work)),
-            #[cfg(feature = "postgres")]
-            Db::Postgres(_) => None,
-        }
-    }
-
-    /// Runs `work` on the SQLite connection a write runs on: the held
-    /// write's, in its transaction, or the file's writing connection in a
-    /// transaction of its own; `None` on Postgres.
-    #[cfg(feature = "sqlite")]
-    pub(crate) fn sqlite_write<T, E: From<Error>>(
-        self,
-        work: impl FnOnce(&Connection) -> Result<T, E>,
-    ) -> Option<Result<T, E>> {
-        match self {
-            Db::Sqlite(lite, _) => Some(lite.run(true, work)),
             #[cfg(feature = "postgres")]
             Db::Postgres(_) => None,
         }

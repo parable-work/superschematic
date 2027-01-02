@@ -212,15 +212,23 @@ pub async fn apply_tenant_local<C: GenericClient + Sync>(
     if let Some(tc) = &session.tenant {
         let sql = "SELECT set_config('app.tenant_id', $1, true)";
         session.traced(sql);
+        let statement = client
+            .prepare_cached(sql)
+            .await
+            .map_err(|err| failure(sql, &err))?;
         client
-            .execute(sql, &[&tc.tenant_id()])
+            .execute(&statement, &[&tc.tenant_id()])
             .await
             .map_err(|err| failure(sql, &err))?;
     } else if session.system_bypass {
         let sql = "SELECT set_config('app.tenant_bypass', 'on', true)";
         session.traced(sql);
+        let statement = client
+            .prepare_cached(sql)
+            .await
+            .map_err(|err| failure(sql, &err))?;
         client
-            .execute(sql, &[])
+            .execute(&statement, &[])
             .await
             .map_err(|err| failure(sql, &err))?;
     }
@@ -764,6 +772,14 @@ impl<C: GenericClient + Sync> Repository<'_, C> {
     /// encrypted field is opened (D156).
     pub async fn count(&self, filter: Option<&Values>) -> Result<u64, Error> {
         self.runner().count_of(filter).await
+    }
+
+    pub(crate) async fn live_targets(
+        &self,
+        ids: &[Value],
+        end: &Values,
+    ) -> Result<Vec<bool>, Error> {
+        self.runner().live_targets(ids, end).await
     }
 
     /// Reads the live target rows of a one-to-many or `@manyToMany` relation

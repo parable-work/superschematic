@@ -868,6 +868,10 @@ impl Repository<'_> {
         finish(self.runner().count_of(filter))
     }
 
+    pub(crate) fn live_targets(&self, ids: &[Value], end: &Values) -> Result<Vec<bool>, Error> {
+        finish(self.runner().live_targets(ids, end))
+    }
+
     /// Reads the live target rows of a one-to-many or `@manyToMany` relation
     /// for each key in `keys`, grouped by canonical owner key text (D107).
     pub fn read_many(

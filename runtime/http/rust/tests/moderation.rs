@@ -210,3 +210,99 @@ async fn a_target_and_its_authors_history_are_the_tenants() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn restriction_plans_never_cache_decisions() {
+    on(
+        tenancy::SCHEMA,
+        tenancy::restriction_plans_never_cache_decisions,
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_blocked_moderation_connection_leaves_the_executor_free() {
+    use std::task::{Context, Waker};
+    use std::time::{Duration, SystemTime};
+    use superschematic_http_runtime::Principal;
+
+    // A first poll while another thread holds the connection has to yield.
+    // The timeout bounds even a regression that blocks that poll.
+    async fn contended<T>(store: &Store, work: impl Future<Output = T>) -> T {
+        let connection = Arc::clone(&store.connection);
+        let (ready, locked) = std::sync::mpsc::channel();
+        let (release, wait) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let _guard = connection.lock().unwrap();
+            ready.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(3)).is_ok()
+        });
+        locked.recv_timeout(Duration::from_secs(3)).unwrap();
+        let mut work = std::pin::pin!(work);
+        let first = work.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        let _ = release.send(());
+        assert!(
+            thread.join().unwrap(),
+            "the async executor waited on the SQLite mutex"
+        );
+        assert!(first.is_pending());
+        work.await
+    }
+
+    on(SCHEMA, |store| async move {
+        let (service, [reader, _]) = store.service(Options::default());
+        let subjects = vec!["ada".to_owned()];
+        let read = reader.active_restriction(&subjects, "", SystemTime::now());
+        assert!(contended(&store, read).await.unwrap().is_none());
+        let actor = Principal::new("mod", ["moderation.act"]);
+        let queue = service.queue(&actor, Default::default());
+        assert!(contended(&store, queue).await.unwrap().items.is_empty());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn restriction_reads_see_held_writes_and_savepoint_rollbacks() {
+    use std::time::SystemTime;
+    use superschematic_http_runtime::orm::Error;
+
+    on(SCHEMA, |store| async move {
+        let db = Arc::new(Database::open(store.directory.join("moderation.db")).unwrap());
+        let tables = Tables::new(Arc::clone(&db), || unreachable!());
+        let reader = SqliteTableRestrictions::new(tables, "moderation_restriction");
+        let subjects = vec!["ada".to_owned()];
+        let restricted = async || {
+            reader
+                .active_restriction(&subjects, "", SystemTime::now())
+                .await
+                .unwrap()
+                .is_some()
+        };
+
+        let outer = db.begin_async().await.unwrap();
+        db.write_async(|conn| -> Result<(), Error> {
+            conn.execute_batch(
+                "INSERT INTO moderation_restriction \
+                 (id, principal_id, kind, sanitized_reason, issued_by, starts_at) \
+                 VALUES ('one', 'ada', 'ban', 'reason', 'mod', '2024-01-01T00:00:00.000Z')",
+            )
+            .unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+        assert!(restricted().await);
+        let failed = db
+            .write_async(|conn| -> Result<(), Error> {
+                conn.execute_batch("DELETE FROM moderation_restriction")
+                    .unwrap();
+                Err(Error::Invalid("roll back this savepoint".into()))
+            })
+            .await;
+        assert!(matches!(failed, Err(Error::Invalid(_))));
+        assert!(restricted().await);
+        drop(outer);
+        assert!(!restricted().await);
+    })
+    .await;
+}

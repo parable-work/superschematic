@@ -195,6 +195,193 @@ pub use self::shared::*;
 #[cfg(feature = "postgres")]
 pub use self::grants::*;
 
+// The public PostgreSQL facade awaits the same calls that the SQLite
+// facade completes synchronously on a borrowed connection. Keep the
+// complete grant decisions and their conformance events in one place.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+macro_rules! grant_operations {
+    ([$($async_kw:tt)*] [$($params:tt)*] $repos:ty, [$($wait:tt)*]) => {
+        /// Makes a grant (D156) and its token, which only the holder is given:
+        /// `grant_` and 43 characters of base64url, 32 random bytes, stored as
+        /// the SHA-256 of the whole text. It writes through `repositories` as
+        /// they are, so the grant records who made it, and a caller the target
+        /// is no row of reaches none.
+        pub $($async_kw)* fn issue_grant$($params)*(
+            repositories: &$repos,
+            input: &IssueGrant,
+        ) -> Result<IssuedGrant, Error> {
+            let definition = repositories.definition();
+            let grants = repositories.table(grants_of(definition)?)?;
+            let token = new_token()?;
+            let now = repositories.session().now.unwrap_or_else(SystemTime::now);
+            let grant = grants.create_one(&grant_row(input, &token, now))$($wait)*?;
+            Ok(IssuedGrant { grant, token })
+        }
+
+        /// Revokes a grant through `system`, the system's repositories, in the
+        /// tenant they are kept to.
+        pub(crate) $($async_kw)* fn revoke_grant_as$($params)*(
+            system: &$repos,
+            id: &str,
+            at: SystemTime,
+        ) -> Result<(), Error> {
+            let grants = system.table(grants_of(system.definition())?)?;
+            grants
+                .update_one(
+                    &serde_json::Value::String(id.to_owned()),
+                    &revoked_at(at),
+                    &Default::default(),
+                )
+                $($wait)*?;
+            Ok(())
+        }
+
+        /// Why `grant` is not active, its target counted through `system`, the
+        /// system's repositories, in the tenant they are kept to: a tenant's
+        /// target is gone to repositories in no tenant.
+        pub(crate) $($async_kw)* fn grant_ended_as$($params)*(
+            system: &$repos,
+            grant: &Values,
+            now: SystemTime,
+        ) -> Result<Option<&'static str>, Error> {
+            if let Some(ended) = ended_by_row(grant, now) {
+                return Ok(Some(ended));
+            }
+            let Some(ends) = ends_by_state(grant) else {
+                return Ok(None);
+            };
+            let Ok(target) = system.definition().table(&ends.target_type) else {
+                return Ok(Some("target gone"));
+            };
+            let rows = system.table(&target.name)?;
+            match rows
+                .count(Some(&target_filter(&target.key, &ends, false)))
+                $($wait)*
+            {
+                Ok(0) | Err(Error::NoTenant(_)) => return Ok(Some("target gone")),
+                counted => counted?,
+            };
+            Ok((rows
+                .count(Some(&target_filter(&target.key, &ends, true)))
+                $($wait)*?
+                > 0)
+            .then_some("target ended"))
+        }
+
+        /// Test the targets in bounded groups sharing the same end
+        /// condition. Keep the grants in the order in which they were read.
+        pub(crate) $($async_kw)* fn active_grants_as$($params)*(
+            system: &$repos,
+            filter: &ActiveGrantsFilter,
+        ) -> Result<Vec<Values>, Error> {
+            let grants = system.table(grants_of(system.definition())?)?;
+            let now = filter.now.unwrap_or_else(SystemTime::now);
+            let (wanted, options) = active_filter(filter, now);
+            let found = grants.find_many(Some(&wanted), &options)$($wait)*?;
+            let mut selection = super::shared::GrantSelection::new(&found.rows, now);
+            for ((table, _, _), targets) in selection.targets {
+                if system.definition().table(&table).is_err() {
+                    continue;
+                }
+                let rows = system.table(&table)?;
+                for batch in targets.ids.chunks(512) {
+                    let ids: Vec<_> = batch.iter().map(|(_, id)| id.clone()).collect();
+                    let live = match rows.live_targets(&ids, &targets.end)$($wait)* {
+                        Err(Error::NoTenant(_)) => continue,
+                        live => live?,
+                    };
+                    for ((index, _), keep) in batch.iter().zip(live) {
+                        selection.keep[*index] = keep;
+                    }
+                }
+            }
+            Ok(found.rows.into_iter().zip(selection.keep)
+                .filter_map(|(row, keep)| keep.then_some(row)).collect())
+        }
+
+        /// Check a grant through `system`, the system's repositories, in
+        /// the tenant they are kept to, taking an agent run's token too when
+        /// `runs`: the agent dispatcher's (D158, #618), which narrows the run's
+        /// permissions and paths and holds its calls to its autonomy. A tenant's
+        /// grant is unknown to repositories in no tenant.
+        $($async_kw)* fn authenticate_grant_as$($params)*(
+            system: &$repos,
+            token: &str,
+            now: SystemTime,
+            runs: bool,
+        ) -> Result<Principal, ApiError> {
+            let mut seam = crate::conformance::arm_seam("grant_check");
+            let definition = system.definition();
+            let found = match system
+                .table(grants_of(definition)?)?
+                .find_one(Some(&token_filter(token)), &FindOptions::default())$($wait)*
+            {
+                Err(Error::NoTenant(_)) => None,
+                found => found?,
+            };
+            let Some(grant) = found else {
+                seam.record(crate::conformance::TraceAction::GrantCheck {
+                    grant_id: crate::conformance::hash_label(token),
+                    holder_label: crate::conformance::ACTOR_KIND_ANONYMOUS.to_owned(),
+                    active_at_check: false,
+                    target_ok: false,
+                    verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                });
+                return Err(ApiError::unauthorized("Authentication required"));
+            };
+            let grant_id = grant
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned)
+                .unwrap_or_else(|| crate::conformance::hash_label(token));
+            let holder_label = grant
+                .get("holder")
+                .and_then(|v| v.as_str())
+                .map(crate::conformance::hash_label)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| crate::conformance::ACTOR_KIND_ANONYMOUS.to_owned());
+            let target_type = match admit_grant(&grant, runs) {
+                Ok(tt) => tt,
+                Err(err) => {
+                    seam.record(crate::conformance::TraceAction::GrantCheck {
+                        grant_id,
+                        holder_label,
+                        active_at_check: true,
+                        target_ok: false,
+                        verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                    });
+                    return Err(err);
+                }
+            };
+            if let Some(ended) = grant_ended_as(system, &grant, now)$($wait)*? {
+                seam.record(crate::conformance::TraceAction::GrantCheck {
+                    grant_id,
+                    holder_label,
+                    active_at_check: false,
+                    target_ok: true,
+                    verdict: crate::conformance::VERDICT_DENY.to_owned(),
+                });
+                return Err(ended_refusal(ended));
+            }
+            let roles = definition
+                .access_table(ACCESS_ROLES)
+                .map(|table| table.name.clone())
+                .unwrap_or_default();
+            let role = system
+                .table(&roles)?
+                .find_one(Some(&role_filter(&grant)), &FindOptions::default())$($wait)*?;
+            seam.record(crate::conformance::TraceAction::GrantCheck {
+                grant_id,
+                holder_label,
+                active_at_check: true,
+                target_ok: true,
+                verdict: crate::conformance::VERDICT_ALLOW.to_owned(),
+            });
+            Ok(grant_principal(&grant, role.as_ref(), target_type))
+        }
+    };
+}
+
 /// The grants and the table access log on a SQLite file (D156, D182,
 /// #611): the same reads and writes over the SQLite repositories.
 #[cfg(feature = "sqlite")]
@@ -455,6 +642,44 @@ mod shared {
         })
     }
 
+    // Group by the exact state comparison, including its JSON type.
+    // Multiple grants for one target retain their own output positions.
+    pub(super) struct GrantSelection {
+        pub(super) keep: Vec<bool>,
+        pub(super) targets: BTreeMap<(String, String, String), GrantTargets>,
+    }
+
+    pub(super) struct GrantTargets {
+        pub(super) ids: Vec<(usize, Value)>,
+        pub(super) end: Values,
+    }
+
+    impl GrantSelection {
+        pub(super) fn new(grants: &[Values], now: SystemTime) -> Self {
+            let mut keep = vec![false; grants.len()];
+            let mut targets = BTreeMap::new();
+            for (index, row) in grants.iter().enumerate() {
+                if ended_by_row(row, now).is_some() {
+                    continue;
+                }
+                let Some(ends) = ends_by_state(row) else {
+                    keep[index] = true;
+                    continue;
+                };
+                let key = (ends.target_type, ends.field.clone(), ends.state.to_string());
+                targets
+                    .entry(key)
+                    .or_insert_with(|| GrantTargets {
+                        ids: Vec::new(),
+                        end: Values::from_iter([(ends.field, eq(ends.state))]),
+                    })
+                    .ids
+                    .push((index, ends.target_id));
+            }
+            Self { keep, targets }
+        }
+    }
+
     /// The filter of the target's row a grant ending by its state names,
     /// keyed by `key`, and with `state` the row whose field holds it.
     pub(crate) fn target_filter(key: &str, ends: &EndsByState, state: bool) -> Values {
@@ -653,22 +878,7 @@ mod grants {
     use crate::tenancy::{current_tenant, tenant_of, TenantContext};
     use crate::ApiError;
 
-    /// Makes a grant (D156) and its token, which only the holder is given:
-    /// `grant_` and 43 characters of base64url, 32 random bytes, stored as
-    /// the SHA-256 of the whole text. It writes through `repositories` as
-    /// they are, so the grant records who made it, and a caller the target
-    /// is no row of reaches none.
-    pub async fn issue_grant<C: GenericClient + Sync>(
-        repositories: &Repositories<'_, C>,
-        input: &IssueGrant,
-    ) -> Result<IssuedGrant, Error> {
-        let definition = repositories.definition();
-        let grants = repositories.table(grants_of(definition)?)?;
-        let token = new_token()?;
-        let now = repositories.session().now.unwrap_or_else(SystemTime::now);
-        let grant = grants.create_one(&grant_row(input, &token, now)).await?;
-        Ok(IssuedGrant { grant, token })
-    }
+    grant_operations!([async] [<C: GenericClient + Sync>] Repositories<'_, C>, [.await]);
 
     /// Revokes the grant whose key is `id` at `at`, as the system actor:
     /// the next call its token makes is refused.
@@ -680,24 +890,6 @@ mod grants {
     ) -> Result<(), Error> {
         let system = Repositories::new(client, definition)?.as_system();
         revoke_grant_as(&system, id, at).await
-    }
-
-    /// Revokes a grant through `system`, the system's repositories, in the
-    /// tenant they are kept to.
-    pub(crate) async fn revoke_grant_as<C: GenericClient + Sync>(
-        system: &Repositories<'_, C>,
-        id: &str,
-        at: SystemTime,
-    ) -> Result<(), Error> {
-        let grants = system.table(grants_of(system.definition())?)?;
-        grants
-            .update_one(
-                &serde_json::Value::String(id.to_owned()),
-                &revoked_at(at),
-                &Default::default(),
-            )
-            .await?;
-        Ok(())
     }
 
     /// Why `grant` is not active at `now`, or none when it is (D156): it
@@ -715,38 +907,6 @@ mod grants {
         grant_ended_as(&system, grant, now).await
     }
 
-    /// Why `grant` is not active, its target counted through `system`, the
-    /// system's repositories, in the tenant they are kept to: a tenant's
-    /// target is gone to repositories in no tenant.
-    pub(crate) async fn grant_ended_as<C: GenericClient + Sync>(
-        system: &Repositories<'_, C>,
-        grant: &Values,
-        now: SystemTime,
-    ) -> Result<Option<&'static str>, Error> {
-        if let Some(ended) = ended_by_row(grant, now) {
-            return Ok(Some(ended));
-        }
-        let Some(ends) = ends_by_state(grant) else {
-            return Ok(None);
-        };
-        let Ok(target) = system.definition().table(&ends.target_type) else {
-            return Ok(Some("target gone"));
-        };
-        let rows = system.table(&target.name)?;
-        match rows
-            .count(Some(&target_filter(&target.key, &ends, false)))
-            .await
-        {
-            Ok(0) | Err(Error::NoTenant(_)) => return Ok(Some("target gone")),
-            counted => counted?,
-        };
-        Ok((rows
-            .count(Some(&target_filter(&target.key, &ends, true)))
-            .await?
-            > 0)
-        .then_some("target ended"))
-    }
-
     /// The read of the active grants (D156): each grant that has started,
     /// has not ended by its date or its target's state, and was not
     /// revoked, of a holder, of a target, or every one, read as the system
@@ -758,25 +918,6 @@ mod grants {
     ) -> Result<Vec<Values>, Error> {
         let system = Repositories::new(client, definition)?.as_system();
         active_grants_as(&system, filter).await
-    }
-
-    /// The active grants `filter` reads through `system`, the system's
-    /// repositories, in the tenant they are kept to (#923).
-    pub(crate) async fn active_grants_as<C: GenericClient + Sync>(
-        system: &Repositories<'_, C>,
-        filter: &ActiveGrantsFilter,
-    ) -> Result<Vec<Values>, Error> {
-        let grants = system.table(grants_of(system.definition())?)?;
-        let now = filter.now.unwrap_or_else(SystemTime::now);
-        let (wanted, options) = active_filter(filter, now);
-        let found = grants.find_many(Some(&wanted), &options).await?;
-        let mut active = Vec::new();
-        for row in found.rows {
-            if grant_ended_as(system, &row, now).await?.is_none() {
-                active.push(row);
-            }
-        }
-        Ok(active)
     }
 
     /// The router's [`Authenticator`] for grants (D156): a request whose
@@ -873,30 +1014,8 @@ mod grants {
             system: &Repositories<'_, C>,
             token: &str,
         ) -> Result<Principal, ApiError> {
-            let definition = system.definition();
-            let grant = match system
-                .table(grants_of(definition)?)?
-                .find_one(Some(&token_filter(token)), &FindOptions::default())
-                .await
-            {
-                Err(Error::NoTenant(_)) => None,
-                found => found?,
-            }
-            .ok_or_else(|| ApiError::unauthorized("Authentication required"))?;
-            let target_type = admit_grant(&grant, self.runs)?;
             let now = self.now.as_ref().map_or_else(SystemTime::now, |now| now());
-            if let Some(ended) = grant_ended_as(system, &grant, now).await? {
-                return Err(ended_refusal(ended));
-            }
-            let roles = definition
-                .access_table(ACCESS_ROLES)
-                .map(|table| table.name.clone())
-                .unwrap_or_default();
-            let role = system
-                .table(&roles)?
-                .find_one(Some(&role_filter(&grant)), &FindOptions::default())
-                .await?;
-            Ok(grant_principal(&grant, role.as_ref(), target_type))
+            authenticate_grant_as(system, token, now, self.runs).await
         }
     }
 

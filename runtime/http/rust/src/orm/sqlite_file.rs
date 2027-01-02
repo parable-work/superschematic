@@ -361,6 +361,11 @@ impl Database {
         T: Send + 'static,
         E: From<Error> + Send + 'static,
     {
+        // A blocking worker has a different task identity. Preserve a
+        // nested write's savepoint here instead of waiting on our own lock.
+        if self.held_here().is_some() {
+            return self.write(work);
+        }
         let database = Arc::clone(self);
         off_thread(move || database.write(work)).await
     }
@@ -375,6 +380,10 @@ impl Database {
         T: Send + 'static,
         E: From<Error> + Send + 'static,
     {
+        // Stay on this task's transaction to see its uncommitted writes.
+        if let Some(held) = self.held_here() {
+            return held.with(work);
+        }
         let database = Arc::clone(self);
         off_thread(move || database.read(work)).await
     }

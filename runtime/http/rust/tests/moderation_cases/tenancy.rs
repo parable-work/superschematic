@@ -286,3 +286,50 @@ pub async fn a_target_and_its_authors_history_are_the_tenants(store: Store) {
         [BETA]
     );
 }
+
+/// The same warmed reader must follow inserts and revocations immediately,
+/// including when its next request comes from a different tenant.
+pub async fn restriction_plans_never_cache_decisions(store: Store) {
+    let (_, readers) = service(&store);
+    let check = async |tenant: Option<&str>, expected: Option<&str>| {
+        let tenant = tenant.map(within);
+        for reader in &readers {
+            let verdict = reader
+                .active_restriction_in(
+                    tenant.as_ref(),
+                    &["ada".to_owned()],
+                    "",
+                    std::time::SystemTime::UNIX_EPOCH
+                        + std::time::Duration::from_secs(1_770_000_000),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                verdict.as_ref().map(|v| v.sanitized_reason.as_str()),
+                expected
+            );
+        }
+    };
+    check(Some(ALPHA), None).await;
+    for (tenant, reason) in [(ALPHA, "first"), (BETA, "second")] {
+        store
+            .execute(&format!(
+                "INSERT INTO moderation_restriction \
+                 (tenant_id, id, principal_id, kind, sanitized_reason, issued_by, starts_at) \
+                 VALUES ('{tenant}', '{tenant}', 'ada', 'ban', '{reason}', 'mod', \
+                         '2024-01-01T00:00:00.000Z')"
+            ))
+            .await;
+        check(Some(tenant), Some(reason)).await;
+    }
+    check(None, None).await;
+    store
+        .execute(&format!(
+            "UPDATE moderation_restriction SET revoked_at = '2025-01-01T00:00:00.000Z' \
+             WHERE tenant_id = '{ALPHA}'"
+        ))
+        .await;
+    check(Some(ALPHA), None).await;
+    check(Some(BETA), Some("second")).await;
+    check(None, None).await;
+}
