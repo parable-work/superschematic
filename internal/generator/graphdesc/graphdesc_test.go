@@ -127,8 +127,10 @@ func TestDescriptorNamesTheGeneratedTables(t *testing.T) {
 	}{
 		{"UUID from a uuid format", &ir.ScalarDef{Name: "Test.Owner", LanguagePrimitive: ir.LanguageString, Primitive: "String", Format: "uuid"}, "UUID", graphdesc.ClassUUID},
 		{"TIMESTAMPTZ from a date-time format", &ir.ScalarDef{Name: "Test.Stamp", LanguagePrimitive: ir.LanguageString, Primitive: "String", Format: "date-time"}, "TIMESTAMPTZ", graphdesc.ClassDateTime},
-		{"BIGINT from a milliseconds name", &ir.ScalarDef{Name: "Test.Milliseconds", LanguagePrimitive: ir.LanguageNumber, Primitive: "Float"}, "BIGINT", graphdesc.ClassInteger},
-		{"JSONB from a json name", &ir.ScalarDef{Name: "Test.Json", LanguagePrimitive: ir.LanguageString, Primitive: "String"}, "JSONB", graphdesc.ClassJSON},
+		{"BIGINT from a duration format", &ir.ScalarDef{Name: "Test.Elapsed", LanguagePrimitive: ir.LanguageNumber, Format: "duration"}, "BIGINT", graphdesc.ClassInteger},
+		{"milliseconds name on a float", &ir.ScalarDef{Name: "Test.Milliseconds", LanguagePrimitive: ir.LanguageNumber, Primitive: "Float"}, "DOUBLE PRECISION", graphdesc.ClassNumber},
+		{"JSONB from the object primitive", &ir.ScalarDef{Name: "Test.Payload", LanguagePrimitive: ir.LanguageObject, Primitive: "Object"}, "JSONB", graphdesc.ClassJSON},
+		{"json name on a string", &ir.ScalarDef{Name: "Test.Json", LanguagePrimitive: ir.LanguageString, Primitive: "String"}, "TEXT", graphdesc.ClassString},
 		{"CITEXT", &ir.ScalarDef{Name: "Test.Handle", LanguagePrimitive: ir.LanguageString, Primitive: "String", TypeMappings: map[string]string{"sql": "CITEXT"}}, "CITEXT", graphdesc.ClassString},
 		{"INET", &ir.ScalarDef{Name: "Test.Address", LanguagePrimitive: ir.LanguageString, Primitive: "String", TypeMappings: map[string]string{"sql": "INET"}}, "INET", graphdesc.ClassString},
 	} {
@@ -616,7 +618,7 @@ func TestEveryElementClassIsDerived(t *testing.T) {
 // whose value is stored in a way no rule reads fails the descriptor, naming
 // the field, what its value holds and the SQL type the sql generator
 // writes: the catalog's Geo.Location, a JSON object stored as POINT, a
-// string scalar stored as the BIGINT its name infers, a scalar holding JSON
+// string scalar with an explicit BIGINT mapping, a scalar holding JSON
 // (an array, an object or any value) stored as TEXT rather than JSONB,
 // the catalog's Embedding.Vector, which has no sql type mapping and is
 // stored as TEXT, and a boolean stored as TEXT.
@@ -638,7 +640,7 @@ func TestValueClassRefusesAStorageWithoutARule(t *testing.T) {
 		sql    string
 	}{
 		{"Geo.Location from the catalog", func(t *testing.T) *ir.ScalarDef { return catalogScalar(t, "Geo.Location") }, "object", "POINT"},
-		{"string scalar as an inferred BIGINT", func(*testing.T) *ir.ScalarDef { return scalar("Test.Duration", "", "", "") }, "string", "BIGINT"},
+		{"string scalar as BIGINT", func(*testing.T) *ir.ScalarDef { return scalar("Test.Duration", "", "", "BIGINT") }, "string", "BIGINT"},
 		{"JSON array scalar as TEXT", func(*testing.T) *ir.ScalarDef { return scalar("Test.Vector", "", ir.JSONSchemaArrayType, "TEXT") }, "array", "TEXT"},
 		{"JSON object scalar as TEXT", func(*testing.T) *ir.ScalarDef { return scalar("Test.StringMap", "", ir.JSONSchemaObjectType, "TEXT") }, "object", "TEXT"},
 		{"any JSON scalar as TEXT", func(*testing.T) *ir.ScalarDef { return scalar("Test.AnyJSON", "", ir.JSONSchemaAnyType, "TEXT") }, "value", "TEXT"},
@@ -762,11 +764,15 @@ func TestValueClassOfEachKindOfField(t *testing.T) {
 // that type.
 func TestValueClassReadsTheInferredSQLType(t *testing.T) {
 	schema := &ir.Schema{Scalars: map[string]*ir.ScalarDef{
-		"Count":             {Name: "Count", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int"},
-		"Ratio":             {Name: "Ratio", LanguagePrimitive: ir.LanguageNumber, Primitive: "Float"},
-		"Flag":              {Name: "Flag", LanguagePrimitive: ir.LanguageBoolean},
-		"Payload":           {Name: "Payload", LanguagePrimitive: ir.LanguageObject},
-		"Label":             {Name: "Label", LanguagePrimitive: ir.LanguageString},
+		"Count":        {Name: "Count", LanguagePrimitive: ir.LanguageNumber, Primitive: "Int"},
+		"Ratio":        {Name: "Ratio", LanguagePrimitive: ir.LanguageNumber, Primitive: "Float"},
+		"Flag":         {Name: "Flag", LanguagePrimitive: ir.LanguageBoolean},
+		"Payload":      {Name: "Payload", LanguagePrimitive: ir.LanguageObject},
+		"Label":        {Name: "Label", LanguagePrimitive: ir.LanguageString},
+		"Test.Owner":   {Name: "Test.Owner", LanguagePrimitive: ir.LanguageString, Format: "uuid"},
+		"Test.Instant": {Name: "Test.Instant", LanguagePrimitive: ir.LanguageString, Format: "date-time"},
+		"Test.Elapsed": {Name: "Test.Elapsed", LanguagePrimitive: ir.LanguageNumber, Format: "duration"},
+		// None of these declared scalar names carry type information.
 		"Test.Uuid":         {Name: "Test.Uuid", LanguagePrimitive: ir.LanguageString},
 		"Test.DateTime":     {Name: "Test.DateTime", LanguagePrimitive: ir.LanguageString},
 		"Test.Int":          {Name: "Test.Int", LanguagePrimitive: ir.LanguageNumber},
@@ -780,11 +786,14 @@ func TestValueClassReadsTheInferredSQLType(t *testing.T) {
 		"Flag":              {"BOOLEAN", graphdesc.ClassBoolean},
 		"Payload":           {"JSONB", graphdesc.ClassJSON},
 		"Label":             {"TEXT", graphdesc.ClassString},
-		"Test.Uuid":         {"UUID", graphdesc.ClassUUID},
-		"Test.DateTime":     {"TIMESTAMPTZ", graphdesc.ClassDateTime},
-		"Test.Int":          {"BIGINT", graphdesc.ClassInteger},
-		"Test.Milliseconds": {"BIGINT", graphdesc.ClassInteger},
-		"Test.Json":         {"JSONB", graphdesc.ClassJSON},
+		"Test.Owner":        {"UUID", graphdesc.ClassUUID},
+		"Test.Instant":      {"TIMESTAMPTZ", graphdesc.ClassDateTime},
+		"Test.Elapsed":      {"BIGINT", graphdesc.ClassInteger},
+		"Test.Uuid":         {"TEXT", graphdesc.ClassString},
+		"Test.DateTime":     {"TEXT", graphdesc.ClassString},
+		"Test.Int":          {"DOUBLE PRECISION", graphdesc.ClassNumber},
+		"Test.Milliseconds": {"DOUBLE PRECISION", graphdesc.ClassNumber},
+		"Test.Json":         {"TEXT", graphdesc.ClassString},
 	} {
 		fd := &ir.FieldDef{Name: "f", TypeRef: ir.TypeRef{Name: name, IsArray: true}}
 		if got := sqlutil.ColumnType(schema, fd, sqlTypes); got != want.sql+"[]" {

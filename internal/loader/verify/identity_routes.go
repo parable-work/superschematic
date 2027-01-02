@@ -438,7 +438,7 @@ func checkUserCreatable(db *ir.Schema, user *ir.TypeDef, creators, authDB string
 // for an audit timestamp, its type (DDLPolicy.ImpliedNowDefault).
 func needsValueOnCreate(db *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, scalarTypes map[string]string, policy sqlutil.DDLPolicy) bool {
 	columnType := sqlutil.ColumnType(db, fd, scalarTypes)
-	if _, ok := policy.ColumnDefault(fd, columnType, db.Scalars[fd.TypeRef.Name].IsAnyJSON(), sqlutil.JSONKindIn(db, fd, columnType)); ok {
+	if _, ok := policy.ColumnDefault(fd, columnType, db.Scalars[fd.TypeRef.Name], sqlutil.JSONKindIn(db, fd, columnType)); ok {
 		return false
 	}
 	switch {
@@ -460,7 +460,7 @@ func sqlDefaultsToNow(db *ir.Schema, td *ir.TypeDef, fd *ir.FieldDef, scalarType
 	if fd.JsonField || fd.TypeRef.IsArray || fd.TypeRef.IsMap || fd.Relation != nil || !policy.ImpliedNowDefault(td, fd) {
 		return false
 	}
-	return sqlutil.NowDefault(sqlutil.ColumnType(db, fd, scalarTypes), fd.TypeRef.Name) != ""
+	return sqlutil.NowDefault(sqlutil.ColumnType(db, fd, scalarTypes), fd.TypeRef.Name, db.Scalars[fd.TypeRef.Name]) != ""
 }
 
 // checkEmailConfirmation checks @userSessions({ emailConfirmation }) (#815)

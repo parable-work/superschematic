@@ -12,9 +12,9 @@ import (
 // argument, the page and the item before the check runs.
 func sortSchema(edit func(op *ir.FieldDef, sort *ir.ArgumentDef, item *ir.TypeDef)) *ir.Schema {
 	s := ir.NewSchema("orders", ir.SchemaKindAPI)
-	s.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString}
-	s.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString}
-	s.Scalars["Generic.Int64"] = &ir.ScalarDef{Name: "Generic.Int64", LanguagePrimitive: ir.LanguageNumber}
+	s.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+	s.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}}
+	s.Scalars["Generic.Int64"] = &ir.ScalarDef{Name: "Generic.Int64", LanguagePrimitive: ir.LanguageNumber, TypeMappings: map[string]string{"sql": "BIGINT"}}
 	s.Enums["OrderStatus"] = &ir.EnumDef{Name: "OrderStatus"}
 	item := &ir.TypeDef{Name: "OrderView", Role: ir.RoleAPIView, Fields: []*ir.FieldDef{
 		{Name: "id", TypeRef: ir.TypeRef{Name: "Identity.UUID"}, Required: true},

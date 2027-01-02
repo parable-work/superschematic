@@ -628,10 +628,10 @@ func Generate(apiOutput *apigen.APIOutput, packageName, typesPackage string, clo
 }
 
 func collectNamespaceImports(target map[string]struct{}, endpoint apigen.EndpointInfo) {
-	if endpoint.InputType != "" && shouldImportIRType(endpoint.InputType) {
+	if endpoint.InputType != "" && shouldImportIRType(endpoint.InputType, nil) {
 		target[endpoint.InputType] = struct{}{}
 	}
-	if endpoint.OutputType != "" && shouldImportIRType(endpoint.OutputType) {
+	if endpoint.OutputType != "" && shouldImportIRType(endpoint.OutputType, endpoint.OutputScalar) {
 		target[endpoint.OutputType] = struct{}{}
 	}
 	if outputIsJSONValue(endpoint) {
@@ -815,7 +815,7 @@ func convertEndpoint(endpoint apigen.EndpointInfo, isScopedNS bool, scopeParamOr
 		Description:          endpoint.SDKDescription(),
 		InputType:            endpoint.InputType,
 		OutputTypeHint:       pythonOutputType(endpoint),
-		OutputModelName:      outputModelName(endpoint.OutputType),
+		OutputModelName:      outputModelName(endpoint.OutputType, endpoint.OutputScalar),
 		OutputIsArray:        endpoint.OutputIsArray,
 		HasInput:             endpoint.HasInput,
 		InputRequired:        endpoint.InputRequired,
@@ -987,7 +987,7 @@ func pythonPageItemType(endpoint apigen.EndpointInfo) string {
 	if outputIsJSONValue(endpoint) {
 		return pythonListType(pythonJSONType(endpoint.OutputType), depth)
 	}
-	if hint := mapIRTypeToPythonTypeRef(endpoint.OutputType, depth); hint != "" {
+	if hint := mapIRTypeToPythonTypeRef(endpoint.OutputType, depth, endpoint.OutputScalar); hint != "" {
 		return hint
 	}
 	return "Any"
@@ -1187,7 +1187,7 @@ func pythonParamType(param apigen.Param) string {
 	case param.IsString, param.IsUUID, param.IsDateTime:
 		return "str"
 	default:
-		return mapIRTypeToPython(param.Type)
+		return mapIRTypeToPython(param.Type, param.Scalar)
 	}
 }
 
@@ -1219,7 +1219,7 @@ func pythonOutputType(endpoint apigen.EndpointInfo) string {
 	if outputIsJSONValue(endpoint) {
 		hint = pythonListType(pythonJSONType(endpoint.OutputType), endpoint.OutputArrayDepth())
 	} else {
-		hint = mapIRTypeToPythonTypeRef(endpoint.OutputType, endpoint.OutputArrayDepth())
+		hint = mapIRTypeToPythonTypeRef(endpoint.OutputType, endpoint.OutputArrayDepth(), endpoint.OutputScalar)
 	}
 	if hint == "" {
 		return ""
@@ -1233,11 +1233,10 @@ func pythonOutputType(endpoint apigen.EndpointInfo) string {
 	return hint
 }
 
-// mapIRTypeToPython maps a schema type name to a Python type by name
-// alone: a builtin to its Python type, a scalar to the type its name
-// suggests (codegen.GuessScalarTraits), and an enum or object type to
-// itself. A parameter maps through pythonParamType instead.
-func mapIRTypeToPython(typeName string) string {
+// mapIRTypeToPython maps a builtin or scalar to its Python wire type
+// and an enum or object to itself. A legacy dotted reference with no
+// definition falls back to the traits its name suggests.
+func mapIRTypeToPython(typeName string, scalar *ir.ScalarDef) string {
 	switch typeName {
 	case codegen.PrimitiveString:
 		return "str"
@@ -1246,10 +1245,10 @@ func mapIRTypeToPython(typeName string) string {
 	case codegen.PrimitiveBoolean:
 		return "bool"
 	default:
-		if !strings.Contains(typeName, ".") {
+		if scalar == nil && !strings.Contains(typeName, ".") {
 			return typeName
 		}
-		traits := codegen.GuessScalarTraits(typeName)
+		traits := codegen.ScalarTraitsFor(typeName, scalar)
 		switch {
 		case traits.IsIntegerLike:
 			return "int"
@@ -1265,8 +1264,8 @@ func mapIRTypeToPython(typeName string) string {
 
 // mapIRTypeToPythonTypeRef is the Python type hint of a response: the
 // mapped output type in arrayDepth list levels.
-func mapIRTypeToPythonTypeRef(typeName string, arrayDepth int) string {
-	base := mapIRTypeToPython(typeName)
+func mapIRTypeToPythonTypeRef(typeName string, arrayDepth int, scalar *ir.ScalarDef) string {
+	base := mapIRTypeToPython(typeName, scalar)
 	if base == "" {
 		return ""
 	}
@@ -1285,15 +1284,15 @@ func pythonListType(elem string, depth int) string {
 // passes it to _coerce_response, which reads a model with from_dict_non_strict
 // and a union (EndpointInfo.OutputIsUnion) through a TypeAdapter of its alias,
 // and returns an enum's values as decoded.
-func outputModelName(typeName string) string {
-	if !shouldImportIRType(typeName) {
+func outputModelName(typeName string, scalar *ir.ScalarDef) string {
+	if !shouldImportIRType(typeName, scalar) {
 		return ""
 	}
 	return typeName
 }
 
-func shouldImportIRType(typeName string) bool {
-	return typeName != "" && !isPythonBuiltinType(mapIRTypeToPython(typeName))
+func shouldImportIRType(typeName string, scalar *ir.ScalarDef) bool {
+	return typeName != "" && !isPythonBuiltinType(mapIRTypeToPython(typeName, scalar))
 }
 
 // isPythonBuiltinType reports whether pyType is a Python builtin, which the

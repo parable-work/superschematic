@@ -380,12 +380,10 @@ func checkFollowedValue(schema *ir.Schema, root, td *ir.TypeDef, node *ir.Erasur
 	return nil
 }
 
-// keyFieldName is the field that holds td's key.
+// keyFieldName includes the generated id when td has no declared key.
 func keyFieldName(td *ir.TypeDef) string {
-	for _, fd := range td.Fields {
-		if fd != nil && fd.Key {
-			return fd.Name
-		}
+	if key := sqlutil.KeyFieldOf(td); key != nil {
+		return key.Name
 	}
 	return "id"
 }

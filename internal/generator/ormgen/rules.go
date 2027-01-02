@@ -469,7 +469,7 @@ func declaredDefault(value *string) string {
 // value's, a UUID's or a time's), which that update leaves as the row
 // holds it.
 func (f Field) UpsertDefault() string {
-	if !f.HasDefault || f.IsArray || f.IsMap || f.IsUnion || f.IsJSONField || f.DefaultsToNow || codegen.IsDefaultNow(f.IRType, &f.DeclaredDefault) {
+	if !f.HasDefault || f.IsArray || f.IsMap || f.IsUnion || f.IsJSONField || f.DefaultsToNow {
 		return ""
 	}
 	raw := strings.TrimSpace(f.DeclaredDefault)
@@ -889,7 +889,7 @@ func attachTableRules(schema *ir.Schema, repo *Repository, layout *behaviorlayou
 		case own.Column != nil && own.Column.IsEncrypted:
 			// An encrypted field's envelope is no value the core reads.
 			continue
-		case own.Column != nil && (own.Column.IsArray || own.Column.IsMap) && behaviorlayout.ConvertOf(column.Type) == behaviorlayout.ConvertEpochMillis:
+		case own.Column != nil && (own.Column.IsArray || own.Column.IsMap) && behaviorlayout.ConvertOf(column.Type, schema.Scalars[column.Type]) == behaviorlayout.ConvertEpochMillis:
 			// No adapter converts a list or a map of date-times, which the
 			// layout leaves unconverted: the core is given none of it, as of
 			// an encrypted field.

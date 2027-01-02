@@ -88,8 +88,21 @@ func TestTypeSyntaxInferType(t *testing.T) {
 		{sparse, ir.LanguageNumber, "Count.Int", "num"},
 	}
 	for _, tc := range cases {
-		if got := tc.syntax.InferType(tc.primitive, tc.scalar); got != tc.want {
+		if got := tc.syntax.InferType(tc.primitive, GuessScalarTraits(tc.scalar)); got != tc.want {
 			t.Errorf("InferType(%q, %q) = %q, want %q", tc.primitive, tc.scalar, got, tc.want)
+		}
+	}
+}
+
+func TestIntegerValidatorMatchesRefinedType(t *testing.T) {
+	for _, def := range []*ir.ScalarDef{
+		{Primitive: "Int64", LanguagePrimitive: ir.LanguageNumber},
+		{LanguagePrimitive: ir.LanguageNumber, TypeMappings: map[string]string{"rust": "i64"}},
+	} {
+		scalar := ScalarInfo{TargetType: "num", Traits: ScalarTraitsFor("Custom.Count", def)}
+		testSyntax.RefineScalarType(&scalar, def)
+		if scalar.TargetType != "int" || !scalar.Traits.IsIntegerLike {
+			t.Errorf("integer field lost type or constraint: %+v", scalar)
 		}
 	}
 }
@@ -104,10 +117,16 @@ func TestTypeSyntaxRefineScalarType(t *testing.T) {
 		t.Errorf("int64 primitive: got %q, want int", got)
 	}
 	if got := refine(testSyntax, &ir.ScalarDef{}, ScalarTraits{IsIntegerLike: true}); got != "int" {
-		t.Errorf("integer-like name: got %q, want int", got)
+		t.Errorf("integer-like traits: got %q, want int", got)
 	}
 	if got := refine(testSyntax, &ir.ScalarDef{Primitive: "float"}, ScalarTraits{}); got != "num" {
 		t.Errorf("float primitive: got %q, want num", got)
+	}
+	for _, mapping := range []map[string]string{{"sql": "DOUBLE PRECISION"}, {"json_schema": "number"}} {
+		def := &ir.ScalarDef{Primitive: "int", LanguagePrimitive: ir.LanguageNumber, TypeMappings: mapping}
+		if got := refine(testSyntax, def, ScalarTraitsFor("Custom.Int", def)); got != "num" {
+			t.Errorf("mapping %v lost precedence over primitive: got %q, want num", mapping, got)
+		}
 	}
 	mapped := &ir.ScalarDef{Primitive: "int", TypeMappings: map[string]string{"test": "num"}}
 	if got := refine(testSyntax, mapped, ScalarTraits{IsIntegerLike: true}); got != "num" {

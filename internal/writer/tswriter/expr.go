@@ -403,7 +403,7 @@ func (e *emitter) defaultLiteral(fd *ir.FieldDef, owner string) string {
 		return quote(value)
 	}
 	// "now" on a date or time is the time of the insert (D88).
-	if !fd.TypeRef.IsArray && !fd.TypeRef.IsMap && codegen.IsDefaultNow(base, fd.Default) {
+	if !fd.TypeRef.IsArray && !fd.TypeRef.IsMap && codegen.IsDefaultNow(base, fd.Default, e.doc.Scalars[base]) {
 		return quote(value)
 	}
 

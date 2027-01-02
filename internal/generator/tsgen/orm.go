@@ -10,6 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/ormdef"
 	"github.com/parable-work/superschematic/internal/generator/sharedesc"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -687,6 +688,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 		}
 	}
 	keyTypes := map[string]string{}
+	definitions := ormdef.NewModel(schema, tables, ormdef.TypeScript)
 	for i := range tables {
 		t := &tables[i]
 		info := types[t.Type]
@@ -787,12 +789,12 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 					}
 				}
 			}
-			calendar, err := calendarSourcesOf(schema, td, tables)
+			calendar, err := definitions.CalendarSources(td)
 			if err != nil {
 				return nil, err
 			}
 			table.Calendar = calendar
-			if table.Searchable, err = searchableOf(schema, td, tables); err != nil {
+			if table.Searchable, err = ormdef.JSON(definitions.Searchable(td)); err != nil {
 				return nil, err
 			}
 			if schema.SearchesEnvironment() && td == schema.AccessGrantsTable() {
@@ -931,12 +933,8 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 		}
 	}
 	if out.SQLite != nil {
-		modelByType := map[string]*sqlutil.TableModel{}
-		for i := range tables {
-			modelByType[tables[i].Type] = &tables[i]
-		}
 		for _, table := range out.Tables {
-			onSQLite, reason, err := sqliteORMTable(schema, tables, modelByType[table.Type], out.Tables, table)
+			onSQLite, reason, err := sqliteORMTable(schema, tables, definitions.Tables[table.Type], out.Tables, table)
 			if err != nil {
 				return nil, err
 			}
@@ -962,7 +960,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 	for _, table := range out.Tables {
 		members[table.Type] = table.Member
 	}
-	if out.References, out.Attachments, err = rowFeaturesOf(schema, tables, members); err != nil {
+	if out.References, out.Attachments, err = rowFeaturesOf(definitions, members); err != nil {
 		return nil, err
 	}
 	if out.Share, err = sharedesc.JSON(schema); err != nil {
@@ -971,7 +969,7 @@ func typeScriptORM(schema *ir.Schema, opts Options, output *ModuleOutput, projec
 	if out.People, err = peopleJSON(schema); err != nil {
 		return nil, err
 	}
-	if out.EnvironmentSearch, err = environmentSearchOf(schema, tables); err != nil {
+	if out.EnvironmentSearch, err = ormdef.JSON(definitions.EnvironmentSearch()); err != nil {
 		return nil, err
 	}
 	return out, nil

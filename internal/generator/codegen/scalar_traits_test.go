@@ -95,11 +95,12 @@ func TestApplyTypeStringTraits_DateTimeFalsePositive(t *testing.T) {
 	}
 }
 
-func TestBuildScalarTraits_Int64NameIsIntegerLike(t *testing.T) {
+func TestBuildScalarTraits_Int64MappingIsIntegerLike(t *testing.T) {
 	tokens := BuildScalarTokens("Generic.Int64")
 	traits := BuildScalarTraits(&ir.ScalarDef{
 		Name:              "Generic.Int64",
 		LanguagePrimitive: ir.LanguageNumber,
+		TypeMappings:      map[string]string{"sql": "BIGINT"},
 	}, tokens, "")
 
 	if !traits.IsIntegerLike {
@@ -136,7 +137,67 @@ func TestLocalDateTimeIsNoInstant(t *testing.T) {
 		t.Error("Temporal.DateTime is an instant and no wall date-time")
 	}
 	now := DefaultNow
-	if IsDefaultNow(def.Name, &now) {
+	if IsDefaultNow(def.Name, &now, def) {
 		t.Error(`"now" is no default of a wall date-time, which has no zone to read the insert's instant in`)
+	}
+}
+
+func TestDeclaredScalarTraitsIgnoreName(t *testing.T) {
+	for _, leaf := range []string{"Date", "DateTime", "LocalDateTime", "Time", "DateTimeText", "UserIDLabel", "UUID", "ID", "Int64", "Duration", "Milliseconds", "JSON", "Location", "Email", "Url", "Uri", "Slug", "Name"} {
+		name := "Custom." + leaf
+		def := &ir.ScalarDef{Name: name, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TEXT"}}
+		if got := ScalarTraitsFor(name, def); got != (ScalarTraits{IsStringLike: true}) {
+			t.Errorf("%s declared as text got %+v", name, got)
+		}
+		if got := ScalarTraitsFor(name, nil); got == (ScalarTraits{}) {
+			t.Errorf("%s without a definition lost its legacy traits", name)
+		}
+	}
+	if got := ScalarTraitsFor("Custom.UUID", &ir.ScalarDef{Name: "Custom.UUID"}); got != (ScalarTraits{}) {
+		t.Errorf("an empty definition acquired traits %+v", got)
+	}
+}
+
+func TestDeclaredScalarMappingsDriveFallbackTypes(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		primitive             ir.LanguagePrimitive
+		mapping, format, want string
+	}{
+		{"Custom.UUID", ir.LanguageString, "TEXT", "", "str"},
+		{"Custom.DateTime", ir.LanguageString, "TEXT", "", "str"},
+		{"Custom.Int", ir.LanguageNumber, "DOUBLE PRECISION", "", "num"},
+		{"Custom.Date", ir.LanguageString, "UUID", "", "uuid"},
+		{"Custom.Clock", ir.LanguageString, "TIMESTAMPTZ", "", "time"},
+		{"Custom.Document", ir.LanguageString, "JSONB", "", "json"},
+		{"Custom.Count", ir.LanguageNumber, "BIGINT", "", "int"},
+		{"Custom.Identifier", ir.LanguageString, "", "uuid", "uuid"},
+		{"Custom.Instant", ir.LanguageString, "", "date-time", "time"},
+	} {
+		def := &ir.ScalarDef{Name: tc.name, LanguagePrimitive: tc.primitive, TypeMappings: map[string]string{"sql": tc.mapping}, Format: tc.format}
+		schema := ir.NewSchema("custom", ir.SchemaKindGeneral)
+		schema.Scalars[tc.name] = def
+		got := ExtractScalars(schema, ExtractionConfig{Language: testSyntax.Language, PrimitiveMapper: testSyntax.InferType})
+		if got[0].TargetType != tc.want {
+			t.Errorf("%s got %s, want %s", tc.name, got[0].TargetType, tc.want)
+		}
+	}
+}
+
+func TestDeclaredTemporalMappingDisambiguatesHostType(t *testing.T) {
+	for _, tc := range []struct {
+		goType, pythonType, sql, format string
+		want                            ScalarTraits
+	}{
+		{"", "datetime.time", "", "", ScalarTraits{IsTimeLike: true}},
+		{"*time.Time", "", "", "date", ScalarTraits{IsDateLike: true}},
+		{"time.Time", "", "DATE", "", ScalarTraits{IsDateLike: true}},
+		{"", "datetime.datetime", "TIMESTAMP(3) WITHOUT TIME ZONE", "", ScalarTraits{IsLocalDateTimeLike: true}},
+		{"", "datetime.datetime", "TIMESTAMP(3) WITH TIME ZONE", "", ScalarTraits{IsDateTimeLike: true}},
+	} {
+		def := &ir.ScalarDef{Name: "Custom.Value", TypeMappings: map[string]string{"sql": tc.sql, "go": tc.goType, "python": tc.pythonType}, Format: tc.format}
+		if got := ScalarTraitsFor(def.Name, def); got != tc.want {
+			t.Errorf("mappings %v format %s: got %+v, want %+v", def.TypeMappings, tc.format, got, tc.want)
+		}
 	}
 }

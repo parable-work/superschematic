@@ -55,12 +55,12 @@ func TestColumnDefault(t *testing.T) {
 		{"not a boolean", field("yes", true), "BOOLEAN", ""},
 		{"not an integer", field("1.5", true), "BIGINT", ""},
 	} {
-		got, ok := ColumnDefault(tc.field, tc.column, false, "")
+		got, ok := ColumnDefault(tc.field, tc.column, nil, "")
 		if got != tc.want || ok != (tc.want != "") {
 			t.Errorf("%s: ColumnDefault = %q, %v; want %q", tc.name, got, ok, tc.want)
 		}
 	}
-	if _, ok := ColumnDefault(&ir.FieldDef{Name: "f", Required: true}, "TEXT", false, ""); ok {
+	if _, ok := ColumnDefault(&ir.FieldDef{Name: "f", Required: true}, "TEXT", nil, ""); ok {
 		t.Error("a field with no default has none")
 	}
 
@@ -85,7 +85,7 @@ func TestColumnDefault(t *testing.T) {
 		{"encrypted", field("[]", true, encrypted), "TEXT", ""},
 		{"a column that holds no JSON", field("[]", true), "TEXT", ""},
 	} {
-		got, ok := ColumnDefault(tc.field, tc.column, true, "")
+		got, ok := ColumnDefault(tc.field, tc.column, &ir.ScalarDef{TypeMappings: map[string]string{"json_schema": ir.JSONSchemaAnyType}}, "")
 		if got != tc.want || ok != (tc.want != "") {
 			t.Errorf("any JSON, %s: ColumnDefault = %q, %v; want %q", tc.name, got, ok, tc.want)
 		}

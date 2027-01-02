@@ -100,10 +100,8 @@ func (s TypeSyntax) resolve(typeName string, scalarMap ScalarMap) (resolved stri
 }
 
 // InferType spells a scalar that has no mapping for the language from its
-// host-language primitive and the traits its name suggests. It is a
-// PrimitiveTypeMapper.
-func (s TypeSyntax) InferType(primitive ir.LanguagePrimitive, scalarName string) string {
-	traits := GuessScalarTraits(scalarName)
+// host-language primitive and declared traits. It is a PrimitiveTypeMapper.
+func (s TypeSyntax) InferType(primitive ir.LanguagePrimitive, traits ScalarTraits) string {
 	switch primitive {
 	case ir.LanguageString:
 		switch {
@@ -131,9 +129,8 @@ func (s TypeSyntax) InferType(primitive ir.LanguagePrimitive, scalarName string)
 }
 
 // RefineScalarType types an integer scalar that has no mapping for the
-// language as the language's Integer: one whose name suggests an integer,
-// or whose semantic primitive is int, int64 or integer. It is a
-// ScalarPostProcessor.
+// language as the language's Integer. The legacy semantic primitive
+// refines an otherwise unmapped type only. It is a ScalarPostProcessor.
 func (s TypeSyntax) RefineScalarType(scalar *ScalarInfo, scalarDef *ir.ScalarDef) {
 	if s.Integer == "" {
 		return
@@ -141,13 +138,16 @@ func (s TypeSyntax) RefineScalarType(scalar *ScalarInfo, scalarDef *ir.ScalarDef
 	if _, hasMapping := scalarDef.TypeMappings[s.Language]; hasMapping {
 		return
 	}
-	switch strings.ToLower(strings.TrimSpace(scalarDef.Primitive)) {
-	case "int", "int64", "integer":
+	if scalar.Traits.IsIntegerLike {
 		scalar.TargetType = s.Integer
 		return
 	}
-	if scalar.Traits.IsIntegerLike {
-		scalar.TargetType = s.Integer
+	if scalarDef.TypeMappings["sql"] == "" && scalarDef.TypeMappings["json_schema"] == "" {
+		switch strings.ToLower(strings.TrimSpace(scalarDef.Primitive)) {
+		case "int", "int64", "integer":
+			scalar.Traits.IsIntegerLike = true
+			scalar.TargetType = s.Integer
+		}
 	}
 }
 

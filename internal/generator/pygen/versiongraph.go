@@ -37,32 +37,11 @@ type VersionGraphInfo struct {
 	Kinds []VersionGraphKindInfo
 }
 
-// VersionGraphKindInfo is one member kind of a graph: its descriptor name,
-// the attribute of the graph's tree and edits that holds its rows, the model
-// that types them, and its columns.
-type VersionGraphKindInfo struct {
-	Kind     string // descriptor kind name, e.g. "step"
-	Member   string // tree and edits attribute, e.g. "step"
-	TypeName string // member model, e.g. "Step"
+// VersionGraphKindInfo describes one kind of a typed version graph.
+type VersionGraphKindInfo = graphdesc.FacadeKind
 
-	// Columns are every column of the kind's rows, with the field of the
-	// typed value that holds each.
-	Columns []VersionGraphColumnInfo
-}
-
-// VersionGraphColumnInfo is one column of a kind's canonical rows and the
-// typed field, by its JSON name, that holds it.
-type VersionGraphColumnInfo struct {
-	Column string // column name, e.g. "step_key"
-	Field  string // the field's JSON name, e.g. "stepKey"
-	// RelationKey is, for a to-one relation, the target's key field: the
-	// field holds the target, and the column its key.
-	RelationKey string
-	// Write is set for a column a typed upsert writes: every column but the
-	// row id, the version, the ref, the root, the tombstone and the audit
-	// columns, which the engine and its adapter write.
-	Write bool
-}
+// VersionGraphColumnInfo pairs a canonical column with its typed field.
+type VersionGraphColumnInfo = graphdesc.FacadeColumn
 
 // versionGraphs builds the facade of every graph schema declares, each with
 // importPermission, the DB service's, as its import permission. Without
@@ -72,6 +51,10 @@ func versionGraphs(schema *ir.Schema, versionField bool, importPermission string
 	described, err := graphdesc.Graphs(schema)
 	if err != nil {
 		return nil, err
+	}
+	versionName := ""
+	if versionField {
+		versionName = graphdesc.VersionColumn
 	}
 	graphs := make([]VersionGraphInfo, 0, len(described))
 	for _, g := range described {
@@ -92,7 +75,7 @@ func versionGraphs(schema *ir.Schema, versionField bool, importPermission string
 		}
 		members := map[string]string{}
 		for i, member := range g.Members {
-			kind, err := versionGraphKind(schema, member, g.Descriptor.Kinds[i], versionField)
+			kind, err := g.FacadeKind(schema, i, kindMember(member.Kind), versionName)
 			if err != nil {
 				return nil, fmt.Errorf("pygen: version graph %s: %w", g.Name, err)
 			}
@@ -107,50 +90,6 @@ func versionGraphs(schema *ir.Schema, versionField bool, importPermission string
 	return graphs, nil
 }
 
-// versionGraphKind lists a member's columns in field order, and the version
-// column, which the loader adds to the table rather than to the type, when
-// versionField says the model holds it.
-func versionGraphKind(schema *ir.Schema, member graphdesc.Member, described graphdesc.Kind, versionField bool) (VersionGraphKindInfo, error) {
-	td := member.Type
-	kind := VersionGraphKindInfo{
-		Kind:     member.Kind,
-		Member:   kindMember(member.Kind),
-		TypeName: td.Name,
-	}
-	seen := map[string]bool{}
-	for _, fd := range td.Fields {
-		column := graphdesc.Column(schema, fd)
-		if _, ok := described.Columns[column]; !ok {
-			// A list of relations, which a join or the other table holds.
-			continue
-		}
-		seen[column] = true
-		info := VersionGraphColumnInfo{Column: column, Field: fd.Name}
-		if target := schema.Types[fd.TypeRef.Name]; target != nil && target.Role == ir.RoleDBTable && !target.JsonField &&
-			!fd.JsonField && !fd.TypeRef.IsArray && !fd.TypeRef.IsMap {
-			key := keyFieldName(target)
-			if key == "" {
-				return VersionGraphKindInfo{}, fmt.Errorf("%s.%s: the relation to %s needs a key field", td.Name, fd.Name, target.Name)
-			}
-			info.RelationKey = key
-		}
-		switch {
-		case fd.Key, fd.InternalMetadata, isAuditField(fd.Name):
-			// The adapter mints a row id for each ref's row, and writes the
-			// version and the audit columns.
-		case column == member.RootColumn, column == graphdesc.RefColumn, column == graphdesc.TombstoneColumn:
-			// The engine writes the root, the ref and the tombstone.
-		default:
-			info.Write = true
-		}
-		kind.Columns = append(kind.Columns, info)
-	}
-	if versionField && !seen[described.Version] {
-		kind.Columns = append(kind.Columns, VersionGraphColumnInfo{Column: described.Version, Field: described.Version})
-	}
-	return kind, nil
-}
-
 // kindMember is the attribute of a graph's tree and edits that holds a
 // kind: its name in snake case, with a trailing underscore where that is a
 // Python keyword or one of the tree's own attributes.
@@ -160,31 +99,6 @@ func kindMember(kind string) string {
 		member += "_"
 	}
 	return member
-}
-
-// keyFieldName is a table's @key field, else its field named id, or "".
-func keyFieldName(td *ir.TypeDef) string {
-	for _, fd := range td.Fields {
-		if fd.Key {
-			return fd.Name
-		}
-	}
-	for _, fd := range td.Fields {
-		if fd.Name == "id" {
-			return fd.Name
-		}
-	}
-	return ""
-}
-
-// isAuditField reports whether a field is an audit field the adapter
-// writes, as the ORM generator names them.
-func isAuditField(name string) bool {
-	switch name {
-	case "createdAt", "createdBy", "updatedAt", "updatedBy", "deletedAt", "deletedBy":
-		return true
-	}
-	return false
 }
 
 // pyTripleQuoted writes s as a Python triple-quoted string literal whose

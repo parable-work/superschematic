@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/graphdesc"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -110,7 +111,7 @@ func ContentFields(db *ir.Schema, member graphdesc.Member, described graphdesc.K
 			continue
 		}
 		switch {
-		case fd.Key, fd.InternalMetadata, isAuditField(fd.Name):
+		case fd.Key, fd.InternalMetadata, graphdesc.IsAuditField(fd.Name):
 		case fd.Origin == ir.OriginVersionGraph:
 			// entityKey, ref and deletedOnRef: the row names its entity
 			// key apart, and the engine writes the others.
@@ -122,22 +123,9 @@ func ContentFields(db *ir.Schema, member graphdesc.Member, described graphdesc.K
 	return out
 }
 
-// isAuditField reports whether a field is an audit field the adapter
-// writes, as the generated facade names them.
-func isAuditField(name string) bool {
-	switch name {
-	case "createdAt", "createdBy", "updatedAt", "updatedBy", "deletedAt", "deletedBy":
-		return true
-	}
-	return false
-}
-
 // RelationTarget is the table fd is a to-one relation to, or nil.
 func RelationTarget(db *ir.Schema, fd *ir.FieldDef) *ir.TypeDef {
-	target := db.Types[fd.TypeRef.Name]
-	if target == nil || target.Role != ir.RoleDBTable || target.JsonField || fd.JsonField || fd.TypeRef.IsArray || fd.TypeRef.IsMap {
-		return nil
-	}
+	target := graphdesc.RelationTarget(db, fd)
 	if KeyField(target) == nil {
 		return nil
 	}
@@ -146,15 +134,5 @@ func RelationTarget(db *ir.Schema, fd *ir.FieldDef) *ir.TypeDef {
 
 // KeyField returns td's @key field, else its field named id, or nil.
 func KeyField(td *ir.TypeDef) *ir.FieldDef {
-	for _, fd := range td.Fields {
-		if fd.Key {
-			return fd
-		}
-	}
-	for _, fd := range td.Fields {
-		if fd.Name == "id" {
-			return fd
-		}
-	}
-	return nil
+	return sqlutil.KeyFieldOf(td)
 }

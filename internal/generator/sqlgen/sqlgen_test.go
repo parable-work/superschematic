@@ -228,6 +228,37 @@ func TestGenerateRelationships(t *testing.T) {
 	}
 }
 
+func TestScalarDefinitionsControlColumnDefaults(t *testing.T) {
+	schema := ir.NewSchema("custom", ir.SchemaKindDB)
+	now := "now"
+	td := &ir.TypeDef{Name: "Record", Role: ir.RoleDBTable}
+	schema.Types[td.Name] = td
+	for _, tc := range []struct {
+		field, name, sql string
+		value            *string
+	}{
+		{"id", "Custom.ID", "TEXT", nil},
+		{"label", "Custom.Date", "TEXT", &now},
+		{"createdAt", "Custom.DateTime", "TEXT", nil},
+		{"posted", "Custom.Instant", "TIMESTAMPTZ", &now},
+		{"day", "Custom.Day", "DATE", &now},
+		{"clock", "Custom.Clock", "TIME", &now},
+	} {
+		schema.Scalars[tc.name] = &ir.ScalarDef{Name: tc.name, LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": tc.sql}}
+		td.Fields = append(td.Fields, &ir.FieldDef{Name: tc.field, TypeRef: ir.TypeRef{Name: tc.name}, Key: tc.field == "id", Required: true, Default: tc.value})
+	}
+	out, err := Generate(schema, Options{SchemaName: schema.Name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"id": "", "label": "'now'", "created_at": "", "posted": "CURRENT_TIMESTAMP", "day": "CURRENT_DATE", "clock": "CURRENT_TIME"} {
+		col := columnNamed(out.Tables[0], name)
+		if col == nil || col.DefaultValue != want {
+			t.Errorf("%s: column %+v, want default %q", name, col, want)
+		}
+	}
+}
+
 func TestGenerateCompositeJSONBDefaultCanonicalizesAndEscapes(t *testing.T) {
 	serviceDir := t.TempDir()
 	files := map[string]string{
@@ -385,8 +416,8 @@ func TestGenerateVersionedTableHistoryDDL(t *testing.T) {
 // audit timestamps, with history.
 func userTableSchema() *ir.Schema {
 	schema := ir.NewSchema("users", ir.SchemaKindDB)
-	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString}
-	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString}
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}}
 	schema.Types["User"] = &ir.TypeDef{
 		Name:      "User",
 		Role:      ir.RoleDBTable,

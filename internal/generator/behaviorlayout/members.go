@@ -101,7 +101,7 @@ func membersOf(schema *ir.Schema, tables tableModels) (map[string]*Member, error
 			var key Column
 			for _, fd := range m.Type.Fields {
 				if fd != nil && fd.Origin == ir.OriginVersionGraph && sqlutil.ColumnNameIn(schema, fd) == kind.Key {
-					key = Column{Field: fd.Name, Column: kind.Key, Type: fd.TypeRef.Name, Convert: ConvertOf(fd.TypeRef.Name)}
+					key = Column{Field: fd.Name, Column: kind.Key, Type: fd.TypeRef.Name, Convert: ConvertOf(fd.TypeRef.Name, schema.Scalars[fd.TypeRef.Name])}
 				}
 			}
 			if key.Column == "" || kind.Root == "" {
@@ -133,7 +133,7 @@ func keyOf(model *sqlutil.TableModel) Column {
 	for _, c := range model.Columns {
 		if c.Key {
 			key := Column{Field: c.Field, Column: c.Name, Type: keyType(c)}
-			key.Convert = ConvertOf(key.Type)
+			key.Convert = ConvertOf(key.Type, c.Scalar)
 			return key
 		}
 	}

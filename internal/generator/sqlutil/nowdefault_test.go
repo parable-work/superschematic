@@ -26,7 +26,7 @@ func TestNowDefaults(t *testing.T) {
 		{"a list of timestamps", ir.FieldDef{Name: "seenAt", TypeRef: ir.TypeRef{Name: "Temporal.DateTime", IsArray: true}, Required: true, Default: &now}, "TIMESTAMPTZ[]", ""},
 		{"text", ir.FieldDef{Name: "label", TypeRef: ir.TypeRef{Name: "string"}, Required: true, Default: &now}, "TEXT", "'now'"},
 	} {
-		got, ok := ColumnDefault(&tc.field, tc.columnType, false, "")
+		got, ok := ColumnDefault(&tc.field, tc.columnType, nil, "")
 		if got != tc.want || ok != (tc.want != "") {
 			t.Errorf("%s: ColumnDefault = %q, %v; want %q", tc.name, got, ok, tc.want)
 		}
@@ -54,7 +54,7 @@ func TestNowDefaults(t *testing.T) {
 			t.Errorf("%s: ImpliedNowDefault = %v, want %v", tc.name, got, tc.want)
 		}
 	}
-	if got := NowDefault("TEXT", "string"); got != "" {
+	if got := NowDefault("TEXT", "string", nil); got != "" {
 		t.Errorf("NowDefault of text = %q, want none", got)
 	}
 }

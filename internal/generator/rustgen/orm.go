@@ -10,6 +10,7 @@ import (
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
+	"github.com/parable-work/superschematic/internal/generator/ormdef"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	"github.com/parable-work/superschematic/internal/generator/sharedesc"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
@@ -345,7 +346,7 @@ type ormDefinition struct {
 	People *ormPeople `json:"people,omitempty"`
 	// EnvironmentSearch is the environment's search index held by a search
 	// database (#740); Postgres alone, omitted on SQLite.
-	EnvironmentSearch *rustEnvironmentSearch `json:"environmentSearch,omitempty"`
+	EnvironmentSearch *ormdef.EnvironmentSearch `json:"environmentSearch,omitempty"`
 }
 
 // ormPeople are the types that hold a database's people: the User table
@@ -430,8 +431,8 @@ type ormTable struct {
 	// Calendar are the table's @calendarSource declarations (D152), and
 	// Searchable its search index (D155), which the runtime's calendar and
 	// search read on Postgres (D188) and on SQLite (#615).
-	Calendar   []rustCalendarSource `json:"calendar,omitempty"`
-	Searchable *rustSearchable      `json:"searchable,omitempty"`
+	Calendar   []ormdef.CalendarSource `json:"calendar,omitempty"`
+	Searchable *ormdef.Searchable      `json:"searchable,omitempty"`
 	// SearchQueue is the indexing queue woken on writes to @accessGrants
 	// when the database exports its search index to the environment
 	// (D155, #604).
@@ -924,6 +925,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 	if err != nil {
 		return nil, err
 	}
+	definitions := ormdef.NewModel(schema, tables, ormdef.Rust)
 	operations := map[string]behaviortypes.TableOperations{}
 	var fieldEnums map[string]map[string]behaviortypes.Enum
 	if layout != nil {
@@ -1259,10 +1261,10 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 			}
 			onPostgres.Merge = ormMergeOf(plan, tables, layout)
 		}
-		if onPostgres.Calendar, err = calendarOf(schema, schema.Types[t.Type], tables); err != nil {
+		if onPostgres.Calendar, err = definitions.CalendarSources(schema.Types[t.Type]); err != nil {
 			return nil, err
 		}
-		if onPostgres.Searchable, err = searchableOf(schema, schema.Types[t.Type], tables); err != nil {
+		if onPostgres.Searchable, err = definitions.Searchable(schema.Types[t.Type]); err != nil {
 			return nil, err
 		}
 		info.Calendar = info.Calendar || len(onPostgres.Calendar) > 0
@@ -1329,7 +1331,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 				if err != nil {
 					return nil, err
 				}
-				onSQLite.Searchable = sqliteSearchable(onPostgres.Searchable, body)
+				onSQLite.Searchable = onPostgres.Searchable.SQLite(body, ormdef.Rust)
 				// The notifier (D153), the parties, the inbound path and
 				// conversations (D157) and the agent orchestration (D158)
 				// read the same tables on SQLite (#618).
@@ -1351,7 +1353,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		return nil, err
 	}
 	qualifyShadowedORMTypes(info, output)
-	if postgres.EnvironmentSearch, err = environmentSearchOf(schema, tables); err != nil {
+	if postgres.EnvironmentSearch, err = definitions.EnvironmentSearch(); err != nil {
 		return nil, err
 	}
 	info.EnvironmentSearch = postgres.EnvironmentSearch != nil
@@ -1367,7 +1369,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 	}
 	postgres.People = peopleOf(schema, postgres.Share != nil)
 	sqlite.Share, sqlite.People = postgres.Share, postgres.People
-	if postgres.References, postgres.Attachments, err = rowFeaturesOf(schema, tables, repository); err != nil {
+	if postgres.References, postgres.Attachments, err = rowFeaturesOf(definitions, repository); err != nil {
 		return nil, err
 	}
 	info.References, info.Attachments = postgres.References != nil, postgres.Attachments != nil
@@ -1382,7 +1384,7 @@ func rustORM(schema *ir.Schema, opts Options, output *ModuleOutput, projections 
 		for _, refused := range info.SQLiteRefused {
 			delete(onSQLite, refused.Type)
 		}
-		if sqlite.References, sqlite.Attachments, err = rowFeaturesOf(schema, tables, onSQLite); err != nil {
+		if sqlite.References, sqlite.Attachments, err = rowFeaturesOf(definitions, onSQLite); err != nil {
 			return nil, err
 		}
 	}
@@ -1649,10 +1651,10 @@ func writtenDefault(c sqlutil.ColumnModel, policy sqlutil.DDLPolicy) (json.RawMe
 	if c.Def == nil || c.Default == nil || c.DefaultsToNow() {
 		return nil, false
 	}
-	if _, core := sqlutil.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON, c.JSONKind); !core {
+	if _, core := sqlutil.ColumnDefault(c.Def, c.Type, c.Scalar, c.JSONKind); !core {
 		return nil, false
 	}
-	if _, carried := policy.ColumnDefault(c.Def, c.Type, c.Class.AnyJSON, c.JSONKind); carried {
+	if _, carried := policy.ColumnDefault(c.Def, c.Type, c.Scalar, c.JSONKind); carried {
 		return nil, false
 	}
 	if sqlutil.IsTextType(c.Type) {

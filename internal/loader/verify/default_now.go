@@ -22,7 +22,7 @@ func checkDefaultNow(schema *ir.Schema, r *Result) {
 				continue
 			}
 			for _, fd := range td.Fields {
-				if fd == nil || fd.InheritedFrom != "" || !codegen.IsDefaultNow(fd.TypeRef.Name, fd.Default) {
+				if fd == nil || fd.InheritedFrom != "" || !codegen.IsDefaultNow(fd.TypeRef.Name, fd.Default, schema.Scalars[fd.TypeRef.Name]) {
 					continue
 				}
 				where := td.Name + "." + fd.Name
@@ -33,7 +33,7 @@ func checkDefaultNow(schema *ir.Schema, r *Result) {
 					r.errorf(td.Owner, "%s: Default<T, \"now\"> is the default of a single date, time or timestamp column, and %s is a list, a map, a JSON value or an Encrypted<T> field", where, fd.Name)
 				case !fd.Required || fd.Key:
 					r.errorf(td.Owner, "%s: Default<T, \"now\"> is a required column's default; an optional column's is NULL, which the ORMs write for a value left unset, and a key's is generated", where)
-				case sqlutil.NowDefault(sqlutil.ColumnType(schema, fd, scalarTypes), fd.TypeRef.Name) == "":
+				case sqlutil.NowDefault(sqlutil.ColumnType(schema, fd, scalarTypes), fd.TypeRef.Name, schema.Scalars[fd.TypeRef.Name]) == "":
 					r.errorf(td.Owner, "%s: Default<T, \"now\"> needs a date, time or timestamp column, and %s's is %s", where, fd.Name, sqlutil.ColumnType(schema, fd, scalarTypes))
 				}
 			}

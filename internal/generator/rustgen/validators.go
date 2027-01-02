@@ -824,13 +824,9 @@ func typeScriptScalarType(s codegen.ScalarInfo, def *ir.ScalarDef) string {
 			return mapping
 		}
 	}
-	traits := codegen.GuessScalarTraits(s.Name)
 	switch s.Primitive {
 	case ir.LanguageString:
-		if traits.IsDateTimeLike {
-			return "JSDate"
-		}
-		if traits.IsJSONLike || traits.IsObjectLike || traits.IsLocationLike {
+		if s.Traits.IsJSONLike || s.Traits.IsObjectLike || s.Traits.IsLocationLike {
 			return "object"
 		}
 		return "string"

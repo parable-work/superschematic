@@ -18,8 +18,8 @@ import (
 // CURRENT_TIMESTAMP for a timestamp, CURRENT_DATE for a date and
 // CURRENT_TIME for a time of day; "" for any other column. Postgres and
 // SQLite both read each.
-func NowDefault(columnType, irType string) string {
-	traits := codegen.GuessScalarTraits(irType)
+func NowDefault(columnType, irType string, scalar *ir.ScalarDef) string {
+	traits := codegen.ScalarTraitsFor(irType, scalar)
 	switch base := sqlTypeBase(columnType); {
 	case base == "TIMESTAMPTZ" || traits.IsDateTimeLike:
 		return "CURRENT_TIMESTAMP"
@@ -35,7 +35,7 @@ func NowDefault(columnType, irType string) string {
 // Default<T, "now">: the database fills it in when an insert leaves it
 // out, so a create of either ORM may (D88).
 func (c ColumnModel) DefaultsToNow() bool {
-	return c.Def != nil && c.Required && !c.IsArray() && !c.Def.TypeRef.IsMap && codegen.IsDefaultNow(c.Def.TypeRef.Name, c.Def.Default)
+	return c.Def != nil && c.Required && !c.IsArray() && !c.Def.TypeRef.IsMap && codegen.IsDefaultNow(c.Def.TypeRef.Name, c.Def.Default, c.Scalar)
 }
 
 // ImpliedNowDefault reports whether field's required date, time or

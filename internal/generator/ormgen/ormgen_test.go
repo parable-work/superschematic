@@ -1076,7 +1076,7 @@ func TestSortableColumns(t *testing.T) {
 func TestGeneratePruneHistoryMethod(t *testing.T) {
 	retentionDays := 90
 	schema := ir.NewSchema("synthetic", ir.SchemaKindDB)
-	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID"}
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
 	schema.Types["EventLog"] = &ir.TypeDef{
 		Name:            "EventLog",
 		Role:            ir.RoleDBTable,
@@ -1191,8 +1191,8 @@ func TestGeneratePruneHistoryMethod(t *testing.T) {
 // DateTime filter had comparison ops but no null predicate.
 func TestGenerateDateTimeFilterIsNullPredicate(t *testing.T) {
 	schema := ir.NewSchema("synthetic", ir.SchemaKindDB)
-	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID"}
-	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime"}
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}}
 
 	schema.Types["Record"] = &ir.TypeDef{
 		Name: "Record",
@@ -1256,7 +1256,7 @@ func TestGenerateDateTimeFilterIsNullPredicate(t *testing.T) {
 // point, and a POINT[] list converts through utils.go's helpers.
 func TestGenerateGeoLocationColumns(t *testing.T) {
 	schema := ir.NewSchema("synthetic", ir.SchemaKindDB)
-	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID"}
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
 	schema.Scalars["Geo.Location"] = &ir.ScalarDef{Name: "Geo.Location", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "POINT", "json_schema": "object"}}
 	schema.Types["Stop"] = &ir.TypeDef{
 		Name: "Stop",
@@ -1337,7 +1337,7 @@ func TestGenerateGeoLocationColumns(t *testing.T) {
 // time.Durations, not on a string's ILIKE.
 func TestGenerateDurationColumns(t *testing.T) {
 	schema := ir.NewSchema("synthetic", ir.SchemaKindDB)
-	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID"}
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
 	schema.Scalars["Temporal.Duration"] = &ir.ScalarDef{Name: "Temporal.Duration", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "INTERVAL", "go": "TemporalDuration"}}
 	schema.Types["Leg"] = &ir.TypeDef{
 		Name:      "Leg",
@@ -1471,9 +1471,9 @@ func TestGenerateSkipsNonTableSchemas(t *testing.T) {
 // many-to-many skip on a hand-built IR.
 func TestGenerateSyntheticAuditAndSoftDelete(t *testing.T) {
 	schema := ir.NewSchema("synthetic", ir.SchemaKindDB)
-	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID"}
-	schema.Scalars["Identity.UserID"] = &ir.ScalarDef{Name: "Identity.UserID"}
-	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime"}
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+	schema.Scalars["Identity.UserID"] = &ir.ScalarDef{Name: "Identity.UserID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}}
 
 	schema.Types["Document"] = &ir.TypeDef{
 		Name: "Document",
@@ -1559,8 +1559,8 @@ func TestGenerateSyntheticAuditAndSoftDelete(t *testing.T) {
 // TestGeneratedORMCompiles compiles the shapes the types module supports.
 func TestOptionalMapFieldsAreNilable(t *testing.T) {
 	schema := ir.NewSchema("maps", ir.SchemaKindDB)
-	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID"}
-	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime"}
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+	schema.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}}
 	schema.Enums["Status"] = &ir.EnumDef{Name: "Status", Values: []ir.EnumValueDef{{Name: "On", SerializedAs: "on"}}}
 	schema.Types["Detail"] = &ir.TypeDef{
 		Name:   "Detail",
@@ -1643,7 +1643,7 @@ func TestOptionalMapFieldsAreNilable(t *testing.T) {
 // without @hasMany or @manyToMany is rejected.
 func TestHasManyWithoutDirectiveFails(t *testing.T) {
 	schema := ir.NewSchema("synthetic", ir.SchemaKindDB)
-	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID"}
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
 	schema.Types["Parent"] = &ir.TypeDef{
 		Name: "Parent",
 		Role: ir.RoleDBTable,
@@ -1703,7 +1703,7 @@ func TestJSONUnionFieldsUseWrapperDispatch(t *testing.T) {
 
 	db := ir.NewSchema("union-db", ir.SchemaKindDB)
 	db.Imports = []ir.Import{{Package: "@schemas/contracts", Types: []string{"RevisionRef"}}}
-	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString}
+	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
 	db.Types["Event"] = &ir.TypeDef{
 		Name: "Event",
 		Role: ir.RoleDBTable,
@@ -1850,7 +1850,7 @@ func TestRequiredEnumDefaultAppliesToLocalAndImportedEnums(t *testing.T) {
 	db := ir.NewSchema("order-db", ir.SchemaKindDB)
 	db.Imports = []ir.Import{{Package: "@schemas/enums", Types: []string{"OrderStatus"}}}
 	db.Enums["OrderPriority"] = &ir.EnumDef{Name: "OrderPriority"}
-	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString}
+	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
 	pending, normal := "pending", "normal"
 	db.Types["Order"] = &ir.TypeDef{
 		Name: "Order",
@@ -1918,7 +1918,7 @@ func TestEnumListFilterAppliesToLocalAndImportedEnums(t *testing.T) {
 	db := ir.NewSchema("build-db", ir.SchemaKindDB)
 	db.Imports = []ir.Import{{Package: "@schemas/enums", Types: []string{"BuildReason"}}}
 	db.Enums["BuildStage"] = &ir.EnumDef{Name: "BuildStage"}
-	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString}
+	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
 	db.Types["BuildTrigger"] = &ir.TypeDef{
 		Name: "BuildTrigger",
 		Role: ir.RoleDBTable,

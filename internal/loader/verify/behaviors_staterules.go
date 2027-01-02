@@ -124,7 +124,7 @@ func (checks *behaviorChecks) checkStateRulesConfig(td *ir.TypeDef, ref ir.Behav
 		class, owner, column, fd := fields.classify(name, true)
 		switch class {
 		case fieldOwn:
-			if what := unread(column, fd); what != "" {
+			if what := checks.unread(column, fd); what != "" {
 				return fmt.Sprintf("%s: %s is %s", at, name, what)
 			}
 		case fieldOwned:

@@ -45,6 +45,10 @@ type Param struct {
 	IsDateTime bool
 	IsString   bool
 
+	// Scalar carries the definition for SDKs that need the wire type of
+	// a scalar with no dedicated parse strategy.
+	Scalar *ir.ScalarDef `json:"-"`
+
 	// ParseFunc is the typed parse function for UUID-like params
 	// (e.g. "types.ParseIdentityUUID"). Empty unless IsUUID.
 	ParseFunc string
@@ -235,6 +239,7 @@ type EndpointInfo struct {
 	// BodyArg.StructuredJSON describe an argument's: a Generic.JSON output
 	// is any JSON value, and a Generic.StringMap or Embedding.Vector one a
 	// JSON object or array. The response carries that value.
+	OutputScalar         *ir.ScalarDef `json:"-"`
 	OutputAnyJSON        bool
 	OutputStructuredJSON string
 
@@ -1851,6 +1856,7 @@ func operationToEndpoint(op *ir.FieldDef, namespace, defaultMethod string, set *
 		OutputIsArrayOfArrays:        op.TypeRef.IsArrayOfArrays,
 		OutputIsMap:                  op.TypeRef.IsMap,
 		OutputNullable:               op.TypeRef.Name != "" && !op.Required,
+		OutputScalar:                 outputScalar,
 		OutputAnyJSON:                outputScalar.IsAnyJSON(),
 		OutputStructuredJSON:         outputScalar.StructuredJSONType(),
 		PathParams:                   pathParams,
@@ -2230,12 +2236,13 @@ func (m *typeMapper) applyGoMapping(param *Param, typeName string) {
 	}
 
 	if entry, ok := m.scalars[typeName]; ok {
+		param.Scalar = m.schema.Scalars[typeName]
 		switch {
 		case entry.traits.IsUUIDLike:
 			param.GoType = "types." + entry.symbol
 			param.IsUUID = true
 			param.ParseFunc = "types.Parse" + entry.symbol
-		case entry.traits.IsDateTimeLike || entry.symbol == "TemporalDateTime":
+		case entry.traits.IsDateTimeLike:
 			param.GoType = "types." + entry.symbol
 			param.IsDateTime = true
 			param.ParseFunc = "types.Parse" + entry.symbol

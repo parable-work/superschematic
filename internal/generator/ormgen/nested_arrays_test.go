@@ -80,7 +80,7 @@ func TestFieldValueGoType(t *testing.T) {
 // hint a flat list of a table type gets.
 func TestArrayOfArraysOfTableTypeFails(t *testing.T) {
 	schema := ir.NewSchema("synthetic", ir.SchemaKindDB)
-	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString}
+	schema.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
 	schema.Types["A"] = &ir.TypeDef{
 		Name: "A",
 		Role: ir.RoleDBTable,
@@ -109,7 +109,7 @@ func TestArrayOfArraysOfTableTypeFails(t *testing.T) {
 func TestArrayOfArraysJSONUnionDecoder(t *testing.T) {
 	createdKind := "created"
 	db := ir.NewSchema("union-db", ir.SchemaKindDB)
-	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString}
+	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
 	db.Types["CreatedRevision"] = &ir.TypeDef{
 		Name: "CreatedRevision",
 		Role: ir.RoleEmbeddedStruct,

@@ -13,8 +13,8 @@ import (
 
 func notificationRoutesSchema(seeds *ir.SeedRows) *ir.Schema {
 	db := ir.NewSchema("notices-db", ir.SchemaKindDB)
-	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID"}
-	db.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime"}
+	db.Scalars["Identity.UUID"] = &ir.ScalarDef{Name: "Identity.UUID", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "UUID"}}
+	db.Scalars["Temporal.DateTime"] = &ir.ScalarDef{Name: "Temporal.DateTime", LanguagePrimitive: ir.LanguageString, TypeMappings: map[string]string{"sql": "TIMESTAMPTZ"}}
 	db.Types["Account"] = &ir.TypeDef{
 		Name: "Account",
 		Role: ir.RoleDBTable,

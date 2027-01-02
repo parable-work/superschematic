@@ -107,7 +107,7 @@ func versionGraphs(schema *ir.Schema, types []TypeInfo, importPermission string)
 		if importPermission != "" {
 			vg.ImportPermission = rustutil.RawString(importPermission)
 		}
-		for _, member := range g.Members {
+		for i, member := range g.Members {
 			typ := byName[member.Type.Name]
 			if typ == nil {
 				return nil, fmt.Errorf("rustgen: version graph %s member %s has no generated struct", g.Name, member.Type.Name)
@@ -121,24 +121,18 @@ func versionGraphs(schema *ir.Schema, types []TypeInfo, importPermission string)
 			} else if vg.KeyType != keyType {
 				return nil, fmt.Errorf("rustgen: version graph %s: member %s's entity key is %s, another member's %s", g.Name, typ.Name, keyType, vg.KeyType)
 			}
-			writes, reads, columns := graphColumns(schema, member)
+			var versionField string
 			for _, field := range typ.Fields {
 				if field.IsVersion {
-					// The version field is the types' own, not the schema's.
-					version := VersionGraphColumnInfo{Column: graphdesc.VersionColumn, Field: field.Name}
-					reads = append(reads, version)
-					columns = append(columns, version)
+					versionField = field.Name
+					break
 				}
 			}
-			vg.Kinds = append(vg.Kinds, VersionGraphKindInfo{
-				Kind:        member.Kind,
-				FieldName:   toRustFieldName(member.Kind),
-				TypeName:    typ.Name,
-				ConstPrefix: vg.ConstPrefix + "_" + strings.ToUpper(member.Kind),
-				Writes:      writes,
-				Reads:       reads,
-				Columns:     columns,
-			})
+			kind, err := g.FacadeKind(schema, i, toRustFieldName(member.Kind), versionField)
+			if err != nil {
+				return nil, fmt.Errorf("rustgen: version graph %s: %w", g.Name, err)
+			}
+			vg.Kinds = append(vg.Kinds, rustGraphKind(kind, vg.ConstPrefix))
 		}
 		graphs = append(graphs, vg)
 	}
@@ -156,48 +150,26 @@ func entityKeyType(typ *TypeInfo) (string, error) {
 	return "", fmt.Errorf("member %s has no entityKey field", typ.Name)
 }
 
-// graphColumns lists the columns of a member's canonical row a typed
-// upsert writes, the ones a typed value reads back, and every column a
-// field holds, in field order.
-func graphColumns(schema *ir.Schema, member graphdesc.Member) (writes, reads, columns []VersionGraphColumnInfo) {
-	for _, fd := range member.Type.Fields {
-		target := schema.Types[fd.TypeRef.Name]
-		isTable := target != nil && target.Role == ir.RoleDBTable && !target.JsonField && !fd.JsonField
-		if isTable && fd.TypeRef.IsArray && !fd.TypeRef.IsMap {
-			// A list of relations has no column: the other table holds it.
-			continue
-		}
-		column := graphdesc.Column(schema, fd)
-		if isTable && !fd.TypeRef.IsMap {
-			columns = append(columns, VersionGraphColumnInfo{Column: column, Field: fd.Name, Relation: true})
-			if column == member.RootColumn || column == graphdesc.RefColumn {
-				// The engine writes the ref and its root.
-				continue
-			}
-			writes = append(writes, VersionGraphColumnInfo{Column: column, Field: fd.Name, Relation: true})
-			continue
-		}
-		info := VersionGraphColumnInfo{Column: column, Field: fd.Name}
-		reads = append(reads, info)
-		columns = append(columns, info)
-		if fd.Key || fd.InternalMetadata || isAuditField(fd.Name) || column == graphdesc.TombstoneColumn {
-			// The adapter mints a row id for each ref's row, and writes the
-			// version, the tombstone and the audit columns.
-			continue
-		}
-		writes = append(writes, info)
+// rustGraphKind partitions the facade columns for the Rust template.
+// A canonical row gives a relation's key but cannot restore its target.
+func rustGraphKind(kind graphdesc.FacadeKind, prefix string) VersionGraphKindInfo {
+	info := VersionGraphKindInfo{
+		Kind:        kind.Kind,
+		FieldName:   kind.Member,
+		TypeName:    kind.TypeName,
+		ConstPrefix: prefix + "_" + strings.ToUpper(kind.Kind),
 	}
-	return writes, reads, columns
-}
-
-// isAuditField reports whether a field is one of the audit fields the
-// adapter writes on every row.
-func isAuditField(name string) bool {
-	switch name {
-	case "createdAt", "createdBy", "updatedAt", "updatedBy":
-		return true
+	for _, column := range kind.Columns {
+		c := VersionGraphColumnInfo{Column: column.Column, Field: column.Field, Relation: column.RelationKey != ""}
+		info.Columns = append(info.Columns, c)
+		if !c.Relation {
+			info.Reads = append(info.Reads, c)
+		}
+		if column.Write {
+			info.Writes = append(info.Writes, c)
+		}
 	}
-	return false
+	return info
 }
 
 // SetVersionGraphPath computes the Cargo.toml path entry for the version

@@ -127,11 +127,11 @@ const (
 )
 
 // ConvertOf is how an adapter converts a value of the IR type typeName: a
-// date-time type ([codegen.GuessScalarTraits]) is epoch milliseconds in
+// date-time type ([codegen.ScalarTraitsFor]) is epoch milliseconds in
 // the core, a wall date-time is its canonical text, and every other type
 // is its value as it is.
-func ConvertOf(typeName string) Convert {
-	traits := codegen.GuessScalarTraits(typeName)
+func ConvertOf(typeName string, scalar *ir.ScalarDef) Convert {
+	traits := codegen.ScalarTraitsFor(typeName, scalar)
 	switch {
 	case traits.IsLocalDateTimeLike:
 		return ConvertLocalDateTime
@@ -145,19 +145,19 @@ func ConvertOf(typeName string) Convert {
 // its type for a value, and none for a list or a map, whose elements no
 // adapter converts, so a list of date-times reaches the core as the column
 // holds it.
-func convertOfRef(ref ir.TypeRef) Convert {
+func convertOfRef(ref ir.TypeRef, scalar *ir.ScalarDef) Convert {
 	if ref.IsArray || ref.IsMap {
 		return ConvertNone
 	}
-	return ConvertOf(ref.Name)
+	return ConvertOf(ref.Name, scalar)
 }
 
 // columnOf is the column of the field named field, of type ref, which the
 // column named column holds: its type's name, how an adapter converts it,
 // and whether it holds a list of that type (a list of lists is JSON, which
 // the layout does not mark).
-func columnOf(field, column string, ref ir.TypeRef) Column {
-	return Column{Field: field, Column: column, Type: ref.Name, Convert: convertOfRef(ref), List: ref.IsArray && !ref.IsArrayOfArrays && !ref.IsMap}
+func columnOf(field, column string, ref ir.TypeRef, scalar *ir.ScalarDef) Column {
+	return Column{Field: field, Column: column, Type: ref.Name, Convert: convertOfRef(ref, scalar), List: ref.IsArray && !ref.IsArrayOfArrays && !ref.IsMap}
 }
 
 // Layout is the layout document of a DB schema: each table that composes a
@@ -1223,7 +1223,7 @@ func readTableOf(schema *ir.Schema, name string, tables tableModels) (*Table, er
 	for _, c := range model.Columns {
 		if c.Key {
 			t.Key = Column{Field: c.Field, Column: c.Name, Type: keyType(c), UUIDVersion: c.UUIDVersion}
-			t.Key.Convert = ConvertOf(t.Key.Type)
+			t.Key.Convert = ConvertOf(t.Key.Type, c.Scalar)
 		}
 	}
 	if t.Key.Column == "" {
@@ -1277,7 +1277,7 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables tableModels, reg *registr
 	for _, c := range model.Columns {
 		if c.Key {
 			t.Key = Column{Field: c.Field, Column: c.Name, Type: keyType(c), UUIDVersion: c.UUIDVersion}
-			t.Key.Convert = ConvertOf(t.Key.Type)
+			t.Key.Convert = ConvertOf(t.Key.Type, c.Scalar)
 		}
 	}
 	if t.Key.Column == "" {
@@ -1330,7 +1330,7 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables tableModels, reg *registr
 			}
 			use.Fields = append(use.Fields, OwnedField{
 				Name:   declared.Name,
-				Column: columnOf(fd.Name, column, fd.TypeRef),
+				Column: columnOf(fd.Name, column, fd.TypeRef, schema.Scalars[fd.TypeRef.Name]),
 				Value:  value,
 			})
 		}
@@ -1436,7 +1436,7 @@ func ownColumnsOf(schema *ir.Schema, model *sqlutil.TableModel) ([]Column, []*Re
 					}
 				}
 			}
-			column.Convert = ConvertOf(column.Type)
+			column.Convert = ConvertOf(column.Type, schema.Scalars[column.Type])
 			own = append(own, column)
 			relations = append(relations, &RelationSpec{Name: c.Field, Type: c.Relation})
 		case c.Encrypted:
@@ -1447,7 +1447,7 @@ func ownColumnsOf(schema *ir.Schema, model *sqlutil.TableModel) ([]Column, []*Re
 			own = append(own, Column{Field: c.Field, Column: c.Name, Type: "string"})
 			relations = append(relations, nil)
 		default:
-			own = append(own, columnOf(c.Field, c.Name, c.Def.TypeRef))
+			own = append(own, columnOf(c.Field, c.Name, c.Def.TypeRef, c.Scalar))
 			relations = append(relations, nil)
 		}
 	}
@@ -1504,7 +1504,7 @@ func auditColumn(model *sqlutil.TableModel, name string) (Column, bool) {
 	if c == nil || c.Def == nil || c.Relation != "" || c.Def.TypeRef.IsArray || c.Def.TypeRef.IsMap {
 		return Column{}, false
 	}
-	return columnOf(name, c.Name, c.Def.TypeRef), true
+	return columnOf(name, c.Name, c.Def.TypeRef, c.Scalar), true
 }
 
 // auditColumns are the audit fields of the table model holds that every by
@@ -1561,7 +1561,7 @@ func readAudit(td *ir.TypeDef, model *sqlutil.TableModel) []Column {
 		}
 		c := model.AuditColumn(sqlutil.AuditCreatedAt)
 		if c != nil && c.Def != nil && c.Relation == "" && !c.Def.TypeRef.IsArray && !c.Def.TypeRef.IsMap {
-			out = append(out, columnOf(sqlutil.AuditCreatedAt, c.Name, c.Def.TypeRef))
+			out = append(out, columnOf(sqlutil.AuditCreatedAt, c.Name, c.Def.TypeRef, c.Scalar))
 		}
 		break
 	}
@@ -1750,7 +1750,7 @@ func FormulaOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessa
 	scalar := schema.Scalars[ref.Name]
 	switch {
 	case ref.IsArray || ref.IsMap || kind != "string":
-	case ConvertOf(ref.Name) == ConvertEpochMillis:
+	case ConvertOf(ref.Name, schema.Scalars[ref.Name]) == ConvertEpochMillis:
 		kind, description = "number", description+", in epoch milliseconds"
 	case scalar != nil && scalar.LanguagePrimitive == ir.LanguageNumber:
 		kind = "number"
@@ -2231,7 +2231,7 @@ func subTableOf(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, declared 
 		if fd == nil || !ok {
 			return SubTable{}, fmt.Errorf("behavior %s's table %s, the type %s, has no column of its field %s", ref.Name, declared.Name, sub.Name, field.Name)
 		}
-		owned := OwnedField{Name: field.Name, Column: columnOf(fd.Name, column, fd.TypeRef)}
+		owned := OwnedField{Name: field.Name, Column: columnOf(fd.Name, column, fd.TypeRef, schema.Scalars[fd.TypeRef.Name])}
 		if field.Name == declared.Key {
 			out.Key = owned
 			continue
@@ -2273,7 +2273,7 @@ func sharedTableOf(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, declar
 		if fd == nil || !ok {
 			return SharedTable{}, fmt.Errorf("behavior %s's table %s, the type %s, has no column of its field %s", ref.Name, declared.Name, shared.Name, field.Name)
 		}
-		owned := OwnedField{Name: field.Name, Column: columnOf(fd.Name, column, fd.TypeRef)}
+		owned := OwnedField{Name: field.Name, Column: columnOf(fd.Name, column, fd.TypeRef, schema.Scalars[fd.TypeRef.Name])}
 		if field.Name == declared.Key {
 			out.Key = owned
 			continue

@@ -75,7 +75,7 @@ func permissionsOf(schema *ir.Schema) (*Permissions, error) {
 	}
 	out := &Permissions{
 		Users:           desc.User.Table,
-		User:            Column{Field: desc.User.Columns.Key, Column: desc.User.Columns.Key, Type: desc.User.KeyScalar, Convert: ConvertOf(desc.User.KeyScalar)},
+		User:            Column{Field: desc.User.Columns.Key, Column: desc.User.Columns.Key, Type: desc.User.KeyScalar, Convert: ConvertOf(desc.User.KeyScalar, schema.Scalars[desc.User.KeyScalar])},
 		Credentials:     desc.Credential.Table,
 		CredentialUser:  desc.Credential.Columns.User,
 		DisabledAt:      desc.Credential.Columns.DisabledAt,
@@ -106,14 +106,14 @@ func agentColumns(schema *ir.Schema, agents *ir.TypeDef) (*Column, string) {
 		case fd == nil:
 		case fd.Key:
 			column := sqlutil.ColumnNameIn(schema, fd)
-			key = &Column{Field: fd.Name, Column: column, Type: fd.TypeRef.Name, Convert: ConvertOf(fd.TypeRef.Name)}
+			key = &Column{Field: fd.Name, Column: column, Type: fd.TypeRef.Name, Convert: ConvertOf(fd.TypeRef.Name, schema.Scalars[fd.TypeRef.Name])}
 		case fd.Name == "role":
 			role = sqlutil.ColumnNameIn(schema, fd)
 		}
 	}
 	if key == nil && sqlutil.HasIDColumn(agents) {
 		// The id sqlgen adds to a table with no key.
-		key = &Column{Field: "id", Column: "id", Type: "Identity.UUID", Convert: ConvertOf("Identity.UUID")}
+		key = &Column{Field: "id", Column: "id", Type: "Identity.UUID", Convert: ConvertOf("Identity.UUID", schema.Scalars["Identity.UUID"])}
 	}
 	return key, role
 }
