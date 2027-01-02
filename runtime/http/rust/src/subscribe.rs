@@ -406,6 +406,170 @@ pub fn is_delta_cursor_expired(cursor: &str, retention_window_seconds: u64, now_
     ts_ms < cutoff
 }
 
+/// One delta subscription, independent of its transport. Keep insertion
+/// order as well as hashes so eviction retires the oldest visible row.
+#[cfg(feature = "server")]
+#[derive(Default)]
+pub(crate) struct DeltaState {
+    cursor: String,
+    seq: u64,
+    visible_rows: HashMap<String, String>,
+    visible_order: VecDeque<String>,
+}
+
+#[cfg(feature = "server")]
+impl DeltaState {
+    pub(crate) fn new(cursor: String, seq: u64) -> Self {
+        Self {
+            cursor,
+            seq,
+            ..Self::default()
+        }
+    }
+
+    /// Reset before invoking the read. A rejected frame ends the pass
+    /// immediately, keeping the transport's queue as the only frame buffer.
+    /// The caller rechecks auth and closes on errors in its own protocol.
+    pub(crate) async fn execute<R>(
+        &mut self,
+        sub_id: &str,
+        config: &OperationSubscribable,
+        is_backfill: bool,
+        now_ms: impl Fn() -> i64,
+        read: impl FnOnce() -> R,
+        mut send: impl FnMut(SubscriptionFrame) -> bool,
+    ) -> Result<bool, SubscriptionErrorEvent>
+    where
+        R: std::future::Future<Output = Result<Value, SubscriptionErrorEvent>>,
+    {
+        if is_backfill
+            && !self.cursor.is_empty()
+            && is_delta_cursor_expired(&self.cursor, config.retention_window_seconds, now_ms())
+        {
+            if !send(SubscriptionFrame::Reset {
+                sub_id: sub_id.to_owned(),
+                reason: "cursor_expired".to_owned(),
+            }) {
+                return Ok(false);
+            }
+            self.visible_rows.clear();
+            self.visible_order.clear();
+            self.cursor.clear();
+        }
+
+        let limit = config.effective_max_backfill_rows();
+        let items = match read().await {
+            Ok(value) => extract_delta_items(
+                &value,
+                config.cursor_field.unwrap_or("updatedAt"),
+                if is_backfill { limit } else { 0 },
+            ),
+            // A previously visible result is gone. Initial and repeated
+            // 404s remain errors, as do all other failed reads.
+            Err(err) if !is_backfill && err.status == 404 && !self.visible_rows.is_empty() => {
+                Vec::new()
+            }
+            Err(err) => return Err(err),
+        };
+        let max_tracked = DEFAULT_MAX_TRACKED_VISIBLE_IDS.max(limit.saturating_mul(4));
+        Ok(self.apply(items, sub_id, is_backfill, max_tracked, now_ms, send))
+    }
+
+    fn apply(
+        &mut self,
+        items: Vec<DeltaItem>,
+        sub_id: &str,
+        is_backfill: bool,
+        max_tracked: usize,
+        now_ms: impl Fn() -> i64,
+        mut send: impl FnMut(SubscriptionFrame) -> bool,
+    ) -> bool {
+        let mut present = HashSet::new();
+        let mut watermark = self.cursor.clone();
+        for item in items {
+            if !is_backfill {
+                present.insert(item.id.clone());
+            }
+            if item.cursor > watermark {
+                watermark.clone_from(&item.cursor);
+            }
+
+            // Even rows at or before the resume cursor are visible. A
+            // later refresh must be able to suppress them or report loss.
+            let previous = self.visible_rows.get(&item.id);
+            let changed = previous != Some(&item.hash);
+            if previous.is_none() {
+                if self.visible_rows.len() >= max_tracked {
+                    if let Some(oldest) = self.visible_order.pop_front() {
+                        self.visible_rows.remove(&oldest);
+                    }
+                }
+                self.visible_order.push_back(item.id.clone());
+            }
+            if changed {
+                self.visible_rows.insert(item.id, item.hash);
+            }
+            let emit = if is_backfill {
+                item.cursor > self.cursor
+            } else {
+                changed
+            };
+            if emit
+                && !send(SubscriptionFrame::Item {
+                    sub_id: sub_id.to_owned(),
+                    cursor: item.cursor,
+                    data: item.data,
+                })
+            {
+                return false;
+            }
+        }
+
+        if !is_backfill {
+            let gone: Vec<_> = self
+                .visible_rows
+                .keys()
+                .filter(|id| !present.contains(*id))
+                .cloned()
+                .collect();
+            if !gone.is_empty() {
+                // Forget the old position too. A returning row joins the
+                // back exactly once, and churn cannot grow the queue.
+                self.visible_order.retain(|id| present.contains(id));
+            }
+            for id in gone {
+                self.visible_rows.remove(&id);
+                self.seq += 1;
+                let cursor = if watermark.is_empty() {
+                    format!("{}|{}", now_ms(), self.seq)
+                } else {
+                    watermark.clone()
+                };
+                // Gone carries the ID only, never any fields of the row.
+                if !send(SubscriptionFrame::Gone {
+                    sub_id: sub_id.to_owned(),
+                    cursor,
+                    id,
+                }) {
+                    return false;
+                }
+            }
+        }
+
+        self.cursor = watermark;
+        if is_backfill {
+            if self.cursor.is_empty() {
+                self.cursor = format!("{}|0", now_ms());
+            }
+            return send(SubscriptionFrame::Eose {
+                sub_id: sub_id.to_owned(),
+                cursor: self.cursor.clone(),
+            });
+        }
+        true
+    }
+}
+
 #[cfg(feature = "server")]
 pub(crate) fn now_unix_millis() -> i64 {
     SystemTime::now()
@@ -1265,7 +1429,6 @@ pub fn extract_subscription_payload(
 
 #[cfg(feature = "server")]
 mod server_impl {
-    use std::collections::{HashMap, HashSet, VecDeque};
     use std::convert::Infallible;
     use std::future::Future;
     use std::pin::Pin;
@@ -1284,11 +1447,10 @@ mod server_impl {
     use tokio::time::Instant;
 
     use super::{
-        extract_delta_items, hash_result, is_delta_cursor_expired, matches_watch, now_unix_millis,
-        parse_last_event_id, parse_subscription_notice, CloseGuard, OperationSubscribable,
-        PublishGuard, SlotGuard, SubscribableMode, SubscriptionCaller, SubscriptionErrorEvent,
+        hash_result, matches_watch, now_unix_millis, parse_last_event_id,
+        parse_subscription_notice, CloseGuard, DeltaState, OperationSubscribable, PublishGuard,
+        SlotGuard, SubscribableMode, SubscriptionCaller, SubscriptionErrorEvent, SubscriptionFrame,
         SubscriptionGuard, SubscriptionHub, DEFAULT_MAX_QUEUE_BYTES, DEFAULT_MAX_QUEUE_FRAMES,
-        DEFAULT_MAX_TRACKED_VISIBLE_IDS,
     };
     use crate::memorystore::{MemoryStore, Ref, Subscription};
     use crate::subscribe_outbound::{outbound_queue, OutboundReceiver, OutboundSender, PushError};
@@ -1476,20 +1638,22 @@ mod server_impl {
 
     struct StreamRuntime {
         config: OperationSubscribable,
-        sub_id: String,
+        output: SseOutput,
         now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
         recheck_auth: Option<RecheckAuthFn>,
         run: RunReadFn,
         caller: Arc<std::sync::Mutex<SubscriptionCaller>>,
-        tx: OutboundSender<Event>,
         seq: u64,
         last_hash: Option<String>,
-        current_cursor: String,
-        visible_rows: HashMap<String, String>,
-        visible_order: VecDeque<String>,
+        delta: DeltaState,
     }
 
-    impl StreamRuntime {
+    struct SseOutput {
+        tx: OutboundSender<Event>,
+        sub_id: String,
+    }
+
+    impl SseOutput {
         /// Queues one frame. A client that fell behind gets
         /// `closed("slow_consumer")` in place of the frames it had not
         /// read, and the stream ends (#927).
@@ -1515,6 +1679,60 @@ mod server_impl {
             let _ = self.tx.push_terminal(frame, size);
         }
 
+        /// SSE carries the frame type in the event name and repeats a
+        /// cursor, when present, as the Last-Event-ID.
+        fn send_delta(&self, frame: SubscriptionFrame) -> bool {
+            let (event, id, data) = match frame {
+                SubscriptionFrame::Reset { sub_id, reason } => {
+                    ("reset", None, json!({"subId": sub_id, "reason": reason}))
+                }
+                SubscriptionFrame::Item {
+                    sub_id,
+                    cursor,
+                    data,
+                } => {
+                    let data = json!({"subId": sub_id, "cursor": cursor, "data": data});
+                    ("item", Some(cursor), data)
+                }
+                SubscriptionFrame::Gone { sub_id, cursor, id } => {
+                    let data = json!({"subId": sub_id, "cursor": cursor, "id": id});
+                    ("gone", Some(cursor), data)
+                }
+                SubscriptionFrame::Eose { sub_id, cursor } => {
+                    let data = json!({"subId": sub_id, "cursor": cursor});
+                    ("eose", Some(cursor), data)
+                }
+                _ => unreachable!("only delta updates are sent here"),
+            };
+            self.send(event, id, data.to_string())
+        }
+
+        fn close_stream(&self, is_delta: bool, code: &str) {
+            if is_delta {
+                self.send_terminal(
+                    "closed",
+                    json!({"subId": self.sub_id, "code": code}).to_string(),
+                );
+            } else {
+                self.send_terminal("reconnect", "{}".to_owned());
+            }
+        }
+
+        fn close_delta(&self, err: SubscriptionErrorEvent) {
+            self.send_terminal(
+                "closed",
+                json!({
+                    "subId": self.sub_id,
+                    "code": err.code,
+                    "status": err.status,
+                    "message": err.message,
+                })
+                .to_string(),
+            );
+        }
+    }
+
+    impl StreamRuntime {
         async fn execute_tick(&mut self, is_initial: bool) -> bool {
             if self.config.mode == SubscribableMode::Delta {
                 self.execute_delta(is_initial).await
@@ -1523,7 +1741,6 @@ mod server_impl {
             }
         }
 
-        #[allow(clippy::cognitive_complexity)]
         async fn execute_delta(&mut self, is_backfill: bool) -> bool {
             if !is_backfill {
                 if let Some(recheck) = self.recheck_auth.as_ref() {
@@ -1534,173 +1751,33 @@ mod server_impl {
                             }
                         }
                         Err(err) => {
-                            self.send_terminal(
-                                "closed",
-                                json!({
-                                    "subId": self.sub_id,
-                                    "code": err.code,
-                                    "status": err.status,
-                                    "message": err.message
-                                })
-                                .to_string(),
-                            );
+                            self.output.close_delta(err);
                             return false;
                         }
                     }
                 }
             }
-
-            let mut resume_from = if is_backfill && !self.current_cursor.is_empty() {
-                Some(self.current_cursor.clone())
-            } else {
-                None
-            };
-
-            if is_backfill {
-                if let Some(ref cur) = resume_from {
-                    if is_delta_cursor_expired(
-                        cur,
-                        self.config.retention_window_seconds,
-                        (self.now_ms)(),
-                    ) {
-                        if !self.send(
-                            "reset",
-                            None,
-                            json!({"subId": self.sub_id, "reason": "cursor_expired"}).to_string(),
-                        ) {
-                            return false;
-                        }
-                        self.visible_rows.clear();
-                        self.visible_order.clear();
-                        self.current_cursor.clear();
-                        resume_from = None;
-                    }
-                }
-            }
-
-            let current_caller = self.caller.lock().map(|g| g.clone()).unwrap_or_default();
-            let result = match (self.run)(current_caller).await {
-                Ok(val) => val,
+            let result = self
+                .delta
+                .execute(
+                    &self.output.sub_id,
+                    &self.config,
+                    is_backfill,
+                    || (self.now_ms)(),
+                    || {
+                        let caller = self.caller.lock().map(|g| g.clone()).unwrap_or_default();
+                        (self.run)(caller)
+                    },
+                    |frame| self.output.send_delta(frame),
+                )
+                .await;
+            match result {
+                Ok(open) => open,
                 Err(err) => {
-                    if !is_backfill && err.status == 404 && !self.visible_rows.is_empty() {
-                        let gone_ids: Vec<String> = self.visible_rows.keys().cloned().collect();
-                        self.visible_rows.clear();
-                        self.visible_order.clear();
-                        for id in gone_ids {
-                            self.seq += 1;
-                            let cur = if self.current_cursor.is_empty() {
-                                format!("{}|{}", (self.now_ms)(), self.seq)
-                            } else {
-                                self.current_cursor.clone()
-                            };
-                            let data =
-                                json!({"subId": self.sub_id, "cursor": cur, "id": id}).to_string();
-                            if !self.send("gone", Some(cur), data) {
-                                return false;
-                            }
-                        }
-                        return true;
-                    }
-                    self.send_terminal(
-                        "closed",
-                        json!({
-                            "subId": self.sub_id,
-                            "code": err.code,
-                            "status": err.status,
-                            "message": err.message
-                        })
-                        .to_string(),
-                    );
-                    return false;
-                }
-            };
-
-            let cursor_field = self.config.cursor_field.unwrap_or("updatedAt");
-            let max_rows = if is_backfill {
-                self.config.effective_max_backfill_rows()
-            } else {
-                0
-            };
-            let items = extract_delta_items(&result, cursor_field, max_rows);
-            let max_tracked =
-                DEFAULT_MAX_TRACKED_VISIBLE_IDS.max(self.config.effective_max_backfill_rows() * 4);
-            let mut present_ids = HashSet::with_capacity(items.len());
-            let mut watermark = self.current_cursor.clone();
-
-            for item in items {
-                present_ids.insert(item.id.clone());
-                if item.cursor > watermark {
-                    watermark = item.cursor.clone();
-                }
-                let prev_hash = self.visible_rows.get(&item.id).cloned();
-                if prev_hash.is_none() {
-                    if self.visible_rows.len() >= max_tracked {
-                        if let Some(oldest) = self.visible_order.pop_front() {
-                            self.visible_rows.remove(&oldest);
-                        }
-                    }
-                    self.visible_order.push_back(item.id.clone());
-                }
-                self.visible_rows.insert(item.id.clone(), item.hash.clone());
-
-                if is_backfill {
-                    if let Some(ref resume) = resume_from {
-                        if item.cursor.as_str() <= resume.as_str() {
-                            continue;
-                        }
-                    }
-                    let data =
-                        json!({"subId": self.sub_id, "cursor": item.cursor, "data": item.data})
-                            .to_string();
-                    if !self.send("item", Some(item.cursor), data) {
-                        return false;
-                    }
-                } else if prev_hash.as_deref() != Some(item.hash.as_str()) {
-                    let data =
-                        json!({"subId": self.sub_id, "cursor": item.cursor, "data": item.data})
-                            .to_string();
-                    if !self.send("item", Some(item.cursor), data) {
-                        return false;
-                    }
+                    self.output.close_delta(err);
+                    false
                 }
             }
-
-            if !is_backfill {
-                let gone_ids: Vec<String> = self
-                    .visible_rows
-                    .keys()
-                    .filter(|id| !present_ids.contains(*id))
-                    .cloned()
-                    .collect();
-                for id in gone_ids {
-                    self.visible_rows.remove(&id);
-                    self.seq += 1;
-                    let cur = if watermark.is_empty() {
-                        format!("{}|{}", (self.now_ms)(), self.seq)
-                    } else {
-                        watermark.clone()
-                    };
-                    // Minimal gone frame with ZERO row fields (#927).
-                    let data = json!({"subId": self.sub_id, "cursor": cur, "id": id}).to_string();
-                    if !self.send("gone", Some(cur), data) {
-                        return false;
-                    }
-                }
-            }
-
-            if !watermark.is_empty() {
-                self.current_cursor = watermark;
-            }
-            if is_backfill {
-                if self.current_cursor.is_empty() {
-                    self.current_cursor = format!("{}|0", (self.now_ms)());
-                }
-                let data = json!({"subId": self.sub_id, "cursor": self.current_cursor}).to_string();
-                if !self.send("eose", Some(self.current_cursor.clone()), data) {
-                    return false;
-                }
-            }
-            true
         }
 
         async fn execute_snapshot(&mut self, is_initial: bool) -> bool {
@@ -1734,7 +1811,8 @@ mod server_impl {
             self.last_hash = Some(hash.clone());
             self.seq += 1;
             let payload = serde_json::to_string(&result).unwrap_or_else(|_| "null".to_owned());
-            self.send("data", Some(format!("{}:{hash}", self.seq)), payload)
+            self.output
+                .send("data", Some(format!("{}:{hash}", self.seq)), payload)
         }
 
         /// Queues a snapshot stream's terminal `event: error`.
@@ -1743,23 +1821,8 @@ mod server_impl {
                 r#"{"status":500,"code":"internal_error","message":"An unexpected error occurred"}"#
                     .to_owned()
             });
-            self.send_terminal("error", data);
+            self.output.send_terminal("error", data);
         }
-    }
-
-    /// Queues the frame that ends a stream the server closes: a delta
-    /// stream's `closed`, a snapshot stream's `reconnect`.
-    fn send_close_event(tx: &OutboundSender<Event>, is_delta: bool, sub_id: &str, code: &str) {
-        let (frame, size) = if is_delta {
-            sse_frame(
-                "closed",
-                None,
-                json!({"subId": sub_id, "code": code}).to_string(),
-            )
-        } else {
-            sse_frame("reconnect", None, "{}".to_owned())
-        };
-        let _ = tx.push_terminal(frame, size);
     }
 
     /// Queues the behavior signal `notice` carries, if any, for the stream
@@ -1788,7 +1851,7 @@ mod server_impl {
             .unwrap_or_default();
         pending
             .into_iter()
-            .all(|payload| rt.send("signal", None, payload))
+            .all(|payload| rt.output.send("signal", None, payload))
     }
 
     async fn run_stream_loop(
@@ -1871,21 +1934,18 @@ mod server_impl {
 
         let mut rt = StreamRuntime {
             config: params.config,
-            sub_id: sub_id.clone(),
+            output: SseOutput { sub_id, tx },
             now_ms,
             recheck_auth: params.recheck_auth,
             run: params.run,
             caller: shared_caller,
-            tx,
             seq: init_seq,
             last_hash: init_hash,
-            current_cursor: params.last_event_id.unwrap_or_default(),
-            visible_rows: HashMap::new(),
-            visible_order: VecDeque::new(),
+            delta: DeltaState::new(params.last_event_id.unwrap_or_default(), init_seq),
         };
 
         if hub_closed.load(Ordering::Acquire) {
-            send_close_event(&rt.tx, is_delta, &sub_id, "server_draining");
+            rt.output.close_stream(is_delta, "server_draining");
             return;
         }
 
@@ -1914,11 +1974,11 @@ mod server_impl {
 
         loop {
             if hub_closed.load(Ordering::Acquire) {
-                send_close_event(&rt.tx, is_delta, &sub_id, "server_draining");
+                rt.output.close_stream(is_delta, "server_draining");
                 return;
             }
             if Instant::now() >= deadline {
-                send_close_event(&rt.tx, is_delta, &sub_id, "max_lifetime");
+                rt.output.close_stream(is_delta, "max_lifetime");
                 return;
             }
             if !send_signals(&rt, &signals) {
@@ -1932,15 +1992,15 @@ mod server_impl {
                     if next_allowed > now {
                         let wait_until = next_allowed.min(deadline);
                         tokio::select! {
-                            () = rt.tx.closed() => return,
+                            () = rt.output.tx.closed() => return,
                             () = tokio::time::sleep_until(wait_until) => {}
                         }
                         if hub_closed.load(Ordering::Acquire) {
-                            send_close_event(&rt.tx, is_delta, &sub_id, "server_draining");
+                            rt.output.close_stream(is_delta, "server_draining");
                             return;
                         }
                         if Instant::now() >= deadline {
-                            send_close_event(&rt.tx, is_delta, &sub_id, "max_lifetime");
+                            rt.output.close_stream(is_delta, "max_lifetime");
                             return;
                         }
                         dirty.store(false, Ordering::Release);
@@ -1954,9 +2014,9 @@ mod server_impl {
             }
 
             tokio::select! {
-                () = rt.tx.closed() => return,
+                () = rt.output.tx.closed() => return,
                 () = tokio::time::sleep_until(deadline) => {
-                    send_close_event(&rt.tx, is_delta, &sub_id, "max_lifetime");
+                    rt.output.close_stream(is_delta, "max_lifetime");
                     return;
                 }
                 () = sleep_until_rerun(rerun_at) => {}
@@ -2744,6 +2804,77 @@ mod tests {
                 max_lifetime_seconds,
                 rerun_interval_seconds: 0,
             }
+        }
+
+        #[test]
+        fn a_returning_delta_row_is_evicted_in_its_new_insertion_order() {
+            fn update(state: &mut DeltaState, ids: &[&str]) {
+                let rows = Value::Array(ids.iter().map(|id| json!({"id": id})).collect());
+                let items = extract_delta_items(&rows, "updatedAt", 0);
+                assert!(state.apply(items, "sub", false, 3, || 0, |_| true));
+                assert_eq!(state.visible_rows.len(), state.visible_order.len());
+                assert!(state.visible_rows.len() <= 3);
+            }
+
+            let mut state = DeltaState::default();
+            update(&mut state, &["a", "b", "c"]);
+            update(&mut state, &["b"]);
+            assert_eq!(state.visible_order, ["b"]);
+            update(&mut state, &["b", "a", "d"]);
+            assert_eq!(state.visible_order, ["b", "a", "d"]);
+            update(&mut state, &["b", "a", "d", "e"]);
+            assert_eq!(state.visible_order, ["a", "d", "e"]);
+            assert!(!state.visible_rows.contains_key("b"));
+            assert!(state.visible_rows.contains_key("a"));
+        }
+
+        #[tokio::test]
+        async fn delta_stops_on_a_rejected_reset_or_item() {
+            let mut state = DeltaState::new("1970-01-01T00:00:00Z|old".to_owned(), 0);
+            let mut config = test_config(1, 0, 60);
+            config.mode = SubscribableMode::Delta;
+            config.retention_window_seconds = 1;
+            let open = state
+                .execute(
+                    "sub",
+                    &config,
+                    true,
+                    || 10_000,
+                    || async { panic!("a rejected reset must stop before the read") },
+                    |frame| {
+                        assert!(matches!(frame, SubscriptionFrame::Reset { .. }));
+                        false
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(!open);
+
+            let mut frames = Vec::new();
+            let open = state
+                .execute(
+                    "sub",
+                    &config,
+                    true,
+                    || 10_000,
+                    || std::future::ready(Ok(json!([{"id": "first"}, {"id": "second"}]))),
+                    |frame| {
+                        let accepted = matches!(frame, SubscriptionFrame::Reset { .. });
+                        frames.push(frame);
+                        accepted
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(!open);
+            assert!(matches!(
+                frames.as_slice(),
+                [
+                    SubscriptionFrame::Reset { .. },
+                    SubscriptionFrame::Item { .. }
+                ]
+            ));
+            assert!(!state.visible_rows.contains_key("second"));
         }
 
         async fn read_next_chunk(body: &mut axum::body::Body) -> Option<String> {

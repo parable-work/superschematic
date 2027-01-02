@@ -27,7 +27,16 @@ use super::{
     time, use_credential, CredentialProvider, CredentialUse, InjectionRunner, InjectionTarget,
     ModelToolCall, UseCredential,
 };
+use crate::http_client::{builder, Policy, DEFAULT, DEFAULT_TIMEOUT};
 use crate::BoxError;
+
+// Model turns and MCP tools can run for the dispatcher's default
+// maxSeconds. Allow the whole run's budget for an individual answer
+// (JSON or SSE), capped at the MCP endpoint's body limit.
+const TURN: Policy = Policy {
+    timeout: Some(Duration::from_secs(3600)),
+    max_body: crate::mcp::MCP_MAX_BODY_BYTES,
+};
 
 /// What a tool the sandbox runs is given: the run's credential
 /// references, and the use of one.
@@ -173,9 +182,12 @@ fn rpc_body(text: &str) -> Value {
 
 impl Runner {
     async fn post(&self, path: &str, body: &Value) -> Result<(u16, String), BoxError> {
-        let response = self
-            .client
-            .post(format!("{}/{path}", self.endpoint))
+        let request = self.client.post(format!("{}/{path}", self.endpoint));
+        let (request, policy) = match path {
+            "turn" | "mcp" => (request, TURN),
+            _ => (request.timeout(DEFAULT_TIMEOUT), DEFAULT),
+        };
+        let response = request
             .header("authorization", format!("Bearer {}", self.token))
             .header("content-type", "application/json")
             .header("accept", "application/json, text/event-stream")
@@ -183,7 +195,7 @@ impl Runner {
             .send()
             .await?;
         let status = response.status().as_u16();
-        Ok((status, response.text().await?))
+        Ok((status, policy.text(response).await?))
     }
 
     /// A call of the run's MCP tool `name`: its text, and the status of
@@ -234,7 +246,9 @@ impl Runner {
 }
 
 /// Runs an agent run's turns inside its sandbox instance until the model
-/// ends them or the run is stopped.
+/// ends them or the run is stopped. A turn or MCP request may take up
+/// to one hour and return 4 MiB. Credential and finish calls are limited
+/// to 10 seconds and 1 MiB.
 pub async fn run_agent_instance(
     options: AgentInstanceOptions,
 ) -> Result<AgentInstanceResult, BoxError> {
@@ -256,7 +270,7 @@ pub async fn run_agent_instance(
     let runner = Runner {
         endpoint,
         token,
-        client: reqwest::Client::new(),
+        client: builder(TURN).connect_timeout(DEFAULT_TIMEOUT).build()?,
         credentials: options.credentials.clone(),
     };
     let ctx = SandboxToolContext {
@@ -342,6 +356,43 @@ pub async fn run_agent_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn agent_turns_allow_large_sse_but_bound_tool_and_credential_answers() {
+        use axum::routing::post;
+        use axum::Router;
+        let app = Router::new()
+            .route(
+                "/turn",
+                post(|| async {
+                    format!(
+                        ": {}\n\nevent: done\ndata: {{\"content\":\"ok\"}}\n\n",
+                        "x".repeat(DEFAULT.max_body)
+                    )
+                }),
+            )
+            .route(
+                "/credential",
+                post(|| async { vec![0u8; DEFAULT.max_body + 1] }),
+            )
+            .route("/mcp", post(|| async { vec![0u8; TURN.max_body + 1] }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let runner = Runner {
+            endpoint,
+            token: "test".to_owned(),
+            client: builder(TURN).build().unwrap(),
+            credentials: None,
+        };
+        let (_, text) = runner.post("turn", &json!({})).await.unwrap();
+        assert_eq!(turn_body(&text)["content"], "ok");
+        for path in ["credential", "mcp"] {
+            let err = runner.post(path, &json!({})).await.unwrap_err();
+            assert!(err.to_string().contains("too large"));
+        }
+    }
 
     #[test]
     fn an_rpc_answer_is_its_body_or_its_event() {

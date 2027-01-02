@@ -588,7 +588,8 @@ impl JwksFetcher for HttpJwksFetcher {
                 resp.status()
             ));
         }
-        resp.text()
+        crate::http_client::DEFAULT
+            .text(resp)
             .await
             .map_err(|e| format!("keysig: read JWKS {url}: {e}"))
     }

@@ -5,10 +5,13 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/parable-work/superschematic/runtime/http/go/inbound"
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
+	"github.com/parable-work/superschematic/runtime/schema/go/crosstable"
+	"github.com/stretchr/testify/require"
 )
 
 // parityPath is the orchestration's vectors, which the TypeScript
@@ -177,4 +180,36 @@ func TestAgentsParityVectors(t *testing.T) {
 			t.Errorf("EmailAuthenticated(%+v) = %v, want %v", c.Authentication, got, c.Want)
 		}
 	}
+}
+
+// agents-resilience.test.ts writes the shared wire descriptors with MCP_TOOLS_PARITY_WRITE=1.
+func TestMCPToolsParity(t *testing.T) {
+	host := newSQLiteAgentTestHost(t)
+	agents, err := New(host, Options{
+		Endpoint:  "http://localhost/api/agents",
+		Providers: makeGoProvidersWithModel(t, &stubModelProvider{}),
+		ModelSlot: "default",
+		Memory:    &MemoryOptions{Store: NewInMemoryAgentMemoryStore(nil)},
+	})
+	require.NoError(t, err)
+	_, principal := seedSQLiteRun(t, host, agents, nil, "sys", nil, nil)
+	tools, err := agents.MCPTools(t.Context(), principal)
+	require.NoError(t, err)
+	var memory []MCPTool
+	for _, tool := range tools.List() {
+		if strings.HasPrefix(tool.Name, "memory_") {
+			memory = append(memory, tool)
+		}
+	}
+	slices.SortFunc(memory, func(a, b MCPTool) int { return strings.Compare(a.Name, b.Name) })
+	got, err := json.Marshal(map[string]any{
+		"memory":            memory,
+		"calendar":          crosstable.CalendarMCPTool(),
+		"search":            crosstable.SearchMCPTool(),
+		"environmentSearch": crosstable.EnvironmentSearchMCPTool(),
+	})
+	require.NoError(t, err)
+	want, err := os.ReadFile("../../testdata/mcp_tools_parity.json")
+	require.NoError(t, err)
+	require.JSONEq(t, string(want), string(got))
 }
