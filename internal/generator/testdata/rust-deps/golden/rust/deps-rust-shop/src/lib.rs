@@ -44,9 +44,7 @@ impl CartsImplementation for Carts {
         _ctx: RequestContext,
         _args: CartsGetCartArgs,
     ) -> Result<types::CartView, ApiError> {
-        Err(ApiError::not_implemented(
-            "carts.get_cart is not implemented",
-        ))
+        Err(ApiError::not_implemented("carts.get_cart is not implemented"))
     }
 }
 
@@ -58,9 +56,7 @@ pub struct Products {
 #[async_trait]
 impl ProductsImplementation for Products {
     async fn list_products(&self, _ctx: RequestContext) -> Result<Vec<types::CartView>, ApiError> {
-        Err(ApiError::not_implemented(
-            "products.list_products is not implemented",
-        ))
+        Err(ApiError::not_implemented("products.list_products is not implemented"))
     }
 }
 
@@ -72,8 +68,6 @@ pub struct Stock {
 #[async_trait]
 impl StockImplementation for Stock {
     async fn reserve_stock(&self, _ctx: RequestContext) -> Result<types::CartView, ApiError> {
-        Err(ApiError::not_implemented(
-            "stock.reserve_stock is not implemented",
-        ))
+        Err(ApiError::not_implemented("stock.reserve_stock is not implemented"))
     }
 }

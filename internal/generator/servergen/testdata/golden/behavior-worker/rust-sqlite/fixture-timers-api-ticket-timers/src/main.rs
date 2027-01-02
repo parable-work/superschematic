@@ -26,6 +26,8 @@
 //! When the environment names an OTLP endpoint
 //! (`OTEL_EXPORTER_OTLP_ENDPOINT`), it exports a span per message (D67).
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -59,27 +61,12 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
+    let defaults = Defaults {
         stack: STACK,
         kind: logging::WORKER,
         name: NAME,
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{NAME}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
     };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "worker failed");
-            ExitCode::FAILURE
-        }
-    }
+    telemetry::main(defaults, run()).await
 }
 
 /// Builds the worker from the environment and drains its table's behavior
@@ -87,10 +74,7 @@ async fn main() -> ExitCode {
 /// signal ends the process at once.
 async fn run() -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
-    let fixture_timers_api_config = configure(
-        "fixture-timers-api",
-        fixture_timers_api_api::config::load_env_config(),
-    )?;
+    let fixture_timers_api_config = configure("fixture-timers-api", fixture_timers_api_api::config::load_env_config())?;
 
     // The API's database, a SQLite file (D116).
     let fixture_timers_db_pool = open_file(
@@ -108,13 +92,7 @@ async fn run() -> Result<(), Failure> {
         .map(|_| worker::drain::open(fixture_timers_db_pool.path()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|err| format!("database fixture-timers-db: {err}"))?;
-    tracing::info!(
-        api = "fixture-timers-api",
-        class = "TicketTimers",
-        queues = "TicketDeadline, TicketChange",
-        concurrency,
-        "worker started"
-    );
+    tracing::info!(api = "fixture-timers-api", class = "TicketTimers", queues = "TicketDeadline, TicketChange", concurrency, "worker started");
     let options = DrainOptions {
         limit: worker::DEFAULT_DRAIN_LIMIT,
         grace: GRACE,

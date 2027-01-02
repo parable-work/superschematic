@@ -27,17 +27,10 @@ use serde_json::Value;
 use superschematic_http_runtime::postgres::Pool;
 use superschematic_http_runtime::queue::{PostgresQueue, QueueDefinition};
 use superschematic_http_runtime::worker::{Claimed, SelfCompleting};
-use superschematic_http_runtime::{
-    matched_permissions, wake, ApiError, Authenticator, BoxError, RequestContext,
-};
-use superschematic_rules_adapter::{
-    postgres, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal,
-    TableChange,
-};
+use superschematic_http_runtime::{matched_permissions, wake, ApiError, Authenticator, BoxError, RequestContext};
+use superschematic_rules_adapter::{postgres, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, Host, Layout, Refusal, TableChange};
 
-use crate::database_types::{
-    TicketChange, TicketDeadline, TICKET_CHANGE_QUEUE, TICKET_DEADLINE_QUEUE,
-};
+use crate::database_types::{TicketChange, TicketDeadline, TICKET_CHANGE_QUEUE, TICKET_DEADLINE_QUEUE};
 
 /// The layout document of fixture-timers-db's tables that compose
 /// behaviors (internal/generator/behaviorlayout), as the Go ORM's RulesLayout
@@ -767,9 +760,7 @@ fn ticket_timers_caller() -> Caller {
 /// fixture-timers-db's TicketDeadline, on `pool`, a pool of fixture-timers-db:
 /// a queue whose handler, `run_ticket_timers_deadline`, completes each message
 /// itself, which `worker::run_worker` runs.
-pub fn ticket_timers_deadlines(
-    pool: &Pool,
-) -> Result<SelfCompleting<PostgresQueue<TicketDeadline>>, BoxError> {
+pub fn ticket_timers_deadlines(pool: &Pool) -> Result<SelfCompleting<PostgresQueue<TicketDeadline>>, BoxError> {
     let definition = QueueDefinition::parse(TICKET_DEADLINE_QUEUE)?;
     let queue = PostgresQueue::new(pool.clone(), definition);
     Ok(SelfCompleting::new(queue))
@@ -783,10 +774,7 @@ pub fn ticket_timers_deadlines(
 /// again in a minute, each of which it logs; a refusal or a failure of the
 /// database rolls the transaction back and fails the message, which the
 /// queue retries after its backoff.
-pub async fn run_ticket_timers_deadline(
-    pool: &Pool,
-    claimed: Claimed<TicketDeadline>,
-) -> Result<(), BoxError> {
+pub async fn run_ticket_timers_deadline(pool: &Pool, claimed: Claimed<TicketDeadline>) -> Result<(), BoxError> {
     let deadline = deadline_of(&claimed.message)?;
     let claim = Claim {
         id: claimed.id.clone(),
@@ -802,8 +790,7 @@ pub async fn run_ticket_timers_deadline(
         &deadline,
         ticket_timers_caller(),
         Some(&claim),
-    )
-    .await?;
+    ).await?;
     tx.commit().await?;
     if !matches!(run, DeadlineRun::Ran(_)) {
         tracing::info!(
@@ -819,9 +806,7 @@ pub async fn run_ticket_timers_deadline(
 /// fixture-timers-db's TicketChange, on `pool`, a pool of fixture-timers-db:
 /// a queue whose handler, `run_ticket_timers_change`, completes each message
 /// itself, which `worker::run_worker` runs.
-pub fn ticket_timers_changes(
-    pool: &Pool,
-) -> Result<SelfCompleting<PostgresQueue<TicketChange>>, BoxError> {
+pub fn ticket_timers_changes(pool: &Pool) -> Result<SelfCompleting<PostgresQueue<TicketChange>>, BoxError> {
     let definition = QueueDefinition::parse(TICKET_CHANGE_QUEUE)?;
     let queue = PostgresQueue::new(pool.clone(), definition);
     Ok(SelfCompleting::new(queue))
@@ -834,10 +819,7 @@ pub fn ticket_timers_changes(
 /// which it logs; a refusal or a failure of the database rolls the
 /// transaction back and fails the message, which the queue retries after its
 /// backoff.
-pub async fn run_ticket_timers_change(
-    pool: &Pool,
-    claimed: Claimed<TicketChange>,
-) -> Result<(), BoxError> {
+pub async fn run_ticket_timers_change(pool: &Pool, claimed: Claimed<TicketChange>) -> Result<(), BoxError> {
     let change = change_of(&claimed.message)?;
     let claim = Claim {
         id: claimed.id.clone(),
@@ -853,8 +835,7 @@ pub async fn run_ticket_timers_change(
         &change,
         ticket_timers_caller(),
         Some(&claim),
-    )
-    .await?;
+    ).await?;
     tx.commit().await?;
     if !run.ran() {
         tracing::info!(

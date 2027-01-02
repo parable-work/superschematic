@@ -342,6 +342,10 @@ Its entry points:
   table's stale fields through its repository's `staleDerivations`, hands
   each to the project's answer, and settles the answers with
   `settleDerivations`. It imports nothing.
+- `@superschematic/http-runtime/entrypoint` runs the process for generated
+  Bun servers, apps, jobs, workers and derivers. It waits for queue wakes
+  and releases resources in reverse order, flushing telemetry even when
+  startup fails. Servers drain streams before waiting for HTTP requests.
 - `@superschematic/http-runtime/telemetry`, OpenTelemetry trace export
   for a stack's server, job and worker on Bun (D67, below). It is the
   only entry that imports the `@opentelemetry/*` packages, so the other

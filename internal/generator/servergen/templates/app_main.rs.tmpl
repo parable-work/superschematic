@@ -25,6 +25,8 @@
 //! every route of the app, stops on the signals it chooses, and the process
 //! exits when it returns: 1 when it returns an error.
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::net::SocketAddr;
 use std::process::ExitCode;
 {{- if or .AnyIdentity .AnyServiceAuth .Buckets .Files .MemoryStores $api.Wiring $api.CallerProviders }}
@@ -45,43 +47,15 @@ const API: &str = {{ rustString $api.Service }};
 /// The kind of deployable each line of the log names.
 const KIND: &str = "app";
 
-/// The port the app listens on when $PORT is unset.
-const DEFAULT_PORT: u16 = 8080;
-
 /// Why the app could not start, or stopped: a message that names what
 /// failed.
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
-        stack: {{ rustString .Stack }},
-        kind: KIND,
-        name: {{ rustString .Name }},
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{{ rustFormatText .Name }}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "app stopped");
-            ExitCode::FAILURE
-        }
-    }
-}
+{{ template "rs-main" . }}
 
 /// Builds the app's parts from the environment, and serves the app until
 /// its `serve` returns.
-async fn run() -> Result<(), Failure> {
-    let port = listen_port()?;
-{{- template "rs-formulas" . }}
+{{ template "rs-run" . }}
 {{- if $api.Config }}
 {{ rustLetCall $api.Config "configure" "?" (rustString $api.Service) (printf "%s::config::%s()" $api.Alias $api.ConfigLoader) }}
 {{- end }}
@@ -142,9 +116,7 @@ async fn run() -> Result<(), Failure> {
 
     // One memory store per MemoryStore service (D75): disabled while its field
     // is unset or its connection refused, so each call takes its fallback path.
-{{- range .MemoryStores }}
-{{ .OpenLet }}
-{{- end }}
+{{- template "rs-open-stores" . }}
 {{- end }}
 
     // {{ $api.Service }}: its implementation, built from its Deps.
@@ -164,24 +136,9 @@ async fn run() -> Result<(), Failure> {
     };
     tracing::info!(app = APP, api = API, addr = %parts.addr, "app starting");
     let served = {{ .App.Alias }}::serve(parts).await;
-{{- range .MemoryStores }}
-    {{ .Var }}.close().await;
-{{- end }}
     if let Err(err) = served {
         return Err(format!("app {APP} of {API}: {err}").into());
     }
-    tracing::info!("stopped");
     Ok(())
-}
-
-/// The port $PORT names, or DEFAULT_PORT when it is unset.
-fn listen_port() -> Result<u16, Failure> {
-    match std::env::var("PORT") {
-        Ok(value) if !value.is_empty() => value
-            .parse()
-            .map_err(|_| format!("PORT is {value:?}, which is no port").into()),
-        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(DEFAULT_PORT),
-        Err(err) => Err(format!("PORT: {err}").into()),
-    }
 }
 {{ template "rs-functions" . }}

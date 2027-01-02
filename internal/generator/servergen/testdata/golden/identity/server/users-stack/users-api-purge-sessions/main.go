@@ -21,12 +21,9 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/signal"
-	"syscall"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/http/go/entrypoint"
 	"github.com/parable-work/superschematic/runtime/http/go/stackconfig"
 	"github.com/parable-work/superschematic/runtime/http/go/telemetry"
 	"go.uber.org/zap"
@@ -37,30 +34,12 @@ import (
 )
 
 func main() {
-	logger, err := zap.NewProduction()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "users-api-purge-sessions: build the logger: %v\n", err)
-		os.Exit(1)
-	}
-	logger = logger.With(zap.String("stack", "users-stack"), zap.String("job", "users-api-purge-sessions"))
-	started := time.Now()
-	err = run(logger)
-	if err != nil {
-		logger.Error("job failed", zap.Duration("took", time.Since(started)), zap.Error(err))
-	} else {
-		logger.Info("job done", zap.Duration("took", time.Since(started)))
-	}
-	_ = logger.Sync()
-	if err != nil {
-		os.Exit(1)
-	}
+	entrypoint.Main("users-stack", "job", "users-api-purge-sessions", run)
 }
 
 // run builds the job from the environment and runs it once, until its
 // method returns or SIGTERM or SIGINT cancels its context.
-func run(logger *zap.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
+func run(ctx context.Context, logger *zap.Logger) error {
 
 	// Telemetry export, on when the environment names an OTLP endpoint (D67).
 	stopTelemetry, err := telemetry.Start(ctx, telemetry.Defaults{Service: "users-api-purge-sessions", Stack: "users-stack", Kind: "job", Logger: logger})

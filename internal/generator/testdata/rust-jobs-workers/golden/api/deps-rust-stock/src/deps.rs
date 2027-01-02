@@ -92,14 +92,8 @@ pub trait Jobs: Send + Sync {
 pub trait Workers: Send + Sync {
     /// Handles a message of the queue Recount, one at a time unless an
     /// environment changes the worker's concurrency.
-    async fn recount_stock(
-        &self,
-        message: schemas_deps_stock_db_types::Recount,
-    ) -> Result<(), BoxError>;
+    async fn recount_stock(&self, message: schemas_deps_stock_db_types::Recount) -> Result<(), BoxError>;
     /// Handles a message of the queue StockLow, 2 at a time unless an
     /// environment changes the worker's concurrency.
-    async fn reorder_stock(
-        &self,
-        message: schemas_deps_stock_db_types::StockLow,
-    ) -> Result<(), BoxError>;
+    async fn reorder_stock(&self, message: schemas_deps_stock_db_types::StockLow) -> Result<(), BoxError>;
 }

@@ -90,11 +90,11 @@ func TestRustSchedulesBehaviorWorkerEntrypoint(t *testing.T) {
 	for _, want := range []string{
 		"fixture_schedules_api_impl::create_workers(fixture_schedules_api_deps)",
 		"let fixture_schedules_api_deps = fixture_schedules_api_api::Deps {",
-		"fixture_schedules_api_api::behaviors::problem_wake_ups_deadlines(\n        &fixture_schedules_db_pool,\n    )?",
+		"fixture_schedules_api_api::behaviors::problem_wake_ups_deadlines(&fixture_schedules_db_pool)?",
 		"fixture_schedules_api_api::behaviors::problem_wake_ups_changes(&fixture_schedules_db_pool)?",
 		"fixture_schedules_api_api::behaviors::problem_wake_ups_events(&fixture_schedules_db_pool)?",
 		"let workers = Arc::clone(&workers);",
-		"fixture_schedules_api_api::behaviors::run_problem_wake_ups_event(\n                &pool, &*workers, claimed,\n            )",
+		"fixture_schedules_api_api::behaviors::run_problem_wake_ups_event(&pool, &*workers, claimed)",
 		"group.run(events, run_events, options),",
 	} {
 		if !strings.Contains(string(main), want) {

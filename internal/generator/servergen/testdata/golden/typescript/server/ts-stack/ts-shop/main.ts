@@ -24,6 +24,7 @@
 import { Hono } from 'hono';
 import { createLogger, serviceCredentialFor, corsHandler, corsMethods, loadCors, matchOperations, type Database, type Service, disabledMemoryStore, type MemoryStore, type MemoryStoreConnection, memoryStoreRateLimitStore } from '@superschematic/http-runtime';
 import { errorHandler, notFoundHandler } from '@superschematic/http-runtime/hono';
+import { IDLE_TIMEOUT_SECONDS, listenPort, serveBun, type BunServer, runProcess, type ProcessContext } from '@superschematic/http-runtime/entrypoint';
 import { startTelemetry, type Telemetry } from '@superschematic/http-runtime/telemetry';
 import { connectPostgres, ping } from '@superschematic/http-runtime/postgres';
 import type { Pool } from 'pg';
@@ -34,81 +35,24 @@ import * as tsShopImpl from '@schemas/ts-shop-implementation';
 import { createOrm as createTsDbOrm } from '@schemas/ts-db-types/orm';
 import * as tsPricingSdk from '@schemas/ts-pricing-sdk';
 
-/** The port the server listens on when $PORT is unset. */
-const DEFAULT_PORT = 8080;
-
-/** How long the requests in flight at SIGTERM or SIGINT have to finish. */
-const SHUTDOWN_TIMEOUT_MS = 10_000;
-
-/** How often the drain looks at the requests still in flight. */
-const DRAIN_POLL_MS = 20;
-
-/**
- * How long Bun keeps an idle connection, in seconds, which is Bun's own
- * default. The server sets it and each response states it in Keep-Alive, so
- * the two read one value. A generated SDK keeps its idle connection for
- * less, so it sends no request on a connection Bun is closing.
- */
-const IDLE_TIMEOUT_SECONDS = 10;
-
-/** How long each check /readyz makes may take. */
+const logger = createLogger({ stack: 'ts-stack', server: 'ts-shop' });
 const READINESS_TIMEOUT_MS = 2_000;
 
-/**
- * What main.ts uses of Bun's server. It declares it rather than depend on
- * Bun's types, which only this file would read.
- */
-interface BunServer {
-  readonly port: number;
-  /** The requests the server has taken and not yet answered in full. */
-  readonly pendingRequests: number;
-  stop(closeActiveConnections?: boolean): Promise<void>;
-}
-
-interface BunRuntime {
-  serve(options: {
-    port: number;
-    development: boolean;
-    /** Seconds Bun keeps a connection that sends and receives nothing. */
-    idleTimeout: number;
-    fetch: (request: Request, server: BunServer) => Response | Promise<Response>;
-  }): BunServer;
-}
-
-const logger = createLogger({ stack: 'ts-stack', server: 'ts-shop' });
-
-/** What /readyz checks, by its name: a database, by a ping. */
-interface Dependency {
-  readonly name: string;
-  check(): Promise<void>;
-}
-
-/** The exit status of a process a signal ends at once: 128 and its number. */
-const exitCodes: Readonly<Record<string, number>> = { SIGINT: 130, SIGTERM: 143 };
-
-/** Builds the server from the environment and serves until SIGTERM or SIGINT. */
-async function main(): Promise<void> {
-  // Trace export, on when the environment names an OTLP endpoint (D67).
+async function run({ signal, resources }: ProcessContext): Promise<void> {
+  // Flush telemetry last, even when setting up a later resource fails (D67).
   const telemetry = startTelemetry({ service: 'ts-shop', stack: 'ts-stack', kind: 'server', logger });
-  const port = listenPort();
+  resources.defer(() => telemetry.shutdown());
   const tsShopConfig = configure('ts-shop', () => tsShopApi.loadEnvConfig());
-  // The origins of the sites that call ts-shop, which its CORS field lists (section 8.10).
-  const tsShopOrigins = configure('ts-shop', () => loadCors('TS_SHOP_CORS'));
 
-  // One pool per database, shared by every API on it. A pool connects when
-  // it is first used, so the server starts while its database is not up yet
-  // and /readyz reports it.
+  // Share each connection or SQLite file across the APIs that use it.
   const tsDbPool = await connect('ts-db', 'TS_DB_DATABASE', tsShopConfig.TS_DB_DATABASE);
-  const pools: readonly Pool[] = [tsDbPool];
-  const dependencies: readonly Dependency[] = [
-    { name: 'ts-db', check: () => ping(tsDbPool, READINESS_TIMEOUT_MS) },
-  ];
+  resources.defer(() => tsDbPool.end());
 
-  // One client per API called, shared by every API that calls it.
+  // One client per API called.
   const tsPricingClient = newTsPricingClient(tsShopConfig.TS_PRICING_SERVICE, telemetry.fetch);
 
-  // One handle per bucket, shared by every API that lists it, on the
-  // provider its connection names, under its prefix (D54, #1088).
+  // One handle per bucket, on the provider its connection names, under its
+  // prefix (D54, #1088).
   const tsMediaBucket = await openBucket(tsShopConfig.TS_MEDIA_BUCKET);
 
   // One memory store per store, shared by every API that lists it (D75):
@@ -116,7 +60,12 @@ async function main(): Promise<void> {
   // store that is down, which reconnects in the background, and readiness
   // never asks for one.
   const tsCacheStore = await openMemoryStore('ts-cache', 'TS_CACHE_MEMORY_STORE', tsShopConfig.TS_CACHE_MEMORY_STORE);
-  const memoryStores: readonly MemoryStore[] = [tsCacheStore];
+  resources.defer(() => tsCacheStore.close());
+  const port = listenPort();
+  const tsShopOrigins = configure('ts-shop', () => loadCors('TS_SHOP_CORS'));
+  const dependencies = [
+    { name: 'ts-db', check: () => ping(tsDbPool, READINESS_TIMEOUT_MS) },
+  ];
 
   const app = new Hono();
   // Tell a caller how long the server keeps an idle connection, so that a
@@ -127,10 +76,9 @@ async function main(): Promise<void> {
   });
   // With trace export on, each request but the probes is a server span.
   app.use(telemetry.middleware());
-  let draining = false;
   app.get('/healthz', c => c.json({ status: 'ok' }));
   app.get('/readyz', async c => {
-    if (draining) return c.json({ status: 'draining' }, 503);
+    if (signal.aborted) return c.json({ status: 'draining' }, 503);
     const failed = await Promise.all(
       dependencies.map(dependency =>
         dependency.check().then(
@@ -180,56 +128,12 @@ async function main(): Promise<void> {
     ],
     (request: Request, srv: BunServer) => app.fetch(request, srv)
   );
-
-  const bun = (globalThis as unknown as { Bun: BunRuntime }).Bun;
-  let server: BunServer;
-  try {
-    // Hono hands Bun's server to the routes as their bindings, from which
-    // the runtime reads the peer's address.
-    server = bun.serve({ port, development: false, idleTimeout: IDLE_TIMEOUT_SECONDS, fetch: (request, srv) => handle(request, srv) });
-  } catch (error) {
-    throw new Error(`listen on :${port}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-  }
-  logger.info('listening', { addr: `:${server.port}` });
-
-  let stopping = false;
-  const shutdown = (signal: string): void => {
-    if (stopping) {
-      // A second signal ends the process at once.
-      process.exit(exitCodes[signal] ?? 1);
-    }
-    stopping = true;
-    draining = true;
-    logger.info('shutting down', { signal });
-    // The spans still buffered are flushed once the requests are done.
-    drain(server, pools)
-      // The memory stores close once the requests are done.
-      .finally(() => Promise.allSettled(memoryStores.map(store => store.close())))
-      .finally(() => telemetry.shutdown())
-      .then(
-        () => {
-          logger.info('stopped');
-          process.exit(0);
-        },
-        (error: unknown) => {
-          logger.error('server stopped', { error });
-          process.exit(1);
-        }
-      );
-  };
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
-  process.on('SIGINT', () => shutdown('SIGINT'));
-}
-
-/** The port $PORT names, or DEFAULT_PORT when it is unset. */
-function listenPort(): number {
-  const value = process.env.PORT;
-  if (value === undefined || value === '') return DEFAULT_PORT;
-  const port = Number(value);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new Error(`PORT is ${JSON.stringify(value)}, which is no port`);
-  }
-  return port;
+  await serveBun({ signal, resources }, logger, {
+    port,
+    fetch: (request, srv) => {
+      return handle(request, srv);
+    },
+  });
 }
 
 /** Loads an API's configuration, naming the API when it fails. */
@@ -308,30 +212,4 @@ function newTsPricingClient(endpoint: Service, fetch: Telemetry['fetch']): tsPri
   return new tsPricingSdk.TsPricingSDK({ baseUrl: endpoint.url, serviceCredential: serviceCredentialFor(endpoint.credential), fetch });
 }
 
-/**
- * Stops taking requests and gives those in flight SHUTDOWN_TIMEOUT_MS to
- * finish, then closes the connections still open. It waits on the
- * requests, not on Bun's stop(), which also waits for an idle keep-alive
- * connection until Bun closes it at its idle timeout, as long as the
- * grace: a client or a load balancer that keeps a connection open would
- * make every stop late. It ends the pools last.
- * It rejects when requests were still in flight.
- */
-async function drain(server: BunServer, pools: readonly Pool[]): Promise<void> {
-  const stopped = server.stop();
-  const deadline = Date.now() + SHUTDOWN_TIMEOUT_MS;
-  while (server.pendingRequests > 0 && Date.now() < deadline) {
-    await new Promise(resolve => setTimeout(resolve, DRAIN_POLL_MS));
-  }
-  const pending = server.pendingRequests;
-  const late = pending > 0;
-  await server.stop(true);
-  await stopped;
-  await Promise.allSettled(pools.map(pool => pool.end()));
-  if (late) throw new Error(`${pending} request(s) were still in flight ${SHUTDOWN_TIMEOUT_MS} ms after the signal`);
-}
-
-main().catch((error: unknown) => {
-  logger.error('server stopped', { error });
-  process.exit(1);
-});
+void runProcess({ kind: 'server', logger, run });

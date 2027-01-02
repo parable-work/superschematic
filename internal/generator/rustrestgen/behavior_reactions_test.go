@@ -114,9 +114,9 @@ func TestRustReactionsWorkersRunTheirTablesChangeQueues(t *testing.T) {
 	}
 	behaviors := string(data)
 	for _, want := range []string{
-		"use crate::database_types::{\n    CycleChange, CycleDeadline, ProjectChange, TaskChange, CYCLE_CHANGE_QUEUE,\n    CYCLE_DEADLINE_QUEUE, PROJECT_CHANGE_QUEUE, TASK_CHANGE_QUEUE,\n};",
+		"use crate::database_types::{CycleChange, CycleDeadline, ProjectChange, TaskChange, CYCLE_CHANGE_QUEUE, CYCLE_DEADLINE_QUEUE, PROJECT_CHANGE_QUEUE, TASK_CHANGE_QUEUE};",
 		`Caller::new("fixture-reactions-api/TaskReactions", Vec::<String>::new())`,
-		"pub fn project_reactions_changes(\n    pool: &Pool,\n) -> Result<SelfCompleting<PostgresQueue<ProjectChange>>, BoxError> {",
+		"pub fn project_reactions_changes(pool: &Pool) -> Result<SelfCompleting<PostgresQueue<ProjectChange>>, BoxError> {",
 		"pub async fn run_task_reactions_change(",
 		"let run = postgres::run_change(",
 		"fn change_of<M: Serialize>(message: &M) -> Result<TableChange, BoxError> {",

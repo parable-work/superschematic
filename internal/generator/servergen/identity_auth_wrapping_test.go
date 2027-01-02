@@ -290,8 +290,8 @@ func TestRustIdentityAuthWrappingPlan(t *testing.T) {
 			"let acme_api_identity = Arc::new(acme_api_identity);",
 			"Arc::new(IdentityAuthenticator::new(Arc::clone(&acme_api_identity)));",
 			".wrap_authenticator(acme_api_authenticator)",
-			"acme_api_api::providers::caller_authenticator(\n        &acme_api_caller_providers,\n        acme_api_authenticator,\n    );",
-			"Arc::new(IdentityAuthenticator::wrap(\n        acme_api_identity,\n        acme_api_authenticator,\n    ));",
+			"acme_api_api::providers::caller_authenticator(&acme_api_caller_providers, acme_api_authenticator);",
+			"Arc::new(IdentityAuthenticator::wrap(acme_api_identity, acme_api_authenticator));",
 			"acme_api_api::Implementations::new(acme_api_handlers, acme_api_authenticator);",
 		} {
 			if !strings.Contains(src, want) {
@@ -348,8 +348,8 @@ func TestRustIdentityAuthWrappingPlan(t *testing.T) {
 		for _, want := range []string{
 			"Authenticator, IdentityAuthenticator",
 			".wrap_authenticator(acme_api_authenticator)",
-			"acme_api_api::providers::caller_authenticator(\n        &acme_api_caller_providers,\n        acme_api_authenticator,\n    );",
-			"IdentityAuthenticator::wrap(\n        acme_api_identity,\n        acme_api_authenticator,\n    )",
+			"acme_api_api::providers::caller_authenticator(&acme_api_caller_providers, acme_api_authenticator);",
+			"IdentityAuthenticator::wrap(acme_api_identity, acme_api_authenticator)",
 		} {
 			if !strings.Contains(src, want) {
 				t.Errorf("app main.rs missing %q:\n%s", want, src)
@@ -396,8 +396,8 @@ func TestRustIdentityAuthWrappingPlan(t *testing.T) {
 			"Authenticator, IdentityAuthenticator",
 			"providers: Arc::new(configure(",
 			"let acme_api_caller_providers = Arc::clone(&acme_api_deps.providers);",
-			"acme_api_api::providers::caller_authenticator(\n        &acme_api_caller_providers,\n        acme_api_authenticator,\n    );",
-			"IdentityAuthenticator::wrap(\n        acme_api_identity,\n        acme_api_authenticator,\n    )",
+			"acme_api_api::providers::caller_authenticator(&acme_api_caller_providers, acme_api_authenticator);",
+			"IdentityAuthenticator::wrap(acme_api_identity, acme_api_authenticator)",
 		} {
 			if !strings.Contains(src, want) {
 				t.Errorf("embedded lib.rs missing %q:\n%s", want, src)

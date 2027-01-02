@@ -86,11 +86,7 @@ func TestRustBehaviorOperationsStampTheRow(t *testing.T) {
 		if strings.Contains(string(got), `"Shipment" =>`) {
 			t.Errorf("src/behaviors.rs (sqlite=%v) stamps Shipment, which keeps no audit field", sqlite)
 		}
-		if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
-			if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", source).CombinedOutput(); err != nil {
-				t.Errorf("rustfmt lays out src/behaviors.rs (sqlite=%v) otherwise: %v\n%s", sqlite, err, diff)
-			}
-		}
+		checkGeneratedModule(t, source)
 	}
 }
 
@@ -301,11 +297,7 @@ func TestRustBehaviorWorkersStampTheRow(t *testing.T) {
 				t.Errorf("src/behaviors.rs (sqlite=%v) does not contain %q", sqlite, text)
 			}
 		}
-		if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
-			if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", source).CombinedOutput(); err != nil {
-				t.Errorf("rustfmt lays out src/behaviors.rs (sqlite=%v) otherwise: %v\n%s", sqlite, err, diff)
-			}
-		}
+		checkGeneratedModule(t, source)
 	}
 }
 

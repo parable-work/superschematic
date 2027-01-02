@@ -149,7 +149,20 @@ func TestRustEntrypointGolden(t *testing.T) {
 		t.Errorf("server output = %q, want %q", got, want)
 	}
 	f.build(t, repoRoot, rustFakePaths(repoRoot), rustMergedStack)
-	compareGoldens(t, rustGoldenRoot, rustGenerated(repoRoot))
+	generated := rustGenerated(repoRoot)
+	for name, path := range generated {
+		if !strings.HasSuffix(name, filepath.FromSlash(servergen.RustMainFile)) {
+			continue
+		}
+		main, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(main), "#![cfg_attr(rustfmt, rustfmt::skip)]") {
+			t.Errorf("generated %s has no crate-level rustfmt guard", name)
+		}
+	}
+	compareGoldens(t, rustGoldenRoot, generated)
 	if _, err := os.Stat(filepath.Join(servergen.ServerDir(out, rustStack, "rs-orders"), servergen.MainFile)); err != nil {
 		t.Errorf("rs-orders has no Go entrypoint: %v", err)
 	}

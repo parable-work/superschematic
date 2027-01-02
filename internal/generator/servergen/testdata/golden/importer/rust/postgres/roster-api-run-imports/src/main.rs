@@ -31,11 +31,14 @@
 //! output root's `impl/<service>`, the mirror this crate builds against
 //! (section 8.6): schemas-roster-api-implementation, at rust/roster-api
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use superschematic_http_runtime::bucket::{self, Bucket};
+use superschematic_http_runtime::entrypoint;
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::postgres::{self, Pool};
 use superschematic_http_runtime::stackconfig::{self, Database};
@@ -66,34 +69,21 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
+    let defaults = Defaults {
         stack: STACK,
         kind: logging::WORKER,
         name: NAME,
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{NAME}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
     };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "worker failed");
-            ExitCode::FAILURE
-        }
-    }
+    telemetry::main(defaults, entrypoint::with_cleanup(run)).await
 }
 
 /// Builds the worker from the environment and claims and handles messages
 /// until SIGTERM or SIGINT, then stops within the grace. A second signal
 /// ends the process at once.
-async fn run() -> Result<(), Failure> {
+async fn run(cleanup: &mut entrypoint::Cleanup) -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
+    // Wait for enqueues' wake requests even if the worker or job fails (D145).
+    cleanup.after(wake::settled());
     let roster_api_config = configure("roster-api", roster_api_api::config::load_env_config())?;
 
     // One pool per database, which connects when it is first used.
@@ -121,17 +111,10 @@ async fn run() -> Result<(), Failure> {
         .await
         .map_err(|err| format!("implementation of roster-api: {err}"))?;
     // Its importers settle the lines of each part of an import (#820).
-    let roster_api_imports =
-        roster_api_api::importers::importers(&roster_api_deps, &roster_api_handlers)
-            .map_err(|err| format!("importers of roster-api: {err}"))?;
+    let roster_api_imports = roster_api_api::importers::importers(&roster_api_deps, &roster_api_handlers)
+        .map_err(|err| format!("importers of roster-api: {err}"))?;
     let concurrency = worker::concurrency_from_env(CONCURRENCY)?;
-    tracing::info!(
-        api = "roster-api",
-        class = "RunImports",
-        queue = "RosterImportWork",
-        concurrency,
-        "worker started"
-    );
+    tracing::info!(api = "roster-api", class = "RunImports", queue = "RosterImportWork", concurrency, "worker started");
     // In drain mode, which the platform sets (WORKER_MODE), the worker
     // takes a slot of its queue and exits once the queue is empty (D145).
     let drain = worker::drain_from_env()?;
@@ -142,11 +125,7 @@ async fn run() -> Result<(), Failure> {
         prune_every: worker::DEFAULT_PRUNE_EVERY,
         drain,
     };
-    let worked = roster_api_imports.run(options, shutdown).await;
-    // The wakes its handlers' enqueues sent are answered before it ends
-    // (D145).
-    wake::settled().await;
-    worked?;
+    roster_api_imports.run(options, shutdown).await?;
     Ok(())
 }
 

@@ -48,6 +48,8 @@
 //!
 //! - fixture-timers-api: schemas-fixture-timers-api-implementation
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 // What the binary carries is data, whose lines are as long as the paths
 // it names.
 #[rustfmt::skip]
@@ -350,7 +352,11 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
 
     // Before any request is served, each file goes to the model the
     // carried plans end at (D116).
-    migrate_file(&data, "fixture-timers-db", FIXTURE_TIMERS_DB_FILE)?;
+    migrate_file(
+        &data,
+        "fixture-timers-db",
+        FIXTURE_TIMERS_DB_FILE,
+    )?;
 
     // What the environment binds, where the process's environment says
     // nothing, and each database field's file.
@@ -366,10 +372,7 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
     );
 
     // Each API's configuration, from the environment.
-    let fixture_timers_api_config = configure(
-        "fixture-timers-api",
-        fixture_timers_api_api::config::load_env_config(),
-    )?;
+    let fixture_timers_api_config = configure("fixture-timers-api", fixture_timers_api_api::config::load_env_config())?;
 
     // One open file per database, shared by every API on it: a write
     // waits its turn on the file's one writing connection.
@@ -390,12 +393,8 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
     let fixture_timers_api_handlers = fixture_timers_api_impl::create(fixture_timers_api_deps)
         .await
         .map_err(|err| format!("implementation of fixture-timers-api: {err}"))?;
-    let fixture_timers_api_implementations = fixture_timers_api_api::Implementations::new(
-        fixture_timers_api_handlers,
-        fixture_timers_db_pool.clone(),
-    );
-    let fixture_timers_api_router =
-        fixture_timers_api_api::Api::new(fixture_timers_api_implementations);
+    let fixture_timers_api_implementations = fixture_timers_api_api::Implementations::new(fixture_timers_api_handlers, fixture_timers_db_pool.clone());
+    let fixture_timers_api_router = fixture_timers_api_api::Api::new(fixture_timers_api_implementations);
     hold(&apis.fixture_timers_api, Some(fixture_timers_api_router));
 
     // Worker fixture-timers-api-ticket-timers: TicketTimers of

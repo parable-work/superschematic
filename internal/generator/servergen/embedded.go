@@ -350,20 +350,14 @@ func (w *EmbeddedWorker) WorkerLet() string {
 	return rustLetCall(w.Var, "Worker::new", "", rustString(w.Name), w.Queues, "&"+w.Store.Var, fmt.Sprint(w.Concurrency), fmt.Sprint(w.GraceSeconds))
 }
 
-// Signature is the first line, or lines, of the function that builds a
-// @worker's queues, as rustfmt lays them out.
+// Signature declares the function that builds a @worker's queues.
 func (w *EmbeddedWorker) Signature() string {
-	param := "workers: Arc<dyn " + w.API.Alias + "::Workers>"
-	ret := ") -> Result<SqliteWorker, Failure> {"
-	if line := "fn " + w.Func + "(" + param + ret; len(line) <= rustWidth {
-		return line
-	}
-	return "fn " + w.Func + "(\n    " + param + ",\n" + ret
+	return "fn " + w.Func + "(workers: Arc<dyn " + w.API.Alias + "::Workers>) -> Result<SqliteWorker, Failure> {"
 }
 
 // DefinitionLet is the statement that parses the queue's descriptor.
 func (w *EmbeddedWorker) DefinitionLet() string {
-	return rustLetChain("definition", "QueueDefinition::parse("+w.Descriptor+")", `map_err(|err| format!("queue `+w.Queue+" of "+w.Store.Service+`: {err}"))?`)
+	return rustLet("definition", "QueueDefinition::parse("+w.Descriptor+")", `map_err(|err| format!("queue `+w.Queue+" of "+w.Store.Service+`: {err}"))?`)
 }
 
 // APIWiring uses the binary's in-process clients and service credentials.
@@ -378,18 +372,13 @@ func (a *EmbeddedAPI) WorkerWiring() rustAPIWiring {
 	return w
 }
 
-// ProvidersInit uses the binary's imported Arc and wraps long initializers.
+// ProvidersInit builds the binary's providers from its config.
 func (a *EmbeddedAPI) ProvidersInit() string {
-	service, config := rustString(a.Service), a.Alias+"::providers::from_config(&"+a.Config+")"
-	init := "Arc::new(configure(" + service + ", " + config + ")?)"
-	if len("        providers: "+init+",") <= rustWidth {
-		return init
-	}
-	return "Arc::new(configure(\n            " + service + ",\n            " + config + ",\n        )?)"
+	return "Arc::new(configure(" + rustString(a.Service) + ", " + a.Alias + "::providers::from_config(&" + a.Config + "))?)"
 }
 
 // EmbeddedLet is the expression open returns: the binary's APIs, and its
-// workers when it has any, as rustfmt lays the struct out.
+// workers when it has any.
 func (c *EmbeddedCrate) EmbeddedLet() string {
 	var fields []string
 	fields = append(fields, "apis")
@@ -398,12 +387,7 @@ func (c *EmbeddedCrate) EmbeddedLet() string {
 		for i, w := range c.Workers {
 			vars[i] = w.Var
 		}
-		const indent = "        "
-		list := "workers: vec![" + strings.Join(vars, ", ") + "]"
-		if len(strings.Join(vars, ", "))+len("vec![]") > rustChainWidth || len(indent+list+",") > rustWidth {
-			list = "workers: vec![\n" + indent + "    " + strings.Join(vars, ",\n"+indent+"    ") + ",\n" + indent + "]"
-		}
-		fields = append(fields, list)
+		fields = append(fields, "workers: vec!["+strings.Join(vars, ", ")+"]")
 	}
 	if c.HasSQLiteSubscriptions() {
 		var hubs, bridges []string
@@ -502,19 +486,14 @@ func (d *EmbeddedDirectory) OpenLet() string {
 	return rustLetCall(d.Var, "open_bucket", "?", rustString(d.Service), rustString(d.Field), "&"+d.From)
 }
 
-// OpenLet is the statement that instantiates the store in the binary, laid out
-// as rustfmt lays it out.
+// OpenLet instantiates the binary's memory store.
 func (m *EmbeddedMemoryStore) OpenLet() string {
 	ctor := "InProcessMemoryStore"
 	if m.Disabled {
 		ctor = "DisabledMemoryStore"
 	}
 	rhs := "Arc::new(" + ctor + "::new(" + rustString(m.Service) + "))"
-	lhs := "    let " + m.Var + ": Arc<dyn MemoryStore> ="
-	if line := lhs + " " + rhs + ";"; len(line) <= rustWidth {
-		return line
-	}
-	return lhs + "\n        " + rhs + ";"
+	return rustLet(m.Var+": Arc<dyn MemoryStore>", rhs)
 }
 
 // PlanEmbedded plans the crate of an environment's one binary. It refuses
@@ -940,8 +919,7 @@ func (c *EmbeddedCrate) QueueWorkers() []*EmbeddedWorker {
 // OpensFiles reports whether an API of the binary is on a database.
 func (c *EmbeddedCrate) OpensFiles() bool { return len(c.Files) > 0 }
 
-// LibUses are the library's use declarations of the HTTP runtime, in the
-// order rustfmt sorts them.
+// LibUses are the library's use declarations of the HTTP runtime.
 func (c *EmbeddedCrate) LibUses() []string {
 	runtime := c.Runtime()
 	// The bucket module, whose open opens each bucket's directory (#1088).
@@ -953,12 +931,12 @@ func (c *EmbeddedCrate) LibUses() []string {
 		if c.AnyIdentityTenancy() {
 			identity = append(identity, "StoreTenantHostLookup", "StoreTenantKeyLookup")
 		}
-		uses = append(uses, rustutil.UseLine(runtime+"::identity", identity))
+		uses = append(uses, rustutil.Use(runtime+"::identity", identity))
 	}
 	if c.Calls() {
 		uses = append(uses, "use "+runtime+"::in_process;")
 	}
-	uses = append(uses, rustutil.UseLine(runtime+"::logging", []string{"self", "tracing"}))
+	uses = append(uses, rustutil.Use(runtime+"::logging", []string{"self", "tracing"}))
 	var mcpUses []string
 	if slices.ContainsFunc(c.Wired, func(a *EmbeddedAPI) bool { return a.MCPConfirmationKey != "" }) {
 		mcpUses = append(mcpUses, "EndpointOptions")
@@ -970,7 +948,7 @@ func (c *EmbeddedCrate) LibUses() []string {
 		mcpUses = append(mcpUses, "MCP_MAX_BODY_BYTES", "MCP_PATH")
 	}
 	if len(mcpUses) > 0 {
-		uses = append(uses, rustutil.UseLine(runtime+"::mcp", mcpUses))
+		uses = append(uses, rustutil.Use(runtime+"::mcp", mcpUses))
 	}
 	if len(c.MemoryStoreEntries) > 0 {
 		var msUses []string
@@ -981,7 +959,7 @@ func (c *EmbeddedCrate) LibUses() []string {
 			msUses = append(msUses, "InProcessMemoryStore")
 		}
 		msUses = append(msUses, "MemoryStore")
-		uses = append(uses, rustutil.UseLine(runtime+"::memorystore", msUses))
+		uses = append(uses, rustutil.Use(runtime+"::memorystore", msUses))
 	}
 	if c.AnySQLiteDBTenantLookup() {
 		uses = append(uses, "use "+runtime+"::orm;")
@@ -996,7 +974,6 @@ func (c *EmbeddedCrate) LibUses() []string {
 	if c.Calls() {
 		stackconfig = append(stackconfig, "Service")
 	}
-	// rustfmt sorts a constant after the types.
 	if c.Loopbacks() {
 		stackconfig = append(stackconfig, "SERVICE_AUTHORIZATION_HEADER")
 	}
@@ -1011,13 +988,13 @@ func (c *EmbeddedCrate) LibUses() []string {
 		uses = append(uses, "use "+runtime+"::stackconfig::{"+strings.Join(stackconfig, ", ")+"};")
 	}
 	if len(c.Workers) > 0 {
-		uses = append(uses, rustutil.UseLine(runtime+"::worker", []string{"self", "DrainOptions", "Drained", "SqliteWorker", "Wake"}))
+		uses = append(uses, rustutil.Use(runtime+"::worker", []string{"self", "DrainOptions", "Drained", "SqliteWorker", "Wake"}))
 	}
 	if c.HasSQLiteSubscriptions() {
-		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", []string{"spawn_sqlite_subscription_bridge", "SqliteSubscriptionBridge", "SubscriptionHub"}))
+		uses = append(uses, rustutil.Use(runtime+"::subscribe", []string{"spawn_sqlite_subscription_bridge", "SqliteSubscriptionBridge", "SubscriptionHub"}))
 	}
 	if c.AnySQLiteDBTenantLookup() {
-		uses = append(uses, rustutil.UseLine(runtime+"::tenancy", []string{"self", "TenantError", "TenantHostLookup", "TenantKeyLookup"}))
+		uses = append(uses, rustutil.Use(runtime+"::tenancy", []string{"self", "TenantError", "TenantHostLookup", "TenantKeyLookup"}))
 	}
 	var root []string
 	if slices.ContainsFunc(c.Workers, func(w *EmbeddedWorker) bool { return w.Func != "" }) {
@@ -1046,13 +1023,12 @@ func (c *EmbeddedCrate) LibUses() []string {
 		root = append(root, "Shutdown")
 	}
 	root = append(root, "DEFAULT_BODY_LIMIT")
-	uses = append(uses, rustutil.UseLine(runtime, root))
+	uses = append(uses, rustutil.Use(runtime, root))
 	return uses
 }
 
 // CrateUses are the library's use declarations of the API crates, their
-// implementations and the SDKs of the APIs called, in the order rustfmt
-// sorts them.
+// implementations and the SDKs of the APIs called.
 func (c *EmbeddedCrate) CrateUses() []string {
 	var uses []string
 	for _, a := range c.Wired {
@@ -1065,17 +1041,9 @@ func (c *EmbeddedCrate) CrateUses() []string {
 	return slices.Compact(uses)
 }
 
-// rustCallStatement is the statement `fn(args...)suffix;` inside a
-// function body, indented four spaces, as rustfmt lays it out: on one line
-// when the arguments take rustCallWidth columns at most and the line
-// fits, and each argument on a line of its own otherwise.
+// rustCallStatement emits a call in a function body.
 func rustCallStatement(fn, suffix string, args ...string) string {
-	const indent = "    "
-	list := strings.Join(args, ", ")
-	if line := indent + fn + "(" + list + ")" + suffix + ";"; len(list) <= rustCallWidth && len(line) <= rustWidth {
-		return line
-	}
-	return indent + fn + "(\n" + indent + indent + strings.Join(args, ",\n"+indent+indent) + ",\n" + indent + ")" + suffix + ";"
+	return rustutil.Call("    ", fn, args, suffix+";")
 }
 
 // MigrateCall is the statement that migrates the database's file.

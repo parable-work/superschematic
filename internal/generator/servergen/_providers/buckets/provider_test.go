@@ -1,9 +1,4 @@
-package main
-
-// This test is copied into the entrypoint module of a server whose APIs
-// list a bucket, beside the buckets.go the build wrote, by
-// TestBucketsReachTheEmulator, which runs fake-gcs-server and sets the
-// derived variables of a bucket connection to it in the environment (D54).
+package buckets
 
 import (
 	"bytes"
@@ -13,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -27,6 +23,9 @@ import (
 // the emulator open a bucket that puts, gets, lists a page at a time and
 // deletes objects, and signs URLs the emulator takes a PUT and a GET at.
 func TestBucketOnTheEmulator(t *testing.T) {
+	if os.Getenv("SHOP_MEDIA_BUCKET_ENDPOINT") == "" {
+		t.Skip("requires the GCS emulator run by TestBucketsReachTheEmulator")
+	}
 	ctx := context.Background()
 	conn, err := stackconfig.LoadBucket("SHOP_MEDIA_BUCKET")
 	if err != nil {
@@ -40,11 +39,11 @@ func TestBucketOnTheEmulator(t *testing.T) {
 	if created.StatusCode != http.StatusOK && created.StatusCode != http.StatusConflict {
 		t.Fatalf("create the bucket: %s", created.Status)
 	}
-	b, err := openBucket(ctx, "SHOP_MEDIA_BUCKET", conn)
+	b, err := Open(ctx, "SHOP_MEDIA_BUCKET", conn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeBuckets()
+	defer Close()
 	if b.Name() != conn.Name {
 		t.Errorf("Name = %s, want %s", b.Name(), conn.Name)
 	}
@@ -178,7 +177,7 @@ func TestBucketOnTheEmulator(t *testing.T) {
 
 	// A content bucket over it, as Deps holds one for a Bucket service
 	// whose config says contentAddressed: the same bytes are one object.
-	content := contentBucket(b, 64)
+	content := bucket.NewContent(b, 64)
 	hello, err := content.Put(ctx, strings.NewReader("hello"), bucket.ContentPutOptions{ContentType: "text/plain"})
 	const helloHash = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
 	if err != nil || hello != (bucket.ContentObject{Hash: helloHash, Size: 5, Created: true}) {
@@ -257,11 +256,11 @@ func TestPutIfAbsentFindsATakenObjectPastAChunk(t *testing.T) {
 		}
 	}))
 	defer gcs.Close()
-	b, err := openBucket(ctx, "SHOP_MEDIA_BUCKET", stackconfig.Bucket{Name: "media", Endpoint: gcs.URL})
+	b, err := Open(ctx, "SHOP_MEDIA_BUCKET", stackconfig.Bucket{Name: "media", Endpoint: gcs.URL})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer closeBuckets()
+	defer Close()
 	put, err := b.Put(ctx, "large.bin", bytes.NewReader(bytes.Repeat([]byte("y"), 17<<20)), bucket.PutOptions{IfAbsent: true})
 	if err != nil || put.Created || put.Name != "large.bin" || put.Size != 17<<20 {
 		t.Fatalf("a large Put of a taken name = %+v, %v, want the object that was there", put, err)
@@ -271,13 +270,13 @@ func TestPutIfAbsentFindsATakenObjectPastAChunk(t *testing.T) {
 	}
 }
 
-// TestBucketOnALocalDirectory: openBucket opens a connection on another
+// TestBucketOnALocalDirectory: Open opens a connection on another
 // provider through the HTTP runtime's bucket.Open, here a local directory,
 // under its prefix (#1088).
 func TestBucketOnALocalDirectory(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
-	b, err := openBucket(ctx, "SHOP_MEDIA_BUCKET", stackconfig.Bucket{Name: "media", Provider: stackconfig.BucketLocal, Root: root, Prefix: "shop/"})
+	b, err := Open(ctx, "SHOP_MEDIA_BUCKET", stackconfig.Bucket{Name: "media", Provider: stackconfig.BucketLocal, Root: root, Prefix: "shop/"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -296,7 +295,7 @@ func TestBucketOnALocalDirectory(t *testing.T) {
 	if data, _ := io.ReadAll(r); string(data) != "x" {
 		t.Errorf("Get = %q", data)
 	}
-	if _, err := openBucket(ctx, "SHOP_MEDIA_BUCKET", stackconfig.Bucket{Name: "media", Provider: stackconfig.BucketLocal}); err == nil || !strings.HasPrefix(err.Error(), "SHOP_MEDIA_BUCKET: ") {
+	if _, err := Open(ctx, "SHOP_MEDIA_BUCKET", stackconfig.Bucket{Name: "media", Provider: stackconfig.BucketLocal}); err == nil || !strings.HasPrefix(err.Error(), "SHOP_MEDIA_BUCKET: ") {
 		t.Errorf("a local connection without a root opened: %v", err)
 	}
 }

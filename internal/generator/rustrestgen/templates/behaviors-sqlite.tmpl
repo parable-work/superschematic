@@ -118,36 +118,21 @@ impl From<orm::Error> for Failure {
         .db
         .write_async(move |connection| {
             {{- if .BehaviorsHeld }}
+            reach(
+                connection,
+                access{{ if .BehaviorLevels }}.clone(){{ end }},
+                {{- if .HasTenancy }}
+                tenant{{ if .BehaviorLevels }}.clone(){{ end }},
+                {{- end }}
+                &type_name,
+                &key,
+                &use_id,
+                &operation,
+            )?;
             {{- if .BehaviorLevels }}
-            {{- if .HasTenancy }}
-            reach(
-                connection,
-                access.clone(),
-                tenant.clone(),
-                &type_name,
-                &key,
-                &use_id,
-                &operation,
-            )?;
-            {{- else }}
-            reach(
-                connection,
-                access.clone(),
-                &type_name,
-                &key,
-                &use_id,
-                &operation,
-            )?;
-            {{- end }}
             if let Some(change) = proposed(&type_name, &use_id, &operation, &params) {
                 require_change(connection, access, {{ if .HasTenancy }}tenant, {{ end }}sharer, &type_name, &key, change)?;
             }
-            {{- else if .HasTenancy }}
-            reach(
-                connection, access, tenant, &type_name, &key, &use_id, &operation,
-            )?;
-            {{- else }}
-            reach(connection, access, &type_name, &key, &use_id, &operation)?;
             {{- end }}
             {{- end }}
             {{- if not (or .HasTenancy .BehaviorsHeld) }}

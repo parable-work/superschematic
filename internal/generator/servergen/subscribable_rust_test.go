@@ -297,8 +297,15 @@ func TestRustServerSharesSubscriptionsThroughAMemoryStore(t *testing.T) {
 		if open, attach := strings.Index(mainRS, "let shop_cache_store ="), strings.Index(mainRS, "= attach_memory_store_subscriptions("); open < 0 || attach < open {
 			t.Errorf("main.rs attaches the hub before it opens the store:\n%s", mainRS)
 		}
-		if detach, closeStore := strings.Index(mainRS, "shop_db_subscriptions_bridge.close().await;"), strings.Index(mainRS, "shop_cache_store.close().await;"); detach < 0 || closeStore < detach {
-			t.Errorf("main.rs closes the store before the bridge:\n%s", mainRS)
+		for _, want := range []string{
+			"entrypoint::with_cleanup(run)",
+			"cleanup.store(&shop_cache_store);",
+			"cleanup.store(&shop_sessions_store);",
+			"cleanup.after(async move {\n        shop_db_subscriptions_bridge.close().await;",
+		} {
+			if !strings.Contains(mainRS, want) {
+				t.Errorf("main.rs (sqlite %v) missing cleanup %q:\n%s", sqlite, want, mainRS)
+			}
 		}
 	}
 	routes, rustAPI, cfg := subscribableRustAPIFixture(t, false)

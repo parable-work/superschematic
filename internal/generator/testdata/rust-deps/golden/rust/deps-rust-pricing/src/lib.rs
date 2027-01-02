@@ -43,9 +43,7 @@ pub struct Quotes {
 #[async_trait]
 impl QuotesImplementation for Quotes {
     async fn price_feed(&self, _ctx: RequestContext) -> Result<bool, ApiError> {
-        Err(ApiError::not_implemented(
-            "quotes.price_feed is not implemented",
-        ))
+        Err(ApiError::not_implemented("quotes.price_feed is not implemented"))
     }
 
     async fn get_quote(
@@ -53,9 +51,7 @@ impl QuotesImplementation for Quotes {
         _ctx: RequestContext,
         _args: QuotesGetQuoteArgs,
     ) -> Result<types::Quote, ApiError> {
-        Err(ApiError::not_implemented(
-            "quotes.get_quote is not implemented",
-        ))
+        Err(ApiError::not_implemented("quotes.get_quote is not implemented"))
     }
 }
 

@@ -103,7 +103,15 @@ func TestGoServerTenancyIdentityAndRedisPrefixable(t *testing.T) {
 	if _, err := parser.ParseFile(token.NewFileSet(), memPath, memSrc, 0); err != nil {
 		t.Fatalf("generated memorystores.go syntax error: %v\n%s", err, memSrc)
 	}
-	collapsedMem := strings.Join(strings.Fields(memSrc), " ")
+	if !strings.Contains(memSrc, `"`+s.Module+`/internal/redisstore"`) {
+		t.Fatalf("memorystores.go does not use the generated provider:\n%s", memSrc)
+	}
+	provider := filepath.Join(in.Dir, "internal", "redisstore")
+	prefix, err := os.ReadFile(filepath.Join(provider, "prefix.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	collapsedMem := strings.Join(strings.Fields(string(prefix)), " ")
 	for _, want := range []string{
 		`_ memorystore.Prefixable = (*redisStore)(nil)`,
 		`func (s *redisStore) WithPrefix(prefix string) memorystore.Store`,
@@ -115,7 +123,7 @@ func TestGoServerTenancyIdentityAndRedisPrefixable(t *testing.T) {
 		`func (p *prefixedRedisStore) Members(ctx context.Context, ref memorystore.Ref, maxMembers int) ([]string, error) { return p.base.setMembers(ctx, p.prefix, ref, maxMembers) }`,
 	} {
 		if !strings.Contains(collapsedMem, want) {
-			t.Errorf("memorystores.go missing %q:\n%s", want, memSrc)
+			t.Errorf("redisstore/prefix.go missing %q:\n%s", want, prefix)
 		}
 	}
 
@@ -127,6 +135,9 @@ func TestGoServerTenancyIdentityAndRedisPrefixable(t *testing.T) {
 	paths := testpaths.Local(t)
 	checkDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(checkDir, "memorystores.go"), memBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.CopyFS(filepath.Join(checkDir, "internal", "redisstore"), os.DirFS(provider)); err != nil {
 		t.Fatal(err)
 	}
 	relHTTP, err := filepath.Rel(checkDir, paths.HTTPRuntimeGo)
@@ -149,7 +160,7 @@ func TestGoServerTenancyIdentityAndRedisPrefixable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	goMod := "module example.com/test/memorystoreprefix\n\n" +
+	goMod := "module " + s.Module + "\n\n" +
 		"go " + servergen.GoVersion + "\n\n" +
 		"require (\n" +
 		"\tgithub.com/parable-work/superschematic/runtime/http/go " + servergen.ZeroVersion + "\n" +
@@ -166,56 +177,13 @@ func TestGoServerTenancyIdentityAndRedisPrefixable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(checkDir, "go.mod"), []byte(goMod), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	unitTest := `package main
-
-import (
-	"context"
-	"errors"
-	"testing"
-
-	"github.com/parable-work/superschematic/runtime/http/go/memorystore"
-	"github.com/parable-work/superschematic/runtime/http/go/tenancy"
-)
-
-func TestRedisStoreWithPrefixIsolation(t *testing.T) {
-	base := &redisStore{prefix: "cache"}
-	tcAlpha := tenancy.NewForTest("tenant-alpha", "alpha.example.test")
-	scoped, err := memorystore.ForTenant(base, tcAlpha)
-	if err != nil {
-		t.Fatalf("ForTenant: %v", err)
-	}
-	if _, ok := scoped.(*prefixedRedisStore); !ok {
-		t.Fatalf("expected *prefixedRedisStore from Prefixable fast path, got %T", scoped)
-	}
-	if got := scoped.Name(); got != "cache@tenant-alpha" {
-		t.Fatalf("scoped.Name() = %q, want %q", got, "cache@tenant-alpha")
-	}
-	ref := memorystore.Ref{Declaration: "rate", Name: "rate:k"}
-	if got := memorystore.FullName(scoped.Name(), ref); got != "cache@tenant-alpha:rate:k" {
-		t.Fatalf("FullName = %q, want %q", got, "cache@tenant-alpha:rate:k")
-	}
-	// Closing a tenant view must not close the shared base store.
-	if err := scoped.Close(); err != nil {
-		t.Fatalf("scoped.Close: %v", err)
-	}
-	if base.closed.Load() {
-		t.Fatalf("closing tenant view closed the shared redisStore")
-	}
-	// ForContext must fail closed without a tenant in context.
-	if _, err := memorystore.ForContext(context.Background(), base); !errors.Is(err, memorystore.ErrInvalidTenant) {
-		t.Fatalf("ForContext without tenant = %v, want ErrInvalidTenant", err)
-	}
-}
-`
-	if err := os.WriteFile(filepath.Join(checkDir, "prefix_test.go"), []byte(unitTest), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	copyProviderTest(t, checkDir, "redisstore", "prefix_test.go")
 	tidy := exec.Command("go", "mod", "tidy")
 	tidy.Dir = checkDir
 	if out, err := tidy.CombinedOutput(); err != nil {
 		t.Fatalf("go mod tidy failed: %v\n%s", err, out)
 	}
-	runTest := exec.Command("go", "test", "-v", "-count=1", ".")
+	runTest := exec.Command("go", "test", "-v", "-count=1", "./...")
 	runTest.Dir = checkDir
 	if out, err := runTest.CombinedOutput(); err != nil {
 		t.Fatalf("generated memorystores.go WithPrefix test failed: %v\n%s", err, out)

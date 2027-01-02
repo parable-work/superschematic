@@ -34,6 +34,7 @@ import { createLogger, type Database } from '@superschematic/http-runtime';
 import { connectPostgres } from '@superschematic/http-runtime/postgres';
 import { deriverFromEnv, runDeriver, type DerivationAnswer, type DerivationItem, type DerivedTable } from '@superschematic/http-runtime/deriver';
 import { workerConcurrency } from '@superschematic/http-runtime/worker';
+import { runProcess, type ProcessContext } from '@superschematic/http-runtime/entrypoint';
 import { startTelemetry } from '@superschematic/http-runtime/telemetry';
 import type { Pool } from 'pg';
 import * as derivedTsApiApi from '@schemas/derived-ts-api-api';
@@ -42,21 +43,16 @@ import { createOrm as createFixtureDerivedProvenanceDbOrm } from '@schemas/fixtu
 
 const logger = createLogger({ stack: 'derived-ts-stack', deriver: 'derived-ts-api-triage-tickets' });
 
-/**
- * Builds the deriver from the environment and fills its fields until signal
- * aborts, when SIGTERM or SIGINT arrives. Each pool it opens goes in pools,
- * which main ends, and so does its telemetry, which main flushes.
- */
-async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Promise<void> {
-  // Trace export, on when the environment names an OTLP endpoint (D67); main
-  // flushes the spans as it ends the pools.
+/** Build dependencies from the environment and run until interrupted or complete. */
+async function run({ signal, resources }: ProcessContext): Promise<void> {
+  // Flush telemetry last, even when setting up a later resource fails (D67).
   const telemetry = startTelemetry({ service: 'derived-ts-api-triage-tickets', stack: 'derived-ts-stack', kind: 'deriver', logger });
-  pools.push({ end: () => telemetry.shutdown() });
+  resources.defer(() => telemetry.shutdown());
   const derivedTsApiConfig = configure('derived-ts-api', () => derivedTsApiApi.loadEnvConfig());
 
-  // One pool per database, which connects when it is first used.
+  // Share each connection or SQLite file across the APIs that use it.
   const fixtureDerivedProvenanceDbPool = await connect('fixture-derived-provenance-db', 'FIXTURE_DERIVED_PROVENANCE_DB_DATABASE', derivedTsApiConfig.FIXTURE_DERIVED_PROVENANCE_DB_DATABASE);
-  pools.push(fixtureDerivedProvenanceDbPool);
+  resources.defer(() => fixtureDerivedProvenanceDbPool.end());
 
   // derived-ts-api: its derivers, built from its Deps.
   const derivedTsApiDeps: derivedTsApiApi.Deps = {
@@ -120,38 +116,6 @@ function answer(
   return { failure: { class: 'unknown', message: `deriver TriageTickets has no method for ${table}.${item.field}` } };
 }
 
-/** The exit status of a process a signal ends at once: 128 and its number. */
-const exitCodes: Readonly<Record<string, number>> = { SIGINT: 130, SIGTERM: 143 };
-
-/**
- * Runs the deriver until it ends or SIGTERM or SIGINT stops it, then ends
- * the pools. A second signal exits at once.
- */
-function main(): void {
-  const stop = new AbortController();
-  let stopping = false;
-  const onSignal = (signal: string): void => {
-    if (stopping) process.exit(exitCodes[signal] ?? 1);
-    stopping = true;
-    stop.abort(new Error(`${signal} stopped the deriver`));
-  };
-  process.on('SIGTERM', () => onSignal('SIGTERM'));
-  process.on('SIGINT', () => onSignal('SIGINT'));
-  const pools: { end(): Promise<void> }[] = [];
-  const end = (code: number): void => {
-    void Promise.allSettled(pools.map(pool => pool.end())).then(() => process.exit(code));
-  };
-  run(stop.signal, pools).then(
-    () => {
-      end(0);
-    },
-    (error: unknown) => {
-      logger.error('deriver failed', { error });
-      end(1);
-    }
-  );
-}
-
 /** Loads an API's configuration, naming the API when it fails. */
 function configure<T>(api: string, load: () => T): T {
   try {
@@ -192,4 +156,4 @@ async function connect(service: string, field: string, db: Database): Promise<Po
   }
 }
 
-main();
+void runProcess({ kind: 'deriver', logger, run });

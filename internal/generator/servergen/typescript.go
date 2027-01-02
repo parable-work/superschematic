@@ -1210,7 +1210,7 @@ var tsReserved = []string{
 	"server", "stopping", "shutdown", "port", "process", "openBucket", "contentBucket",
 	"parseIdentityConfigJSON", "postgresIdentityStore", "sqlDatabaseIdentityStore", "d1IdentityStore", "IdentityConfig", "identityConfig",
 	"loadCors", "corsHandler", "corsMethods", "matchOperations", "handle",
-	"run", "jobs", "workers", "queue", "stop", "signal", "started", "concurrency", "pools",
+	"runProcess", "serveBun", "resources", "ProcessContext", "run", "jobs", "workers", "queue", "stop", "signal", "started", "concurrency", "pools",
 	"postgresQueue", "runWorker", "workerConcurrency", "loopbackServiceAuth", "Loopback",
 	"openSqlite", "sqliteFile", "SqliteDatabase", "pingSqlDatabase", "openDatabase", "DatabaseConnection",
 	"d1Database", "SqlDatabase", "unavailable",
@@ -2268,7 +2268,7 @@ func (s *TypeScriptServer) RuntimeImports() []string {
 		out = append(out, "behaviorSignalHook")
 	}
 	if s.HasMultiplexWebSocket() {
-		out = append(out, "multiplexWebSockets", "type MultiplexServerSocket", "type MultiplexSocketData")
+		out = append(out, "multiplexWebSockets")
 	}
 	if slices.ContainsFunc(s.APIs, func(a *TypeScriptAPI) bool { return a.Callers != "" }) {
 		out = append(out, "serviceAuthenticator")

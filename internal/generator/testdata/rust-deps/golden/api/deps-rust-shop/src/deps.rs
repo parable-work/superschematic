@@ -16,13 +16,8 @@
 use std::sync::Arc;
 
 use crate::config::EnvConfig;
-use crate::interfaces::{
-    CartsImplementation, Implementations, ProductsImplementation, StockImplementation,
-};
-use superschematic_http_runtime::{
-    bucket::Bucket, memorystore::MemoryStore, postgres::Pool, IdentityAuthenticator,
-    ServiceAuthenticator,
-};
+use crate::interfaces::{CartsImplementation, Implementations, ProductsImplementation, StockImplementation};
+use superschematic_http_runtime::{bucket::Bucket, memorystore::MemoryStore, postgres::Pool, IdentityAuthenticator, ServiceAuthenticator};
 
 /// What the implementation of deps-rust-shop is built from. The server's
 /// entrypoint fills it from the connections and clients the server shares

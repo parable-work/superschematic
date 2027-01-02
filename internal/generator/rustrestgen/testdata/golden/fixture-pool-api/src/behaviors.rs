@@ -34,17 +34,10 @@ use serde_json::{Map, Value};
 use superschematic_http_runtime::postgres::{tokio_postgres, Pool};
 use superschematic_http_runtime::queue::{PostgresQueue, QueueDefinition};
 use superschematic_http_runtime::worker::{Claimed, SelfCompleting};
-use superschematic_http_runtime::{
-    matched_permissions, wake, ApiError, Authenticator, BoxError, RequestContext,
-};
-use superschematic_rules_adapter::{
-    postgres, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, ExecuteOptions, Host,
-    Layout, Refusal,
-};
+use superschematic_http_runtime::{matched_permissions, wake, ApiError, Authenticator, BoxError, RequestContext};
+use superschematic_rules_adapter::{postgres, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, ExecuteOptions, Host, Layout, Refusal};
 
-use crate::database_types::{
-    AccountDeadline, AccountEvent, ACCOUNT_DEADLINE_QUEUE, ACCOUNT_EVENT_QUEUE,
-};
+use crate::database_types::{AccountDeadline, AccountEvent, ACCOUNT_DEADLINE_QUEUE, ACCOUNT_EVENT_QUEUE};
 
 /// The layout document of fixture-pool-db's tables that compose
 /// behaviors (internal/generator/behaviorlayout), as the Go ORM's RulesLayout
@@ -791,9 +784,7 @@ fn account_rechecks_caller() -> Caller {
 /// fixture-pool-db's AccountDeadline, on `pool`, a pool of fixture-pool-db:
 /// a queue whose handler, `run_account_rechecks_deadline`, completes each message
 /// itself, which `worker::run_worker` runs.
-pub fn account_rechecks_deadlines(
-    pool: &Pool,
-) -> Result<SelfCompleting<PostgresQueue<AccountDeadline>>, BoxError> {
+pub fn account_rechecks_deadlines(pool: &Pool) -> Result<SelfCompleting<PostgresQueue<AccountDeadline>>, BoxError> {
     let definition = QueueDefinition::parse(ACCOUNT_DEADLINE_QUEUE)?;
     let queue = PostgresQueue::new(pool.clone(), definition);
     Ok(SelfCompleting::new(queue))
@@ -807,10 +798,7 @@ pub fn account_rechecks_deadlines(
 /// again in a minute, each of which it logs; a refusal or a failure of the
 /// database rolls the transaction back and fails the message, which the
 /// queue retries after its backoff.
-pub async fn run_account_rechecks_deadline(
-    pool: &Pool,
-    claimed: Claimed<AccountDeadline>,
-) -> Result<(), BoxError> {
+pub async fn run_account_rechecks_deadline(pool: &Pool, claimed: Claimed<AccountDeadline>) -> Result<(), BoxError> {
     let deadline = deadline_of(&claimed.message)?;
     let claim = Claim {
         id: claimed.id.clone(),
@@ -826,8 +814,7 @@ pub async fn run_account_rechecks_deadline(
         &deadline,
         account_rechecks_caller(),
         Some(&claim),
-    )
-    .await?;
+    ).await?;
     tx.commit().await?;
     if !matches!(run, DeadlineRun::Ran(_)) {
         tracing::info!(
@@ -843,9 +830,7 @@ pub async fn run_account_rechecks_deadline(
 /// fixture-pool-db's AccountEvent, on `pool`, a pool of fixture-pool-db:
 /// a queue whose handler, `run_account_rechecks_event`, completes each message
 /// itself, which `worker::run_worker` runs.
-pub fn account_rechecks_events(
-    pool: &Pool,
-) -> Result<SelfCompleting<PostgresQueue<AccountEvent>>, BoxError> {
+pub fn account_rechecks_events(pool: &Pool) -> Result<SelfCompleting<PostgresQueue<AccountEvent>>, BoxError> {
     let definition = QueueDefinition::parse(ACCOUNT_EVENT_QUEUE)?;
     let queue = PostgresQueue::new(pool.clone(), definition);
     Ok(SelfCompleting::new(queue))
@@ -870,7 +855,12 @@ pub async fn run_account_rechecks_event(
     let mut client = pool.get().await?;
     let tx = client.transaction().await?;
     let host = host();
-    let spent = postgres::spend_event(&host, &*tx, "Account", Some(&claim)).await?;
+    let spent = postgres::spend_event(
+        &host,
+        &*tx,
+        "Account",
+        Some(&claim),
+    ).await?;
     if !spent.ran() {
         tracing::info!(
             message = claimed.id.as_str(),

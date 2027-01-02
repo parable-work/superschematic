@@ -62,9 +62,7 @@ func (o *APIOutput) BehaviorMatcher() bool {
 	return (o.HasAuth || o.Identity != nil) && len(o.BehaviorPermissions()) > 0
 }
 
-// BehaviorPermissionsConst is src/behaviors.rs's BEHAVIOR_PERMISSIONS, as
-// rustfmt lays it out: on one line when it fits in 100 columns, else an
-// element a line.
+// BehaviorPermissionsConst declares BEHAVIOR_PERMISSIONS in src/behaviors.rs.
 func (o *APIOutput) BehaviorPermissionsConst() string {
 	perms := o.BehaviorPermissions()
 	quoted := make([]string, len(perms))
@@ -72,10 +70,7 @@ func (o *APIOutput) BehaviorPermissionsConst() string {
 		quoted[i] = rustutil.Quote(perm)
 	}
 	const head = "const BEHAVIOR_PERMISSIONS: &[&str] = &["
-	if line := head + strings.Join(quoted, ", ") + "];"; len(line) <= 100 {
-		return line
-	}
-	return head + "\n    " + strings.Join(quoted, ",\n    ") + ",\n];"
+	return head + strings.Join(quoted, ", ") + "];"
 }
 
 // BehaviorStamp is what a behavior operation's write of a row of Type

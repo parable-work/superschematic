@@ -3,7 +3,6 @@ package rustrestgen
 import (
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
@@ -19,18 +18,10 @@ import (
 // TriageFile is the file of an API crate that serves its triage operations.
 const TriageFile = "triage.rs"
 
-// SettleCall renders the triage_routes::triage_settle_onto call as rustfmt lays it out.
+// SettleCall renders the triage_routes::triage_settle_onto call.
 func (t *TriageInfo) SettleCall() string {
 	args := []string{"inbound", "principal.as_ref()", rustString(t.Party), "&id", "&party", "&trust"}
-	joined := strings.Join(args, ", ")
-	call := "    triage_routes::triage_settle_onto(" + joined + ")"
-	if len(joined) <= 60 && len(call) <= 100 {
-		if len(call+".await") <= 100 {
-			return call + ".await"
-		}
-		return call + "\n        .await"
-	}
-	return rustCall("    ", "triage_routes::triage_settle_onto", args, ".await")
+	return rustutil.Call("    ", "triage_routes::triage_settle_onto", args, ".await")
 }
 
 // TriageInfo is one triage operation as the crate serves it.
@@ -111,7 +102,7 @@ func (o *APIOutput) TriageDatabase() string {
 }
 
 // TriageInterfacesUse is src/triage.rs's import of the triage routes' Args
-// structs, sorted and wrapped as rustfmt formats it.
+// structs.
 func (o *APIOutput) TriageInterfacesUse() string {
 	var names []string
 	for _, endpoint := range o.TriageEndpoints() {
@@ -119,7 +110,7 @@ func (o *APIOutput) TriageInterfacesUse() string {
 			names = append(names, endpoint.ArgsName)
 		}
 	}
-	return rustutil.UseLine("crate::interfaces", names)
+	return rustutil.Use("crate::interfaces", names)
 }
 
 // checkTriageDeps refuses triage operations the crate cannot serve: an API

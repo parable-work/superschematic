@@ -874,7 +874,7 @@ func (o *APIOutput) HasIdempotent() bool {
 }
 
 // IdempotencyTableLiteral is the names of the API's idempotency table as
-// the HTTP runtime's idempotency::Table, laid out as rustfmt lays it out.
+// the HTTP runtime's idempotency::Table.
 func (o *APIOutput) IdempotencyTableLiteral() string {
 	t := o.IdempotencyTable
 	if t == nil {

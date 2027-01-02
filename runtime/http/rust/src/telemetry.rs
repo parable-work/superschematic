@@ -1,6 +1,6 @@
 //! Trace export of a stack's Rust server, job or worker over OTLP (D67;
 //! section 8.6 of `docs/stack-model.md`), with the `otel` feature. The
-//! generated `main.rs` calls [`start`] once, in place of
+//! generated `main.rs` calls [`main`] once, in place of
 //! [`logging::init_json_as`](crate::logging::init_json_as), with what it
 //! knows of its deployable, and everything else comes from OpenTelemetry's
 //! own environment variables:
@@ -55,11 +55,14 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+#[cfg(feature = "server")]
 use std::pin::Pin;
+use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+#[cfg(feature = "server")]
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -69,7 +72,9 @@ use opentelemetry::propagation::{TextMapCompositePropagator, TextMapPropagator};
 use opentelemetry::trace::{Status, TracerProvider as _};
 use opentelemetry::{global, KeyValue};
 use opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge;
-use opentelemetry_http::{HeaderExtractor, HeaderInjector, HttpClient, HttpError};
+#[cfg(feature = "server")]
+use opentelemetry_http::HeaderExtractor;
+use opentelemetry_http::{HeaderInjector, HttpClient, HttpError};
 use opentelemetry_otlp::{Protocol, WithExportConfig as _, WithHttpConfig as _};
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::metrics::SdkMeterProvider;
@@ -174,6 +179,66 @@ pub struct Defaults<'a> {
     pub kind: &'a str,
     /// The deployable's name, the default `service.name`.
     pub name: &'a str,
+}
+
+/// Install the process logger, await the generated entrypoint and its
+/// cleanup, and flush telemetry before returning the process exit code.
+pub async fn main<E: fmt::Display>(
+    defaults: Defaults<'_>,
+    entrypoint: impl Future<Output = Result<(), E>>,
+) -> ExitCode {
+    let failure = match defaults.kind {
+        logging::SERVER => "server stopped",
+        logging::WORKER => "worker failed",
+        logging::DERIVER => "deriver failed",
+        "app" => "app stopped",
+        _ => "stopped",
+    };
+    run(defaults, entrypoint, failure).await
+}
+
+pub(crate) async fn run<E: fmt::Display>(
+    defaults: Defaults<'_>,
+    entrypoint: impl Future<Output = Result<(), E>>,
+    failure: &str,
+) -> ExitCode {
+    let _telemetry = match start(defaults) {
+        Ok(telemetry) => telemetry,
+        Err(err) => {
+            eprintln!("{}: install the logger: {err}", defaults.name);
+            return ExitCode::FAILURE;
+        }
+    };
+    if defaults.kind == logging::JOB {
+        let started = Instant::now();
+        let result = entrypoint.await;
+        return job_status(result, started.elapsed().as_secs_f64());
+    }
+    match entrypoint.await {
+        Ok(()) => {
+            if defaults.kind == "app" {
+                tracing::info!("stopped");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "{failure}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn job_status<E: fmt::Display>(result: Result<(), E>, took: f64) -> ExitCode {
+    match result {
+        Ok(()) => {
+            tracing::info!(took, "job done");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            tracing::error!(took, error = %err, "job failed");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// Why trace export could not start.
@@ -1093,11 +1158,7 @@ fn is_param(segment: &str) -> bool {
 
 /// What a `calls` edge's SDK client sends a request with in place of
 /// `reqwest::Client::execute`: the generated SDKs' `Transport`.
-pub type Transport = Arc<
-    dyn Fn(reqwest::Client, reqwest::Request) -> ResponseFuture<reqwest::Response, reqwest::Error>
-        + Send
-        + Sync,
->;
+pub type Transport = crate::in_process::Transport;
 
 /// The transport of a `calls` edge's SDK client (D67): a client span per
 /// call, the child of the span the call is made in, whose context the call

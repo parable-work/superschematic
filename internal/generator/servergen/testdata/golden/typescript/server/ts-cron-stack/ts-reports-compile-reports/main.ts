@@ -19,6 +19,7 @@
 // @schemas/ts-reports-implementation, at typescript/ts-reports
 
 import { createLogger, disabledMemoryStore, type MemoryStore, type MemoryStoreConnection } from '@superschematic/http-runtime';
+import { runProcess, type ProcessContext } from '@superschematic/http-runtime/entrypoint';
 import { startTelemetry } from '@superschematic/http-runtime/telemetry';
 import { openRedisMemoryStore } from '@superschematic/http-runtime/redis';
 import * as tsReportsApi from '@schemas/ts-reports-api';
@@ -26,17 +27,11 @@ import * as tsReportsImpl from '@schemas/ts-reports-implementation';
 
 const logger = createLogger({ stack: 'ts-cron-stack', job: 'ts-reports-compile-reports' });
 
-/**
- * Builds the job from the environment and runs it once, until its method
- * settles; signal aborts when SIGTERM or SIGINT arrives. Each pool it opens
- * goes in pools, which main ends, and so does its telemetry, which main
- * flushes.
- */
-async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Promise<void> {
-  // Trace export, on when the environment names an OTLP endpoint (D67); main
-  // flushes the spans as it ends the pools.
+/** Build dependencies from the environment and run until interrupted or complete. */
+async function run({ signal, resources }: ProcessContext): Promise<void> {
+  // Flush telemetry last, even when setting up a later resource fails (D67).
   const telemetry = startTelemetry({ service: 'ts-reports-compile-reports', stack: 'ts-cron-stack', kind: 'job', logger });
-  pools.push({ end: () => telemetry.shutdown() });
+  resources.defer(() => telemetry.shutdown());
   const tsReportsConfig = configure('ts-reports', () => tsReportsApi.loadEnvConfig());
 
   // One memory store per store, shared by every API that lists it (D75):
@@ -44,7 +39,7 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   // store that is down, which reconnects in the background, and readiness
   // never asks for one.
   const tsCacheStore = await openMemoryStore('ts-cache', 'TS_CACHE_MEMORY_STORE', tsReportsConfig.TS_CACHE_MEMORY_STORE);
-  pools.push({ end: () => tsCacheStore.close() });
+  resources.defer(() => tsCacheStore.close());
 
   // ts-reports: its jobs, built from its Deps.
   const tsReportsDeps: tsReportsApi.Deps = {
@@ -55,39 +50,6 @@ async function run(signal: AbortSignal, pools: { end(): Promise<void> }[]): Prom
   const jobs = await construct('ts-reports', 'jobs', () => tsReportsImpl.createJobs(tsReportsDeps));
   logger.info('job started', { api: 'ts-reports', class: 'CompileReports' });
   await telemetry.job('CompileReports', () => jobs.compileReports(signal));
-}
-
-/** The exit status of a process a signal ends at once: 128 and its number. */
-const exitCodes: Readonly<Record<string, number>> = { SIGINT: 130, SIGTERM: 143 };
-
-/**
- * Runs the job until it ends or SIGTERM or SIGINT stops it. A second signal exits at once.
- */
-function main(): void {
-  const stop = new AbortController();
-  let stopping = false;
-  const onSignal = (signal: string): void => {
-    if (stopping) process.exit(exitCodes[signal] ?? 1);
-    stopping = true;
-    stop.abort(new Error(`${signal} stopped the job`));
-  };
-  process.on('SIGTERM', () => onSignal('SIGTERM'));
-  process.on('SIGINT', () => onSignal('SIGINT'));
-  const pools: { end(): Promise<void> }[] = [];
-  const started = Date.now();
-  const end = (code: number): void => {
-    void Promise.allSettled(pools.map(pool => pool.end())).then(() => process.exit(code));
-  };
-  run(stop.signal, pools).then(
-    () => {
-      logger.info('job done', { took: (Date.now() - started) / 1000 });
-      end(0);
-    },
-    (error: unknown) => {
-      logger.error('job failed', { took: (Date.now() - started) / 1000, error });
-      end(1);
-    }
-  );
 }
 
 /** Loads an API's configuration, naming the API when it fails. */
@@ -129,4 +91,4 @@ async function openMemoryStore(service: string, field: string, connection: Memor
   }
 }
 
-main();
+void runProcess({ kind: 'job', logger, run });

@@ -7,6 +7,7 @@ depends on a generated type.
 
 | Package | Holds |
 |---|---|
+| `entrypoint` | process logging, signal handling, parallel readiness checks and HTTP shutdown for generated commands |
 | `apperror` | the error taxonomy generated handlers return and the response writer maps to status codes |
 | `response` | JSON response and problem writers, each answer `Cache-Control: no-store` unless its handler set one, as the TypeScript and Rust runtimes answer |
 | `requestctx` | request-scoped values (request id, database handle) with typed accessors |

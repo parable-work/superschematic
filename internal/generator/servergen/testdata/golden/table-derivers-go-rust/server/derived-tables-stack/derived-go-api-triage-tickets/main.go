@@ -33,15 +33,13 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/signal"
-	"syscall"
 
 	"github.com/parable-work/superschematic/runtime/http/go/deriver"
 	"github.com/parable-work/superschematic/runtime/http/go/worker"
 	rules "github.com/parable-work/superschematic/runtime/rules/go"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/http/go/entrypoint"
 	"github.com/parable-work/superschematic/runtime/http/go/stackconfig"
 	"github.com/parable-work/superschematic/runtime/http/go/telemetry"
 	"go.uber.org/zap"
@@ -60,27 +58,12 @@ const name = "derived-go-api-triage-tickets"
 var permissions = []string{"tickets.derive"}
 
 func main() {
-	logger, err := zap.NewProduction()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "derived-go-api-triage-tickets: build the logger: %v\n", err)
-		os.Exit(1)
-	}
-	logger = logger.With(zap.String("stack", "derived-tables-stack"), zap.String("deriver", name))
-	err = run(logger)
-	if err != nil {
-		logger.Error("deriver failed", zap.Error(err))
-	}
-	_ = logger.Sync()
-	if err != nil {
-		os.Exit(1)
-	}
+	entrypoint.Main("derived-tables-stack", "deriver", name, run)
 }
 
 // run builds the deriver from the environment and fills its fields until
 // SIGTERM or SIGINT.
-func run(logger *zap.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
+func run(ctx context.Context, logger *zap.Logger) error {
 
 	// Telemetry export, on when the environment names an OTLP endpoint (D67).
 	stopTelemetry, err := telemetry.Start(ctx, telemetry.Defaults{Service: "derived-go-api-triage-tickets", Stack: "derived-tables-stack", Kind: "deriver", Logger: logger})

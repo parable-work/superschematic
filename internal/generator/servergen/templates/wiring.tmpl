@@ -34,6 +34,7 @@ exactly as a server does.
 {{- if or (anyPostgres .Databases) .Clients .CallsOwnAPI }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/stackconfig"
 {{- end }}
+	"{{ .Naming.HTTPRuntimeGoModule }}/entrypoint"
 	"{{ .Naming.HTTPRuntimeGoModule }}/telemetry"
 {{- if anyQueues .Databases }}
 	"{{ .Naming.HTTPRuntimeGoModule }}/wake"
@@ -158,7 +159,7 @@ exactly as a server does.
 {{- end }}
 {{- else }}
 {{- if .LoadFromEnv }}
-	{{ .Var }}Conn, err := stackconfig.LoadDatabaseFrom({{ quote .Field }}, os.Getenv)
+	{{ .Var }}Conn, err := stackconfig.LoadDatabase({{ quote .Field }})
 	if err != nil {
 		return fmt.Errorf("database {{ .Service }}: %w", err)
 	}

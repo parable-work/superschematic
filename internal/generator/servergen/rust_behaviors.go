@@ -89,18 +89,7 @@ func (w *RustWorker) BehaviorHandlerBlock(q rustrestgen.BehaviorQueue) string {
 		b.WriteString(indent + "}")
 		return b.String()
 	}
-	call := fn + "(" + args + ").await"
-	if line := indent + "async move { " + call + " }"; len(line) <= rustWidth {
-		return prefix + line
-	}
-	if len(indent)+4+len(call) <= rustWidth {
-		return prefix + indent + "async move {\n" + indent + "    " + call + "\n" + indent + "}"
-	}
-	inner := indent + "    "
-	if len(inner)+4+len(args)+1 <= rustWidth {
-		return prefix + indent + "async move {\n" + inner + fn + "(\n" + inner + "    " + args + ",\n" + inner + ")\n" + inner + ".await\n" + indent + "}"
-	}
-	return prefix + indent + "async move {\n" + inner + fn + "(\n" + inner + "    " + strings.Join(argList, ",\n"+inner+"    ") + ",\n" + inner + ")\n" + inner + ".await\n" + indent + "}"
+	return prefix + indent + "async move { " + fn + "(" + args + ").await }"
 }
 
 // BehaviorDrainLet is main.rs's statement that builds a SQLite behavior

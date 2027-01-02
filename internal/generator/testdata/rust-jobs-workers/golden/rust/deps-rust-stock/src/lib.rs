@@ -41,9 +41,7 @@ impl StockImplementation for Stock {
         _ctx: RequestContext,
         _args: StockGetStockArgs,
     ) -> Result<types::StockView, ApiError> {
-        Err(ApiError::not_implemented(
-            "stock.get_stock is not implemented",
-        ))
+        Err(ApiError::not_implemented("stock.get_stock is not implemented"))
     }
 }
 

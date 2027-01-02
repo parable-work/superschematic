@@ -447,9 +447,8 @@ func (w *RustWorker) QueueLet(q rustrestgen.BehaviorQueue) string {
 }
 
 // HandlerBlock is the async block of a behavior queue's handler, which
-// calls the function the API crate's behaviors module holds, as rustfmt
-// lays it out inside the handler's closure. An event queue's handler takes
-// the implementation's Workers too (D104), a clone of the Arc main.rs
+// calls the function in the API crate's behaviors module. An event
+// handler takes a clone of the implementation's Workers Arc that main.rs
 // holds them in.
 func (w *RustWorker) HandlerBlock(q rustrestgen.BehaviorQueue) string {
 	const indent = "        "
@@ -460,15 +459,7 @@ func (w *RustWorker) HandlerBlock(q rustrestgen.BehaviorQueue) string {
 		prefix = indent + "let workers = Arc::clone(&workers);\n"
 	}
 	fn := w.API + "::behaviors::" + q.Handler
-	call := fn + "(" + args + ").await"
-	if line := indent + "async move { " + call + " }"; len(line) <= rustWidth {
-		return prefix + line
-	}
-	if len(indent)+4+len(call) <= rustWidth {
-		return prefix + indent + "async move {\n" + indent + "    " + call + "\n" + indent + "}"
-	}
-	inner := indent + "    "
-	return prefix + indent + "async move {\n" + inner + fn + "(\n" + inner + "    " + args + ",\n" + inner + ")\n" + inner + ".await\n" + indent + "}"
+	return prefix + indent + "async move { " + fn + "(" + args + ").await }"
 }
 
 // QueueVar is the variable main.rs holds a behavior queue in, named after
@@ -744,23 +735,17 @@ type RustCall = clientCall[RustClient]
 // RustBucketUse is a bucket in an API's Deps.
 type RustBucketUse = BucketUse
 
-// Init is the Deps field's initializer, indented by indent, as rustfmt
-// lays it out: the bucket main.rs opened, an Arc clone of it when shared,
-// or, for a content bucket (D142), the ContentBucket over it.
+// Init is the Deps field's initializer, an Arc clone when shared and
+// a ContentBucket wrapper for a content bucket (D142).
 func (b RustBucketUse) Init(indent string, shared bool) string {
 	value := b.Bucket.Var
 	if shared {
 		value = "Arc::clone(&" + value + ")"
 	}
-	if !b.ContentAddressed {
-		return indent + b.Field + ": " + value + ","
+	if b.ContentAddressed {
+		value = "ContentBucket::new(" + value + ", " + strconv.FormatInt(b.MaxBytes, 10) + ")"
 	}
-	args := []string{value, strconv.FormatInt(b.MaxBytes, 10)}
-	list := strings.Join(args, ", ")
-	if line := indent + b.Field + ": ContentBucket::new(" + list + "),"; len(list) <= rustCallWidth && len(line) <= rustWidth {
-		return line
-	}
-	return indent + b.Field + ": ContentBucket::new(\n" + indent + "    " + strings.Join(args, ",\n"+indent+"    ") + ",\n" + indent + "),"
+	return indent + b.Field + ": " + value + ","
 }
 
 // RustBucket is a bucket main.rs opens once, for every API that lists it,
@@ -778,22 +763,9 @@ type RustMemoryStoreUse = MemoryStoreUse
 // or disabled when its field is unset or its connection refused (D75).
 type RustMemoryStore = MemoryStore
 
-// OpenLet is main.rs's statement that opens the store, as rustfmt lays
-// it out.
+// OpenLet opens the API's memory store.
 func (m *RustMemoryStore) OpenLet() string {
-	const indent = "    "
-	fn := "memorystore::redis::open_or_disabled"
-	args := []string{rustString(m.Service), rustString(m.Field), m.From + ".as_ref()"}
-	list := strings.Join(args, ", ")
-	if len(list) <= rustCallWidth {
-		if line := indent + "let " + m.Var + " = " + fn + "(" + list + ").await;"; len(line) <= rustWidth {
-			return line
-		}
-		if line := indent + indent + fn + "(" + list + ").await;"; len(line) <= rustWidth {
-			return indent + "let " + m.Var + " =\n" + line
-		}
-	}
-	return indent + "let " + m.Var + " = " + fn + "(\n" + indent + indent + strings.Join(args, ",\n"+indent+indent) + ",\n" + indent + ")\n" + indent + ".await;"
+	return rustLetCall(m.Var, "memorystore::redis::open_or_disabled", ".await", rustString(m.Service), rustString(m.Field), m.From+".as_ref()")
 }
 
 // RouterOptionsLet is main.rs's statement that builds the router options
@@ -807,11 +779,7 @@ func (a *RustAPI) RouterOptionsLet() string {
 	var fields []string
 	if a.RateLimitStore != nil {
 		limits := "RateLimits::with_store(" + rustString(a.Service) + ", Arc::clone(&" + a.RateLimitStore.Var + "))"
-		field := indent + indent + "rate_limits: " + limits + ","
-		if len(field) > rustWidth {
-			field = indent + indent + "rate_limits: RateLimits::with_store(\n" + indent + indent + indent + rustString(a.Service) + ",\n" + indent + indent + indent + "Arc::clone(&" + a.RateLimitStore.Var + "),\n" + indent + indent + "),"
-		}
-		fields = append(fields, field)
+		fields = append(fields, indent+indent+"rate_limits: "+limits+",")
 	}
 	if a.MCPConfirmationKey != "" || a.WiresMcp() {
 		fields = append(fields, a.McpOptions(indent+indent))
@@ -820,19 +788,11 @@ func (a *RustAPI) RouterOptionsLet() string {
 		fields = append(fields, indent+indent+"min_client_versions: "+a.MinClientVersions+".clone(),")
 	}
 	if a.WiresRouteGate() {
-		field := indent + indent + "route_gate: Some(" + a.Wiring.Wired + ".agents.route_gate()),"
-		if len(field) > rustWidth {
-			field = indent + indent + "route_gate: Some(\n" + indent + indent + indent + a.Wiring.Wired + ".agents.route_gate(),\n" + indent + indent + "),"
-		}
-		fields = append(fields, field)
+		fields = append(fields, indent+indent+"route_gate: Some("+a.Wiring.Wired+".agents.route_gate()),")
 	}
 	if a.Wiring != nil && a.Wiring.WebhookEndpoints {
 		// What the @webhookEndpointOperations routes run through (#821).
-		field := indent + indent + "webhook_endpoints: Some(" + a.Wiring.Wired + ".webhook_endpoints()),"
-		if len(field) > rustWidth {
-			field = indent + indent + "webhook_endpoints: Some(\n" + indent + indent + indent + a.Wiring.Wired + ".webhook_endpoints(),\n" + indent + indent + "),"
-		}
-		fields = append(fields, field)
+		fields = append(fields, indent+indent+"webhook_endpoints: Some("+a.Wiring.Wired+".webhook_endpoints()),")
 	}
 	if a.Subscriptions != "" {
 		fields = append(fields, indent+indent+"subscriptions: "+a.Subscriptions+".clone(),")
@@ -893,17 +853,10 @@ type RustDatabase struct {
 
 // SubscriptionsBridgeLet is main.rs's statement that attaches the
 // database's subscription hub to its memory store's subscription-changes
-// channel of the database (#696), as rustfmt lays it out.
+// channel of the database (#696).
 func (d *RustDatabase) SubscriptionsBridgeLet() string {
-	const indent = "    "
-	fn := "attach_memory_store_subscriptions"
-	args := []string{"Arc::clone(&" + d.SubscriptionsStore.Var + ")", "subscription_changes_ref(" + rustString(d.Service) + ")?", d.SubscriptionsHub + ".clone()"}
-	if list := strings.Join(args, ", "); len(list) <= rustCallWidth {
-		if line := indent + "let " + d.SubscriptionsBridge + " = " + fn + "(" + list + ").await;"; len(line) <= rustWidth {
-			return line
-		}
-	}
-	return indent + "let " + d.SubscriptionsBridge + " = " + fn + "(\n" + indent + indent + strings.Join(args, ",\n"+indent+indent) + ",\n" + indent + ")\n" + indent + ".await;"
+	return rustLetCall(d.SubscriptionsBridge, "attach_memory_store_subscriptions", ".await",
+		"Arc::clone(&"+d.SubscriptionsStore.Var+")", "subscription_changes_ref("+rustString(d.Service)+")?", d.SubscriptionsHub+".clone()")
 }
 
 // SubscriptionBridges are the databases and files whose subscription hub
@@ -982,7 +935,7 @@ var rustBinaryName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 var rustReserved = []string{
 	"axum", "cors", "logging", "postgres", "stackconfig", "tracing", "serde_json", "tokio", "tower", "std",
 	"superschematic_http_runtime", "main", "run", "serve", "configure", "connect", "listen_port",
-	"healthz", "readyz", "dispatch", "port", "app", "readiness", "dependencies", "signals", "draining",
+	"entrypoint", "cleanup", "healthz", "readyz", "dispatch", "port", "app", "readiness", "dependencies", "signals", "draining",
 	"api", "apis", "request", "router", "endpoint", "credential", "service_credential", "err",
 	"jobs", "workers", "worker", "queue", "shutdown", "started", "definition", "concurrency", "options",
 	"handle", "message", "bucket", "gcs", "open_bucket", "field", "service", "connection",
@@ -1540,7 +1493,7 @@ func (s *RustServer) planLoopback(taken *codegen.NameAllocator) {
 }
 
 // LoopbackLet is main.rs's statement that generates the server's loopback
-// key, as rustfmt lays it out.
+// key.
 func (s *RustServer) LoopbackLet() string {
 	serves := make([]string, len(s.Loopback.Serves))
 	for i, api := range s.Loopback.Serves {
@@ -1551,7 +1504,7 @@ func (s *RustServer) LoopbackLet() string {
 
 // ServiceAuthenticatorLet is main.rs's statement that builds the API's
 // service authenticator over its callers field, and the server's loopback
-// key when it has one, as rustfmt lays it out.
+// key when it has one.
 func (a *RustAPI) ServiceAuthenticatorLet(loopback *Loopback) string {
 	failure := `map_err(|err| format!("service authenticator of ` + a.Service + `: {err}"))?`
 	if loopback == nil {
@@ -1560,24 +1513,16 @@ func (a *RustAPI) ServiceAuthenticatorLet(loopback *Loopback) string {
 	return rustLet(a.ServiceAuthenticator, loopback.Var, "accept("+a.Config+"."+a.Callers+".clone())", "and_then(JwtServiceAuthenticator::new)", failure)
 }
 
-// Signature is the first line, or lines, of the client's constructor, as
-// rustfmt lays them out: its parameters on the line when it fits, and each
-// on a line of its own otherwise. A client without the loopback key keeps
-// its one line.
+// Signature declares the client's constructor.
 func (c *RustClient) Signature() string {
 	params := []string{"endpoint: &Service"}
 	if c.Loopback != "" {
 		params = append(params, c.Loopback+": &Loopback")
 	}
-	ret := ") -> Result<" + c.Alias + "::" + c.Client + ", Failure> {"
-	if line := "fn " + c.Constructor + "(" + strings.Join(params, ", ") + ret; len(line) <= rustWidth || c.Loopback == "" {
-		return line
-	}
-	return "fn " + c.Constructor + "(\n    " + strings.Join(params, ",\n    ") + ",\n" + ret
+	return rustutil.Call("", "fn "+c.Constructor, params, " -> Result<"+c.Alias+"::"+c.Client+", Failure> {")
 }
 
-// ClientLet is main.rs's statement that builds the client, as rustfmt lays
-// it out.
+// ClientLet builds the client.
 func (c *RustClient) ClientLet() string {
 	args := []string{"&" + c.From}
 	if c.Loopback != "" {
@@ -2291,6 +2236,7 @@ func (s *RustServer) RuntimeUses() []string {
 		return s.appUses(runtime)
 	}
 	uses := s.bucketUses(runtime)
+	uses = append(uses, "use "+runtime+"::entrypoint;")
 	if s.AnyIdentity() {
 		// The identity store runs over a database's pool, and on a
 		// connection of its own to a database's SQLite file (D116), which
@@ -2303,9 +2249,13 @@ func (s *RustServer) RuntimeUses() []string {
 			identity = append(identity, "StoreTenantHostLookup", "StoreTenantKeyLookup")
 		}
 		slices.Sort(identity)
-		uses = append(uses, rustutil.UseLine(runtime+"::identity", identity))
+		uses = append(uses, rustutil.Use(runtime+"::identity", identity))
 	}
-	uses = append(uses, rustutil.UseLine(runtime+"::logging", []string{"self", "tracing"}))
+	if len(s.Databases) > 0 || s.RunsMcpTasks() {
+		uses = append(uses, rustutil.Use(runtime+"::logging", []string{"self", "tracing"}))
+	} else {
+		uses = append(uses, "use "+runtime+"::logging;")
+	}
 	if slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.MCPConfirmationKey != "" || a.WiresMcp() }) {
 		mcpUses := []string{"EndpointOptions"}
 		if s.McpTaskPermissions() {
@@ -2314,7 +2264,7 @@ func (s *RustServer) RuntimeUses() []string {
 		if slices.ContainsFunc(s.APIs, func(a *RustAPI) bool { return a.MCPConfirmationStore != nil }) {
 			mcpUses = append(mcpUses, "MemoryStoreConfirmationStore")
 		}
-		uses = append(uses, rustutil.UseLine(runtime+"::mcp", mcpUses))
+		uses = append(uses, rustutil.Use(runtime+"::mcp", mcpUses))
 	}
 	uses = append(uses, s.memoryStoreUses(runtime)...)
 	if s.AnySQLiteDBTenantLookup() {
@@ -2324,10 +2274,10 @@ func (s *RustServer) RuntimeUses() []string {
 		uses = append(uses, "use "+runtime+"::orm::sqlite::{self, Database as SqliteFile};")
 	}
 	if len(s.Databases) > 0 {
-		uses = append(uses, rustutil.UseLine(runtime+"::postgres", []string{"self", "Pool"}))
+		uses = append(uses, rustutil.Use(runtime+"::postgres", []string{"self", "Pool"}))
 	}
 	if stackconfig := s.stackconfigUses(); len(stackconfig) > 0 {
-		uses = append(uses, rustutil.UseLine(runtime+"::stackconfig", stackconfig))
+		uses = append(uses, rustutil.Use(runtime+"::stackconfig", stackconfig))
 	}
 	if s.HasSubscriptions() {
 		subUses := []string{"SubscriptionHub"}
@@ -2341,15 +2291,15 @@ func (s *RustServer) RuntimeUses() []string {
 			subUses = append(subUses, "attach_memory_store_subscriptions", "subscription_changes_ref")
 		}
 		slices.Sort(subUses)
-		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))
+		uses = append(uses, rustutil.Use(runtime+"::subscribe", subUses))
 	}
-	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
+	uses = append(uses, rustutil.Use(runtime+"::telemetry", []string{"self", "Defaults"}))
 	if s.AnyDBTenantLookup() || s.AnyTenancyWiredRoutes() {
 		tenancyItems := []string{"self"}
 		if s.AnyDBTenantLookup() {
 			tenancyItems = append(tenancyItems, "TenantError", "TenantHostLookup", "TenantKeyLookup")
 		}
-		uses = append(uses, rustutil.UseLine(runtime+"::tenancy", tenancyItems))
+		uses = append(uses, rustutil.Use(runtime+"::tenancy", tenancyItems))
 	}
 	if s.RunsMcpTasks() {
 		uses = append(uses, "use "+runtime+"::worker;")
@@ -2380,13 +2330,13 @@ func (s *RustServer) RuntimeUses() []string {
 		root = append(root, "RateLimits")
 	}
 	if len(root) > 0 {
-		uses = append(uses, rustutil.UseLine(runtime, root))
+		uses = append(uses, rustutil.Use(runtime, root))
 	}
 	return uses
 }
 
 // backgroundUses are the use declarations of a job's or a worker's main.rs
-// from the HTTP runtime, in the order rustfmt sorts them: its buckets', its
+// from the HTTP runtime: its buckets', its
 // log, its pool and the readers of its fields, the queue for a worker, its
 // trace export (D67), the claim loop for a worker, and the Shutdown it
 // stops on.
@@ -2394,13 +2344,15 @@ func (s *RustServer) backgroundUses(runtime string) []string {
 	uses := s.bucketUses(runtime)
 	if s.Deriver != nil {
 		// The loop of a deriver (D146).
-		uses = append(uses, rustutil.UseLine(runtime+"::deriver", []string{"self", "DerivationAnswer", "DerivationItem", "DeriverOptions"}))
+		uses = append(uses, rustutil.Use(runtime+"::deriver", []string{"self", "DerivationAnswer", "DerivationItem", "DeriverOptions"}))
 	}
-	uses = append(uses, rustutil.UseLine(runtime+"::logging", []string{"self", "tracing"}))
+	if s.Closes() {
+		uses = append(uses, "use "+runtime+"::entrypoint;")
+	}
+	uses = append(uses, rustutil.Use(runtime+"::logging", []string{"self", "tracing"}))
 	uses = append(uses, s.memoryStoreUses(runtime)...)
 	if s.Deriver != nil {
-		// The repositories' caller and failures (D146), before orm::sqlite
-		// so rustfmt's import order holds.
+		// The repositories' caller and failures (D146).
 		uses = append(uses, "use "+runtime+"::orm;")
 	}
 	if len(s.Files) > 0 {
@@ -2409,7 +2361,7 @@ func (s *RustServer) backgroundUses(runtime string) []string {
 		uses = append(uses, "use "+runtime+"::orm::sqlite::{self, Database as SqliteFile};")
 	}
 	if len(s.Databases) > 0 {
-		uses = append(uses, rustutil.UseLine(runtime+"::postgres", []string{"self", "Pool"}))
+		uses = append(uses, rustutil.Use(runtime+"::postgres", []string{"self", "Pool"}))
 	}
 	switch {
 	case s.Worker == nil || s.Worker.Runtime != "":
@@ -2424,14 +2376,14 @@ func (s *RustServer) backgroundUses(runtime string) []string {
 	case s.Worker.OnSQLite() && s.Worker.TenantScoped:
 		// A tenant-scoped SQLite worker claims through SqliteQueue so
 		// claim.tenant_id is restored into TenantContext (#923).
-		uses = append(uses, rustutil.UseLine(runtime+"::queue", []string{"QueueDefinition", "SqliteQueue"}))
+		uses = append(uses, rustutil.Use(runtime+"::queue", []string{"QueueDefinition", "SqliteQueue"}))
 	case s.Worker.OnSQLite():
 		uses = append(uses, "use "+runtime+"::queue::QueueDefinition;")
 	default:
-		uses = append(uses, rustutil.UseLine(runtime+"::queue", []string{"PostgresQueue", "QueueDefinition"}))
+		uses = append(uses, rustutil.Use(runtime+"::queue", []string{"PostgresQueue", "QueueDefinition"}))
 	}
 	if stackconfig := s.stackconfigUses(); len(stackconfig) > 0 {
-		uses = append(uses, rustutil.UseLine(runtime+"::stackconfig", stackconfig))
+		uses = append(uses, rustutil.Use(runtime+"::stackconfig", stackconfig))
 	}
 	if s.HasSubscriptions() {
 		subUses := []string{"SubscriptionHub"}
@@ -2442,9 +2394,9 @@ func (s *RustServer) backgroundUses(runtime string) []string {
 			subUses = append(subUses, "spawn_sqlite_subscription_bridge")
 		}
 		slices.Sort(subUses)
-		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))
+		uses = append(uses, rustutil.Use(runtime+"::subscribe", subUses))
 	}
-	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
+	uses = append(uses, rustutil.Use(runtime+"::telemetry", []string{"self", "Defaults"}))
 	if s.Worker != nil && s.Worker.Runtime == "" && (s.Worker.TenantScoped || s.Worker.HasTenantBehaviorQueue()) {
 		uses = append(uses, "use "+runtime+"::tenancy;")
 	}
@@ -2455,51 +2407,52 @@ func (s *RustServer) backgroundUses(runtime string) []string {
 	switch {
 	case s.Worker == nil:
 	case s.Worker.Behavior != nil && !s.Worker.OnSQLite() && s.Worker.HasTenantBehaviorQueue():
-		uses = append(uses, rustutil.UseLine(runtime+"::worker", []string{"self", "Claimed", "Options"}))
+		uses = append(uses, rustutil.Use(runtime+"::worker", []string{"self", "Claimed", "Options"}))
 	case !s.Worker.OnSQLite() || s.Worker.Runtime != "" || (s.Worker.Behavior == nil && s.Worker.TenantScoped):
 		// A runtime part's queue, Postgres workers, and tenant-scoped SQLite
 		// workers run in the claim loop (#725, #923).
-		uses = append(uses, rustutil.UseLine(runtime+"::worker", []string{"self", "Options"}))
+		uses = append(uses, rustutil.Use(runtime+"::worker", []string{"self", "Options"}))
 	case s.Worker.Behavior != nil && s.Worker.HasTenantBehaviorQueue():
-		uses = append(uses, rustutil.UseLine(runtime+"::worker", []string{"self", "Claimed", "DrainOptions", "SqliteWorker", "Unit"}))
+		uses = append(uses, rustutil.Use(runtime+"::worker", []string{"self", "Claimed", "DrainOptions", "SqliteWorker", "Unit"}))
 		root = append(root, "block_on")
 	case s.Worker.Behavior != nil:
 		// On a SQLite file a worker is drained (D116).
-		uses = append(uses, rustutil.UseLine(runtime+"::worker", []string{"self", "DrainOptions"}))
+		uses = append(uses, rustutil.Use(runtime+"::worker", []string{"self", "DrainOptions"}))
 	default:
 		// Its method's future is driven where the drain runs.
-		uses = append(uses, rustutil.UseLine(runtime+"::worker", []string{"self", "DrainOptions", "SqliteWorker"}))
+		uses = append(uses, rustutil.Use(runtime+"::worker", []string{"self", "DrainOptions", "SqliteWorker"}))
 		root = append(root, "block_on")
 	}
 	if s.Deriver != nil {
 		// The deriver reads its concurrency as a worker does (D74).
 		uses = append(uses, "use "+runtime+"::worker;")
 	}
-	return append(uses, rustutil.UseLine(runtime, root))
+	return append(uses, rustutil.Use(runtime, root))
 }
 
 // appUses are the use declarations of an app's main.rs from the HTTP
-// runtime (D78), in the order rustfmt sorts them: a server's, but for the
+// runtime (D78): a server's, but for the
 // router's, the loopback key's and the dispatch's.
 func (s *RustServer) appUses(runtime string) []string {
 	uses := s.bucketUses(runtime)
+	uses = append(uses, "use "+runtime+"::entrypoint;")
 	if s.AnyIdentity() {
 		identity := []string{"Store"}
 		if slices.ContainsFunc(s.Databases, func(d *RustDatabase) bool { return d.Store != "" }) {
 			identity = append(identity, "PostgresPool")
 		}
-		uses = append(uses, rustutil.UseLine(runtime+"::identity", identity))
+		uses = append(uses, rustutil.Use(runtime+"::identity", identity))
 	}
-	uses = append(uses, rustutil.UseLine(runtime+"::logging", []string{"self", "tracing"}))
+	uses = append(uses, rustutil.Use(runtime+"::logging", []string{"self", "tracing"}))
 	uses = append(uses, s.memoryStoreUses(runtime)...)
 	if len(s.Files) > 0 {
 		uses = append(uses, "use "+runtime+"::orm::sqlite::{self, Database as SqliteFile};")
 	}
 	if len(s.Databases) > 0 {
-		uses = append(uses, rustutil.UseLine(runtime+"::postgres", []string{"self", "Pool"}))
+		uses = append(uses, rustutil.Use(runtime+"::postgres", []string{"self", "Pool"}))
 	}
 	if stackconfig := s.stackconfigUses(); len(stackconfig) > 0 {
-		uses = append(uses, rustutil.UseLine(runtime+"::stackconfig", stackconfig))
+		uses = append(uses, rustutil.Use(runtime+"::stackconfig", stackconfig))
 	}
 	if s.HasSubscriptions() {
 		subUses := []string{"SubscriptionHub"}
@@ -2510,9 +2463,9 @@ func (s *RustServer) appUses(runtime string) []string {
 			subUses = append(subUses, "spawn_sqlite_subscription_bridge")
 		}
 		slices.Sort(subUses)
-		uses = append(uses, rustutil.UseLine(runtime+"::subscribe", subUses))
+		uses = append(uses, rustutil.Use(runtime+"::subscribe", subUses))
 	}
-	uses = append(uses, rustutil.UseLine(runtime+"::telemetry", []string{"self", "Defaults"}))
+	uses = append(uses, rustutil.Use(runtime+"::telemetry", []string{"self", "Defaults"}))
 	var root []string
 	if s.AnyWrapsIdentity() {
 		root = append(root, "Authenticator")
@@ -2524,7 +2477,7 @@ func (s *RustServer) appUses(runtime string) []string {
 		root = append(root, "JwtServiceAuthenticator")
 	}
 	if len(root) > 0 {
-		uses = append(uses, rustutil.UseLine(runtime, root))
+		uses = append(uses, rustutil.Use(runtime, root))
 	}
 	return uses
 }
@@ -2544,7 +2497,7 @@ func (s *RustServer) bucketUses(runtime string) []string {
 	}) {
 		items = append(items, "ContentBucket")
 	}
-	return []string{rustutil.UseLine(runtime+"::bucket", items)}
+	return []string{rustutil.Use(runtime+"::bucket", items)}
 }
 
 // memoryStoreUses are the use declarations of main.rs from the HTTP
@@ -2578,7 +2531,7 @@ func (s *RustServer) stackconfigUses() []string {
 }
 
 // CrateUses are main.rs's use declarations of the generated crates and the
-// implementations, each under its alias, in the order rustfmt sorts them.
+// implementations, each under its alias.
 func (s *RustServer) CrateUses() []string {
 	var uses []string
 	for _, a := range s.APIs {
@@ -2674,12 +2627,7 @@ func (a *RustAPI) ImportsLet() string {
 	return rustLet(a.Imports, a.Alias+"::importers::importers(&"+a.Deps+", &"+a.Handlers+")", "map_err(|err| format!(\"importers of "+a.Service+": {err}\"))?")
 }
 
-// rustCallWidth is the widest a call's arguments run on one line before
-// rustfmt puts each on a line of its own (fn_call_width).
-const rustCallWidth = 60
-
-// ImplementationsLet is main.rs's statement that builds the API's
-// Implementations, as rustfmt lays it out (rustLetCall).
+// ImplementationsLet builds the API's Implementations.
 func (a *RustAPI) ImplementationsLet() string {
 	return rustLetCall(a.Implementations, a.Alias+"::Implementations::new", "", a.ImplementationsArgs()...)
 }
@@ -2726,158 +2674,49 @@ func rustString(s string) string {
 	return rustutil.Quote(s)
 }
 
-// rustWidth is the width rustfmt lays a line out in.
-const rustWidth = 100
-
-// rustLet is the statement `let name = root.calls...;` inside a function
-// body, indented four spaces, as rustfmt lays it out: on one line when it
-// fits; else the root after the `=` and a call to a line below it when
-// that line fits; else the root, with its calls, on the line below the
-// `=`. Each of calls is a method call or `.await`, without its dot.
+// rustLet binds a value in a function body, with each chained method
+// or await on its own line.
 func rustLet(name, root string, calls ...string) string {
-	const indent = "    "
-	chain := root
-	for _, c := range calls {
-		chain += "." + strings.TrimPrefix(c, ".")
-	}
-	head := indent + "let " + name + " ="
-	if line := head + " " + chain + ";"; len(line) <= rustWidth {
-		return line
-	}
-	broken := func(indent, root string) string {
-		var b strings.Builder
-		b.WriteString(root)
-		for _, c := range calls {
-			b.WriteString("\n" + indent + "    ." + strings.TrimPrefix(c, "."))
-		}
-		return b.String() + ";"
-	}
-	if len(calls) > 0 && len(head+" "+root) <= rustWidth {
-		return head + " " + broken(indent, root)
-	}
-	if line := indent + "    " + chain + ";"; len(line) <= rustWidth || len(calls) == 0 {
-		return head + "\n" + line
-	}
-	return head + "\n" + indent + "    " + broken(indent+"    ", root)
-}
-
-// rustLetCall is the statement `let name = fn(args...)suffix;` inside a
-// function body, indented four spaces, as rustfmt lays it out: on one line
-// when the arguments take rustCallWidth columns at most and the line fits;
-// else the call on the line below the `=` when that fits; else each
-// argument on a line of its own. suffix follows the call's parenthesis, a
-// `?` or nothing.
-func rustLetCall(name, fn, suffix string, args ...string) string {
-	const indent = "    "
-	list := strings.Join(args, ", ")
-	call := fn + "(" + list + ")" + suffix + ";"
-	if len(list) <= rustCallWidth {
-		if line := indent + "let " + name + " = " + call; len(line) <= rustWidth {
-			return line
-		}
-		if line := indent + indent + call; len(line) <= rustWidth {
-			return indent + "let " + name + " =\n" + line
-		}
-	}
-	return indent + "let " + name + " = " + fn + "(\n" + indent + indent + strings.Join(args, ",\n"+indent+indent) + ",\n" + indent + ")" + suffix + ";"
-}
-
-// rustMacro is the statement `name!(args...);` inside a function body,
-// indented four spaces, as rustfmt lays out a macro whose arguments are
-// expressions: on one line when they take rustCallWidth columns at most
-// and the line fits, and each on a line of its own otherwise, with no
-// trailing comma.
-func rustMacro(name string, args ...string) string {
-	const indent = "    "
-	list := strings.Join(args, ", ")
-	if line := indent + name + "!(" + list + ");"; len(list) <= rustCallWidth && len(line) <= rustWidth {
-		return line
-	}
-	return indent + name + "!(\n" + indent + indent + strings.Join(args, ",\n"+indent+indent) + "\n" + indent + ");"
-}
-
-// rustChainWidth is the widest a chain of calls runs on one line before
-// rustfmt puts each call on a line of its own (chain_width).
-const rustChainWidth = 60
-
-// rustLetChain is the statement `let name = root.calls...;` inside a
-// function body, indented four spaces, as rustfmt lays out a chain: on one
-// line when the chain takes rustChainWidth columns at most and the line
-// fits, and else the root after the `=` and each call on a line below it.
-// Each of calls is a method call or `.await`, without its dot, and may end
-// in `?`.
-func rustLetChain(name, root string, calls ...string) string {
-	const indent = "    "
-	chain := root
-	for _, c := range calls {
-		chain += "." + c
-	}
-	if line := indent + "let " + name + " = " + chain + ";"; len(chain) <= rustChainWidth && len(line) <= rustWidth {
-		return line
-	}
 	var b strings.Builder
-	b.WriteString(indent + "let " + name + " = " + root)
-	for _, c := range calls {
-		b.WriteString("\n" + indent + indent + "." + c)
+	b.WriteString("    let " + name + " = " + root)
+	for _, call := range calls {
+		b.WriteString("\n        ." + strings.TrimPrefix(call, "."))
 	}
 	return b.String() + ";"
 }
 
-// ServerSpans is main.rs's statement that layers the server spans of trace
-// export around the app (D67), with the operations of every API it serves,
-// as rustfmt lays it out: on one line when the layer's call takes
-// rustCallWidth columns at most and the line fits, and each API's
-// operations to a line otherwise.
+// rustLetCall binds the result of a call, including its ? or .await suffix.
+func rustLetCall(name, fn, suffix string, args ...string) string {
+	return rustutil.Call("    ", "let "+name+" = "+fn, args, suffix+";")
+}
+
+// rustMacro emits a macro invocation with no trailing comma.
+func rustMacro(name string, args ...string) string {
+	return "    " + name + "!(" + strings.Join(args, ", ") + ");"
+}
+
+// ServerSpans layers trace export around the operations of every API (D67).
 func (s *RustServer) ServerSpans() string {
 	operations := make([]string, len(s.APIs))
 	for i, a := range s.APIs {
 		operations[i] = a.Alias + "::operations::ALL"
 	}
 	const open, close = "    let app = app.layer(telemetry::ServerLayer::new(&[", "]));"
-	call := "telemetry::ServerLayer::new(&[" + strings.Join(operations, ", ") + "])"
-	if line := open + strings.Join(operations, ", ") + close; len(call) <= rustCallWidth && len(line) <= rustWidth {
-		return line
-	}
-	return open + "\n        " + strings.Join(operations, ",\n        ") + ",\n    " + close
+	return open + strings.Join(operations, ", ") + close
 }
 
-// JobRun is a job's main.rs's last expression, which runs the job's method
-// in the span of trace export (D67), as rustfmt lays it out: on one line
-// when it fits, and each argument on a line of its own otherwise. When
-// main.rs closes something once the job ends it is instead the statement
-// that keeps the run in ran, so they close before main returns it.
+// JobRun invokes the job in the export span (D67).
 func (s *RustServer) JobRun() string {
-	const indent = "    "
-	lead, end := "", ""
-	if s.Closes() {
-		lead, end = "let ran = ", ";"
-	}
-	args := []string{rustString(s.Job.Name), "jobs." + s.Job.Method + "(shutdown)"}
-	if line := indent + lead + "telemetry::job(" + strings.Join(args, ", ") + ").await" + end; len(line) <= rustWidth {
-		return line
-	}
-	return indent + lead + "telemetry::job(\n" + indent + indent + strings.Join(args, ",\n"+indent+indent) + ",\n" + indent + ")\n" + indent + ".await" + end
+	return "    telemetry::job(" + rustString(s.Job.Name) + ", jobs." + s.Job.Method + "(shutdown)).await"
 }
 
-// SiteCORS is main.rs's statement that layers the site CORS of the APIs a
-// site calls around the app, as rustfmt lays it out: the one API's
-// arguments overflowing the list, or each API to a line.
+// SiteCORS applies the CORS settings of the APIs a site calls.
 func (s *RustServer) SiteCORS() string {
 	var apis []string
-	var args [][2]string
 	for _, a := range s.APIs {
-		if a.CORS == "" {
-			continue
+		if a.CORS != "" {
+			apis = append(apis, "cors::Api::new(&"+a.Config+"."+a.CORS+", "+a.Alias+"::operations::ALL),")
 		}
-		args = append(args, [2]string{"&" + a.Config + "." + a.CORS, a.Alias + "::operations::ALL"})
-		apis = append(apis, "cors::Api::new("+args[len(args)-1][0]+", "+args[len(args)-1][1]+")")
 	}
-	const open, close = "    let app = app.layer(cors::SiteCorsLayer::new(vec![", "]));"
-	if line := open + strings.Join(apis, ", ") + close; len(line) <= rustWidth {
-		return line
-	}
-	if len(apis) == 1 {
-		return open + "cors::Api::new(\n        " + args[0][0] + ",\n        " + args[0][1] + ",\n    )" + close
-	}
-	return open + "\n        " + strings.Join(apis, ",\n        ") + ",\n    " + close
+	return "    let app = app.layer(cors::SiteCorsLayer::new(vec![\n        " + strings.Join(apis, "\n        ") + "\n    ]));"
 }

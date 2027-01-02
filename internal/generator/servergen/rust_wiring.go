@@ -179,7 +179,7 @@ func (a *RustAPI) WiringLets() string {
 }
 
 // environmentSearchLet attaches stack-level environment search wiring (#740)
-// to Wired, formatted to match rustfmt.
+// to Wired.
 func (a *RustAPI) environmentSearchLet() string {
 	w := a.Wiring
 	env := w.EnvironmentSearch
@@ -189,38 +189,17 @@ func (a *RustAPI) environmentSearchLet() string {
 	head := indent + "let " + w.Wired + " = " + call
 	inner := indent + indent
 	closeLine := indent + "});"
-	if len(head) > rustWidth {
-		rhs := indent + indent + call
-		if len(rhs) <= rustWidth {
-			head = indent + "let " + w.Wired + " =\n" + rhs
-			inner = indent + indent + indent
-			closeLine = indent + indent + "});"
-		} else {
-			head = indent + "let " + w.Wired + " = " + w.Wired + ".with_environment_search(\n" +
-				indent + indent + a.Alias + "::EnvironmentSearchWiring {"
-			inner = indent + indent + indent
-			closeLine = indent + indent + "},\n" + indent + ");"
-		}
-	}
 	b.WriteString(head + "\n")
 	b.WriteString(inner + "database: " + rustString(a.Database.Service) + ".to_owned(),\n")
 	indexLine := inner + "index: " + env.IndexAlias + "::orm::postgres::tables(" + env.Database.Var + ".clone()),"
-	if len(indexLine) <= rustWidth {
-		b.WriteString(indexLine + "\n")
-	} else {
-		b.WriteString(inner + "index: " + env.IndexAlias + "::orm::postgres::tables(\n" + inner + indent + env.Database.Var + ".clone(),\n" + inner + "),\n")
-	}
+	b.WriteString(indexLine + "\n")
 	if len(env.Sources) == 0 {
 		b.WriteString(inner + "sources: std::collections::BTreeMap::new(),\n")
 	} else {
 		b.WriteString(inner + "sources: std::collections::BTreeMap::from([\n")
 		for _, src := range env.Sources {
 			tuple := "(" + rustString(src.Service) + ".to_owned(), " + src.Alias + "::orm::postgres_definition()?),"
-			if len(tuple) <= 60 && len(inner+indent+tuple) <= rustWidth {
-				b.WriteString(inner + indent + tuple + "\n")
-			} else {
-				b.WriteString(inner + indent + "(\n" + inner + indent + indent + rustString(src.Service) + ".to_owned(),\n" + inner + indent + indent + src.Alias + "::orm::postgres_definition()?,\n" + inner + indent + "),\n")
-			}
+			b.WriteString(inner + indent + tuple + "\n")
 		}
 		b.WriteString(inner + "]),\n")
 	}
@@ -244,14 +223,14 @@ func (a *RustAPI) WiredFields() []string {
 // WiredHandlersLet is a server's statement that wraps the handlers'
 // authenticator as Wired says (#610).
 func (a *RustAPI) WiredHandlersLet() string {
-	return rustLetChain(a.Handlers, a.Wiring.Wired, "handlers("+a.Handlers+")", "map_err(|err| format!(\"authenticator of "+a.Service+": {err}\"))?")
+	return rustLet(a.Handlers, a.Wiring.Wired, "handlers("+a.Handlers+")", "map_err(|err| format!(\"authenticator of "+a.Service+": {err}\"))?")
 }
 
 // WiredRoutesLet is a server's statement that builds the parts' routes,
 // whose callers the API's Implementations establish.
 func (a *RustAPI) WiredRoutesLet() string {
 	if a.HasTenancy {
-		return rustLetChain(
+		return rustLet(
 			a.Wiring.Routes,
 			a.Wiring.Wired+".routes(&"+a.Implementations+")",
 			"layer(tenancy::tenant_layer("+a.Implementations+".tenancy.clone()))",
@@ -263,8 +242,7 @@ func (a *RustAPI) WiredRoutesLet() string {
 // McpOptions is the router options' mcp field's value: the endpoint's
 // options with the confirmation key (D93), shared confirmation store when
 // a memory store is configured (#668), the dispatcher's call gate
-// (D183, #622) and the calendar's and the search's tools (#617), as
-// rustfmt lays the chain out from indent.
+// (D183, #622) and the calendar's and the search's tools (#617).
 func (a *RustAPI) McpOptions(indent string) string {
 	root := "EndpointOptions::default()"
 	var calls []string
@@ -274,15 +252,10 @@ func (a *RustAPI) McpOptions(indent string) string {
 	if a.MCPConfirmationStore != nil {
 		service := rustString(a.Service)
 		store := "Arc::clone(&" + a.MCPConfirmationStore.Var + ")"
-		oneLine := ".with_confirmation_store(Arc::new(MemoryStoreConfirmationStore::new(" + service + ", " + store + ")))"
-		if len(indent)+4+len(oneLine) <= rustWidth {
-			calls = append(calls, oneLine)
-		} else {
-			calls = append(calls, ".with_confirmation_store(Arc::new(MemoryStoreConfirmationStore::new(\n"+
-				indent+"        "+service+",\n"+
-				indent+"        "+store+",\n"+
-				indent+"    )))")
-		}
+		calls = append(calls, ".with_confirmation_store(Arc::new(MemoryStoreConfirmationStore::new(\n"+
+			indent+"        "+service+",\n"+
+			indent+"        "+store+",\n"+
+			indent+"    )))")
 	}
 	if a.Wiring != nil && a.Wiring.Gate {
 		calls = append(calls, ".with_call_gate("+a.Wiring.Wired+".mcp_gate())")
@@ -302,10 +275,6 @@ func (a *RustAPI) McpOptions(indent string) string {
 			calls = append(calls, ".with_events("+a.Wiring.Wired+".mcp_events())")
 		}
 	}
-	field := indent + "mcp: " + root + strings.Join(calls, "") + ","
-	if len(calls) == 1 && !strings.Contains(calls[0], "\n") && len(field) <= rustWidth {
-		return field
-	}
 	return indent + "mcp: " + root + "\n" + indent + "    " + strings.Join(calls, "\n"+indent+"    ") + ","
 }
 
@@ -318,13 +287,9 @@ func (a *RustAPI) McpTaskPermissionsLet() string {
 	}
 	const indent = "    "
 	w, store := a.Wiring.Wired, a.Database.Store
-	let := indent + "let " + w + " = " + w + ".with_mcp_task_permissions(Arc::new(IdentityTaskPermissions::new(Arc::clone(&" + store + "))));"
-	if len(let) > rustWidth {
-		// As rustfmt breaks the call.
-		let = indent + "let " + w + " = " + w + ".with_mcp_task_permissions(Arc::new(\n" +
-			indent + indent + "IdentityTaskPermissions::new(Arc::clone(&" + store + ")),\n" +
-			indent + "));"
-	}
+	let := indent + "let " + w + " = " + w + ".with_mcp_task_permissions(Arc::new(\n" +
+		indent + indent + "IdentityTaskPermissions::new(Arc::clone(&" + store + ")),\n" +
+		indent + "));"
 	return indent + "// A task runs with no permission its caller had when it made it and\n" +
 		indent + "// does not hold now: the roles its user holds in the identity store.\n" + let
 }
@@ -358,34 +323,20 @@ func (a *RustAPI) WiresRouteGate() bool {
 
 // RuntimeRun is a worker's statement that runs a queue a part of the API's
 // database handles through Wired, or its importers' through Imports
-// (#820), keeping its outcome in worked when the
-// worker closes anything after.
+// (#820).
 func (s *RustServer) RuntimeRun() string {
 	wired, run := s.APIs[0].Imports, "run(options, shutdown)"
 	if s.Worker.RunFunc != "" {
 		wired, run = s.APIs[0].Wiring.Wired, s.Worker.RunFunc+"(options, shutdown)"
 	}
-	if s.Closes() {
-		return rustLetChain("worked", wired, run, "await")
-	}
-	const indent = "    "
-	if chain := wired + "." + run + ".await?"; len(chain) <= rustChainWidth {
-		return indent + chain + ";"
-	}
-	return indent + wired + "\n" + indent + indent + "." + run + "\n" + indent + indent + ".await?;"
+	return "    " + wired + "." + run + ".await?;"
 }
 
 // providersLet is the statement that configures the API's providers once,
-// for WiringDeps and Deps, as rustfmt lays it out: on one line when it
-// fits, and else the configure call's arguments a line each inside the
-// Arc::new it overflows into.
+// for WiringDeps and Deps.
 func (a *RustAPI) providersLet() string {
-	const indent = "    "
-	service, config := rustString(a.Service), a.Alias+"::providers::from_config(&"+a.Config+")"
-	if line := indent + "let " + a.Wiring.Providers + " = Arc::new(configure(" + service + ", " + config + ")?);"; len(line) <= rustWidth {
-		return line
-	}
-	return indent + "let " + a.Wiring.Providers + " = Arc::new(configure(\n" + indent + indent + service + ",\n" + indent + indent + config + ",\n" + indent + ")?);"
+	config := a.Alias + "::providers::from_config(&" + a.Config + ")"
+	return rustLet(a.Wiring.Providers, "Arc::new(configure("+rustString(a.Service)+", "+config+")?)")
 }
 
 // CallerProvidersLet is a server's statement that keeps Deps' providers
@@ -429,16 +380,11 @@ func (a *RustAPI) IdentityAuthenticatorLets() string {
 	var b strings.Builder
 	b.WriteString(rustLet(a.Identity, "Arc::new("+a.Identity+")") + "\n")
 	init := "Arc::new(IdentityAuthenticator::new(Arc::clone(&" + a.Identity + ")))"
-	typed := indent + "let " + a.IdentityAuthenticator + ": Arc<dyn Authenticator> = " + init + ";"
-	if len(typed) <= rustWidth {
-		b.WriteString(typed + "\n")
-	} else {
-		b.WriteString(indent + "let " + a.IdentityAuthenticator + ": Arc<dyn Authenticator> =\n" + indent + indent + init + ";\n")
-	}
+	b.WriteString(rustLet(a.IdentityAuthenticator+": Arc<dyn Authenticator>", init) + "\n")
 	if a.Wiring != nil && a.Wiring.Handlers {
 		b.WriteString(indent + "// Its routes establish their callers in the grants' authenticator\n")
 		b.WriteString(indent + "// around the identity service, and its access log records each call (#610).\n")
-		b.WriteString(rustLetChain(a.IdentityAuthenticator, a.Wiring.Wired, "wrap_authenticator("+a.IdentityAuthenticator+")", "map_err(|err| format!(\"authenticator of "+a.Service+": {err}\"))?") + "\n")
+		b.WriteString(rustLet(a.IdentityAuthenticator, a.Wiring.Wired, "wrap_authenticator("+a.IdentityAuthenticator+")", "map_err(|err| format!(\"authenticator of "+a.Service+": {err}\"))?") + "\n")
 	}
 	if a.CallerProviders != "" {
 		b.WriteString(indent + "// A provider that calls the app with its key, its slot's CALLER_KEY,\n")
@@ -446,14 +392,6 @@ func (a *RustAPI) IdentityAuthenticatorLets() string {
 		b.WriteString(indent + "// authenticator (#744, #614).\n")
 		b.WriteString(rustLetCall(a.IdentityAuthenticator, a.Alias+"::providers::caller_authenticator", "", "&"+a.CallerProviders, a.IdentityAuthenticator) + "\n")
 	}
-	wrapOne := indent + "let " + a.IdentityAuthenticator + " = Arc::new(IdentityAuthenticator::wrap(" + a.Identity + ", " + a.IdentityAuthenticator + "));"
-	if len(wrapOne) <= rustWidth {
-		b.WriteString(wrapOne)
-	} else {
-		b.WriteString(indent + "let " + a.IdentityAuthenticator + " = Arc::new(IdentityAuthenticator::wrap(\n")
-		b.WriteString(indent + indent + a.Identity + ",\n")
-		b.WriteString(indent + indent + a.IdentityAuthenticator + ",\n")
-		b.WriteString(indent + "));")
-	}
+	b.WriteString(rustLet(a.IdentityAuthenticator, "Arc::new(IdentityAuthenticator::wrap("+a.Identity+", "+a.IdentityAuthenticator+"))"))
 	return b.String()
 }

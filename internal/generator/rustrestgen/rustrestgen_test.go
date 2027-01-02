@@ -310,3 +310,24 @@ func TestWriteScaffolds(t *testing.T) {
 		t.Errorf("custom_handler.rs scaffold for the manual operation: stat err %v, want not exist", err)
 	}
 }
+
+// The generated API exposes Rust modules to the caller through lib.rs.
+// A crate-level skip alone still lets rustfmt descend into those modules.
+func checkGeneratedModule(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.ReadFile(filepath.Join(filepath.Dir(path), "lib.rs"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const guard = "#![cfg_attr(rustfmt, rustfmt::skip)]"
+	if !strings.Contains(string(root), guard) {
+		t.Errorf("generated API missing %s", guard)
+	}
+	module := "mod " + strings.TrimSuffix(filepath.Base(path), ".rs") + ";"
+	if !strings.Contains(string(root), "#[rustfmt::skip]\npub "+module) && !strings.Contains(string(root), "#[rustfmt::skip]\n"+module) {
+		t.Errorf("generated API has no guarded declaration for %s", module)
+	}
+}

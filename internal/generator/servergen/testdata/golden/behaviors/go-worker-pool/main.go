@@ -34,12 +34,10 @@ package main
 import (
 	"context"
 	"fmt"
-	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/http/go/entrypoint"
 	"github.com/parable-work/superschematic/runtime/http/go/stackconfig"
 	"github.com/parable-work/superschematic/runtime/http/go/telemetry"
 	"github.com/parable-work/superschematic/runtime/http/go/worker"
@@ -51,27 +49,12 @@ import (
 )
 
 func main() {
-	logger, err := zap.NewProduction()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fixture-pool-api-account-rechecks: build the logger: %v\n", err)
-		os.Exit(1)
-	}
-	logger = logger.With(zap.String("stack", "pool-stack"), zap.String("worker", "fixture-pool-api-account-rechecks"))
-	err = run(logger)
-	if err != nil {
-		logger.Error("worker failed", zap.Error(err))
-	}
-	_ = logger.Sync()
-	if err != nil {
-		os.Exit(1)
-	}
+	entrypoint.Main("pool-stack", "worker", "fixture-pool-api-account-rechecks", run)
 }
 
 // run builds the worker from the environment and claims and handles
 // messages until SIGTERM or SIGINT, then stops within the grace.
-func run(logger *zap.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
+func run(ctx context.Context, logger *zap.Logger) error {
 
 	// Telemetry export, on when the environment names an OTLP endpoint (D67).
 	stopTelemetry, err := telemetry.Start(ctx, telemetry.Defaults{Service: "fixture-pool-api-account-rechecks", Stack: "pool-stack", Kind: "worker", Logger: logger})

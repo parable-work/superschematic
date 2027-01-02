@@ -24,10 +24,13 @@
 //! every route of the app, stops on the signals it chooses, and the process
 //! exits when it returns: 1 when it returns an error.
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use superschematic_http_runtime::entrypoint;
 use superschematic_http_runtime::identity::{PostgresPool, Store};
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::postgres::{self, Pool};
@@ -47,44 +50,25 @@ const API: &str = "desk-app-api";
 /// The kind of deployable each line of the log names.
 const KIND: &str = "app";
 
-/// The port the app listens on when $PORT is unset.
-const DEFAULT_PORT: u16 = 8080;
-
 /// Why the app could not start, or stopped: a message that names what
 /// failed.
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
+    let defaults = Defaults {
         stack: "desk-app-stack",
         kind: KIND,
         name: "desk-app-api-backoffice",
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("desk-app-api-backoffice: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
     };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "app stopped");
-            ExitCode::FAILURE
-        }
-    }
+    telemetry::main(defaults, run()).await
 }
 
 /// Builds the app's parts from the environment, and serves the app until
 /// its `serve` returns.
 async fn run() -> Result<(), Failure> {
-    let port = listen_port()?;
-    let desk_app_api_config =
-        configure("desk-app-api", desk_app_api_api::config::load_env_config())?;
+    let port = entrypoint::listen_port()?;
+    let desk_app_api_config = configure("desk-app-api", desk_app_api_api::config::load_env_config())?;
 
     // One pool per database. A pool connects when it is first used, so the
     // app starts while its database is not up yet.
@@ -119,9 +103,8 @@ async fn run() -> Result<(), Failure> {
     .map_err(|err| format!("identity of desk-app-api: {err}"))?;
     // It verifies a calling service's credential against its callers
     // field (section 9.2).
-    let desk_app_api_service_authenticator =
-        JwtServiceAuthenticator::new(desk_app_api_config.desk_app_api_callers.clone())
-            .map_err(|err| format!("service authenticator of desk-app-api: {err}"))?;
+    let desk_app_api_service_authenticator = JwtServiceAuthenticator::new(desk_app_api_config.desk_app_api_callers.clone())
+        .map_err(|err| format!("service authenticator of desk-app-api: {err}"))?;
     let desk_app_api_implementations = desk_app_api_api::Implementations::new(
         desk_app_api_handlers,
         Arc::new(IdentityAuthenticator::new(Arc::new(desk_app_api_identity))),
@@ -144,19 +127,7 @@ async fn run() -> Result<(), Failure> {
     if let Err(err) = served {
         return Err(format!("app {APP} of {API}: {err}").into());
     }
-    tracing::info!("stopped");
     Ok(())
-}
-
-/// The port $PORT names, or DEFAULT_PORT when it is unset.
-fn listen_port() -> Result<u16, Failure> {
-    match std::env::var("PORT") {
-        Ok(value) if !value.is_empty() => value
-            .parse()
-            .map_err(|_| format!("PORT is {value:?}, which is no port").into()),
-        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(DEFAULT_PORT),
-        Err(err) => Err(format!("PORT: {err}").into()),
-    }
 }
 
 /// An API's configuration, or a failure naming the API and each variable

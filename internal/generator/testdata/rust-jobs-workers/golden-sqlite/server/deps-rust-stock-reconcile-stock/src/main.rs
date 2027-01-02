@@ -21,9 +21,10 @@
 //! output root's `impl/<service>`, the mirror this crate builds against
 //! (section 8.6): schemas-deps-rust-stock-implementation, at rust/deps-rust-stock
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Instant;
 
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::orm::sqlite::{self, Database as SqliteFile};
@@ -45,31 +46,12 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
+    let defaults = Defaults {
         stack: STACK,
         kind: logging::JOB,
         name: NAME,
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{NAME}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
     };
-    let started = Instant::now();
-    match run().await {
-        Ok(()) => {
-            tracing::info!(took = started.elapsed().as_secs_f64(), "job done");
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            tracing::error!(took = started.elapsed().as_secs_f64(), error = %err, "job failed");
-            ExitCode::FAILURE
-        }
-    }
+    telemetry::main(defaults, run()).await
 }
 
 /// Builds the job from the environment and runs it once, until its method
@@ -77,10 +59,7 @@ async fn main() -> ExitCode {
 /// second signal ends the process at once.
 async fn run() -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
-    let deps_rust_stock_config = configure(
-        "deps-rust-stock",
-        deps_rust_stock_api::config::load_env_config(),
-    )?;
+    let deps_rust_stock_config = configure("deps-rust-stock", deps_rust_stock_api::config::load_env_config())?;
 
     // One open file per database on SQLite (D116): a write waits its turn
     // on the file's one writing connection.
@@ -99,11 +78,7 @@ async fn run() -> Result<(), Failure> {
     let jobs = deps_rust_stock_impl::create_jobs(deps_rust_stock_deps)
         .await
         .map_err(|err| format!("jobs of deps-rust-stock: {err}"))?;
-    tracing::info!(
-        api = "deps-rust-stock",
-        class = "ReconcileStock",
-        "job started"
-    );
+    tracing::info!(api = "deps-rust-stock", class = "ReconcileStock", "job started");
     telemetry::job("ReconcileStock", jobs.reconcile_stock(shutdown)).await
 }
 

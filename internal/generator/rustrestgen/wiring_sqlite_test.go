@@ -2,7 +2,6 @@ package rustrestgen
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,8 +17,7 @@ const wiringSQLiteGoldenRoot = "testdata/golden-sqlite"
 
 // writeWiringGolden writes output's crate and pins files, by their path in
 // the crate, under root/name: the files that differ between the wiring on
-// Postgres and on a SQLite file. It checks that rustfmt lays out
-// src/wiring.rs as written, when rustfmt is there, and returns the files.
+// Postgres and on a SQLite file.
 func writeWiringGolden(t *testing.T, root, name string, output *APIOutput, files ...string) map[string]string {
 	t.Helper()
 	paths := naming.LocalPaths{HTTPRuntimeRust: "/repo/runtime/http/rust", ScalarRust: "/repo/third_party/superscalar/crates/core"}
@@ -55,12 +53,7 @@ func writeWiringGolden(t *testing.T, root, name string, output *APIOutput, files
 			t.Errorf("%s/%s differs from golden (run with -update to accept)", name, file)
 		}
 	}
-	if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
-		source := filepath.Join(outDir, "src", WiringFile)
-		if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", source).CombinedOutput(); err != nil {
-			t.Errorf("rustfmt lays out %s's src/wiring.rs otherwise: %v\n%s", name, err, diff)
-		}
-	}
+	checkGeneratedModule(t, filepath.Join(outDir, "src", WiringFile))
 	return generated
 }
 

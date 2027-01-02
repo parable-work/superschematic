@@ -238,11 +238,9 @@ func TestARustAppOnASQLiteFileOpensItsFile(t *testing.T) {
 		t.Fatalf("read main.rs: %v", err)
 	}
 	main := string(mainBytes)
-	// MemoryStore::close returns (), so it cannot be matched against Err.
-	if !strings.Contains(main, "\n    app_cache_store.close().await;") {
-		t.Errorf("expected the app to await memory store shutdown after serving")
-	}
 	for _, want := range []string{
+		"entrypoint::with_cleanup(run)",
+		"cleanup.store(&app_cache_store);",
 		"use std::sync::Arc;",
 		"use superschematic_http_runtime::orm::sqlite::{self, Database as SqliteFile};",
 		"open_file(\n        \"fixture-timers-db\",",
@@ -262,5 +260,62 @@ func TestARustAppOnASQLiteFileOpensItsFile(t *testing.T) {
 	crate.output.MCP.ConfirmationKey = ""
 	if _, err := servergen.PlanRust(in); err == nil || !strings.Contains(err.Error(), "outputs.api.mcpConfirmationKey") {
 		t.Fatalf("PlanRust without mcpConfirmationKey = %v, want missing confirmation key error", err)
+	}
+}
+
+// Both behavior-worker dialects open the implementation's stores. In
+// particular, declining a PostgreSQL drain slot must still run cleanup.
+func TestRustLifecycleBehaviorWorkerCleanup(t *testing.T) {
+	for _, dialect := range []string{"postgres", "sqlite"} {
+		t.Run(dialect, func(t *testing.T) {
+			root := testpaths.TempDir(t)
+			out := filepath.Join(root, "schemas", "dist")
+			paths := rustFakePaths(root)
+			paths.RulesAdapterRust = filepath.Join(root, "runtime", "engine", "rust", "rules-adapter")
+			paths.RulesBehaviorsRust = filepath.Join(root, "runtime", "engine", "rust", "rules-behaviors")
+			f := rustSchedulesFixture
+			crate := f.apiCrate(t, out, paths)
+			if dialect == "sqlite" {
+				crate = f.onSQLite(t, crate)
+			}
+			crate.output.Deps.MemoryStores = []rustrestgen.DepsMemoryStore{{Service: "worker-cache", Field: "worker_cache"}}
+			crate.config.Derived = append(crate.config.Derived, envgen.DerivedField{
+				Key: "WORKER_CACHE_MEMORY_STORE", Kind: ir.EdgeMemoryStore, Service: "worker-cache",
+			})
+			in := f.workerInput(t, root, out, paths, crate, "ProblemWakeUps", "fixture-schedules-api-problem-wake-ups")
+			planned, err := servergen.PlanRust(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := servergen.WriteRust(planned, in.Dir); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(filepath.Join(in.Dir, filepath.FromSlash(servergen.RustMainFile)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			main := string(data)
+			for _, want := range []string{
+				"telemetry::main(defaults, entrypoint::with_cleanup(run)).await",
+				"cleanup.store(&worker_cache_store);",
+				"Shutdown::on_signals()?",
+			} {
+				if strings.Count(main, want) != 1 {
+					t.Errorf("expected one %q in %s", want, main)
+				}
+			}
+			registered, workers := strings.Index(main, "cleanup.store("), strings.Index(main, "::create_workers(")
+			if registered < 0 || registered > workers {
+				t.Errorf("store cleanup missing on worker initialization failure:\n%s", main)
+			}
+			wakes := strings.Index(main, "cleanup.after(wake::settled());")
+			if dialect == "postgres" {
+				if slot := strings.Index(main, "group.take_slot("); wakes < 0 || slot < wakes || slot < workers {
+					t.Errorf("worker can return before registering cleanup:\n%s", main)
+				}
+			} else if wakes >= 0 {
+				t.Errorf("SQLite drain waits for PostgreSQL wakes:\n%s", main)
+			}
+		})
 	}
 }

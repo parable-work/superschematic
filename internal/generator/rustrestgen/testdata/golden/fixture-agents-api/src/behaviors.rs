@@ -42,17 +42,10 @@ use serde_json::{Map, Value};
 use superschematic_http_runtime::postgres::Pool;
 use superschematic_http_runtime::queue::{PostgresQueue, QueueDefinition};
 use superschematic_http_runtime::worker::{Claimed, SelfCompleting};
-use superschematic_http_runtime::{
-    matched_permissions, wake, ApiError, Authenticator, BoxError, RequestContext,
-};
-use superschematic_rules_adapter::{
-    postgres, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, ExecuteOptions, Host,
-    Layout, Refusal,
-};
+use superschematic_http_runtime::{matched_permissions, wake, ApiError, Authenticator, BoxError, RequestContext};
+use superschematic_rules_adapter::{postgres, Assurance, Caller, Claim, Core, Deadline, DeadlineRun, Error, ExecuteOptions, Host, Layout, Refusal};
 
-use crate::database_types::{
-    JobDeadline, SessionDeadline, JOB_DEADLINE_QUEUE, SESSION_DEADLINE_QUEUE,
-};
+use crate::database_types::{JobDeadline, SessionDeadline, JOB_DEADLINE_QUEUE, SESSION_DEADLINE_QUEUE};
 
 /// The layout document of fixture-agents-db's tables that compose
 /// behaviors (internal/generator/behaviorlayout), as the Go ORM's RulesLayout
@@ -1696,9 +1689,7 @@ fn job_deadlines_caller() -> Caller {
 /// fixture-agents-db's JobDeadline, on `pool`, a pool of fixture-agents-db:
 /// a queue whose handler, `run_job_deadlines_deadline`, completes each message
 /// itself, which `worker::run_worker` runs.
-pub fn job_deadlines_deadlines(
-    pool: &Pool,
-) -> Result<SelfCompleting<PostgresQueue<JobDeadline>>, BoxError> {
+pub fn job_deadlines_deadlines(pool: &Pool) -> Result<SelfCompleting<PostgresQueue<JobDeadline>>, BoxError> {
     let definition = QueueDefinition::parse(JOB_DEADLINE_QUEUE)?;
     let queue = PostgresQueue::new(pool.clone(), definition);
     Ok(SelfCompleting::new(queue))
@@ -1712,10 +1703,7 @@ pub fn job_deadlines_deadlines(
 /// again in a minute, each of which it logs; a refusal or a failure of the
 /// database rolls the transaction back and fails the message, which the
 /// queue retries after its backoff.
-pub async fn run_job_deadlines_deadline(
-    pool: &Pool,
-    claimed: Claimed<JobDeadline>,
-) -> Result<(), BoxError> {
+pub async fn run_job_deadlines_deadline(pool: &Pool, claimed: Claimed<JobDeadline>) -> Result<(), BoxError> {
     let deadline = deadline_of(&claimed.message)?;
     let claim = Claim {
         id: claimed.id.clone(),
@@ -1731,8 +1719,7 @@ pub async fn run_job_deadlines_deadline(
         &deadline,
         job_deadlines_caller(),
         Some(&claim),
-    )
-    .await?;
+    ).await?;
     tx.commit().await?;
     if !matches!(run, DeadlineRun::Ran(_)) {
         tracing::info!(
@@ -1754,9 +1741,7 @@ fn session_presence_caller() -> Caller {
 /// fixture-agents-db's SessionDeadline, on `pool`, a pool of fixture-agents-db:
 /// a queue whose handler, `run_session_presence_deadline`, completes each message
 /// itself, which `worker::run_worker` runs.
-pub fn session_presence_deadlines(
-    pool: &Pool,
-) -> Result<SelfCompleting<PostgresQueue<SessionDeadline>>, BoxError> {
+pub fn session_presence_deadlines(pool: &Pool) -> Result<SelfCompleting<PostgresQueue<SessionDeadline>>, BoxError> {
     let definition = QueueDefinition::parse(SESSION_DEADLINE_QUEUE)?;
     let queue = PostgresQueue::new(pool.clone(), definition);
     Ok(SelfCompleting::new(queue))
@@ -1770,10 +1755,7 @@ pub fn session_presence_deadlines(
 /// again in a minute, each of which it logs; a refusal or a failure of the
 /// database rolls the transaction back and fails the message, which the
 /// queue retries after its backoff.
-pub async fn run_session_presence_deadline(
-    pool: &Pool,
-    claimed: Claimed<SessionDeadline>,
-) -> Result<(), BoxError> {
+pub async fn run_session_presence_deadline(pool: &Pool, claimed: Claimed<SessionDeadline>) -> Result<(), BoxError> {
     let deadline = deadline_of(&claimed.message)?;
     let claim = Claim {
         id: claimed.id.clone(),
@@ -1789,8 +1771,7 @@ pub async fn run_session_presence_deadline(
         &deadline,
         session_presence_caller(),
         Some(&claim),
-    )
-    .await?;
+    ).await?;
     tx.commit().await?;
     if !matches!(run, DeadlineRun::Ran(_)) {
         tracing::info!(

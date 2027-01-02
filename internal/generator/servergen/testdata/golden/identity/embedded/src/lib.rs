@@ -47,6 +47,8 @@
 //! - users-admin: schemas-users-admin-implementation, at rust/users-admin
 //! - users-api: schemas-users-api-implementation, at rust/users-api
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 // What the binary carries is data, whose lines are as long as the paths
 // it names.
 #[rustfmt::skip]
@@ -105,7 +107,6 @@ const SITE_APIS: &[(&str, &str)] = &[];
 
 /// What the environment binds for its servers, by variable: `open` sets
 /// each the process's environment leaves unset.
-#[rustfmt::skip]
 const BOUND: &[(&str, &str)] = &[
     ("USERS_ADMIN_IDENTITY", "{\"cookie\":{\"secure\":false}}"),
     ("USERS_API_IDENTITY", "{\"cookie\":{\"secure\":false}}"),
@@ -262,7 +263,11 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
 
     // Before any request is served, each file goes to the model the
     // carried plans end at (D116).
-    migrate_file(&data, "users-db", USERS_DB_FILE)?;
+    migrate_file(
+        &data,
+        "users-db",
+        USERS_DB_FILE,
+    )?;
 
     // What the environment binds, where the process's environment says
     // nothing, and each database field's file.
@@ -271,7 +276,11 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
             std::env::set_var(name, value);
         }
     }
-    bind_file(&data, "USERS_DB_DATABASE_URL", USERS_DB_FILE);
+    bind_file(
+        &data,
+        "USERS_DB_DATABASE_URL",
+        USERS_DB_FILE,
+    );
 
     // Each API's configuration, from the environment.
     let users_admin_config = configure("users-admin", users_admin_api::config::load_env_config())?;
@@ -311,10 +320,7 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
         users_admin_config.users_admin_identity.clone(),
     )
     .map_err(|err| format!("identity of users-admin: {err}"))?;
-    let users_admin_implementations = users_admin_api::Implementations::new(
-        users_admin_handlers,
-        Arc::new(IdentityAuthenticator::new(Arc::new(users_admin_identity))),
-    );
+    let users_admin_implementations = users_admin_api::Implementations::new(users_admin_handlers, Arc::new(IdentityAuthenticator::new(Arc::new(users_admin_identity))));
     let users_admin_router = users_admin_api::Api::new(users_admin_implementations);
     hold(&apis.users_admin, Some(users_admin_router));
 
@@ -334,10 +340,7 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
         users_api_config.users_api_identity.clone(),
     )
     .map_err(|err| format!("identity of users-api: {err}"))?;
-    let users_api_implementations = users_api_api::Implementations::new(
-        users_api_handlers,
-        Arc::new(IdentityAuthenticator::new(Arc::new(users_api_identity))),
-    );
+    let users_api_implementations = users_api_api::Implementations::new(users_api_handlers, Arc::new(IdentityAuthenticator::new(Arc::new(users_api_identity))));
     let users_api_router = users_api_api::Api::new(users_api_implementations);
     hold(&apis.users_api, Some(users_api_router));
 

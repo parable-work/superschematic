@@ -32,11 +32,14 @@
 //! output root's `impl/<service>`, the mirror this crate builds against
 //! (section 8.6): schemas-rs-stock-implementation, at rust/rs-stock
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
 use superschematic_http_runtime::bucket::{self, Bucket};
+use superschematic_http_runtime::entrypoint;
 use superschematic_http_runtime::logging::{self, tracing};
 use superschematic_http_runtime::memorystore;
 use superschematic_http_runtime::postgres::{self, Pool};
@@ -73,41 +76,29 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
+    let defaults = Defaults {
         stack: STACK,
         kind: logging::WORKER,
         name: NAME,
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{NAME}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
     };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "worker failed");
-            ExitCode::FAILURE
-        }
-    }
+    telemetry::main(defaults, entrypoint::with_cleanup(run)).await
 }
 
 /// Builds the worker from the environment and claims and handles messages
 /// until SIGTERM or SIGINT, then stops within the grace. A second signal
 /// ends the process at once.
-async fn run() -> Result<(), Failure> {
+async fn run(cleanup: &mut entrypoint::Cleanup) -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
-    let rs_stock_config = configure(
-        "rs-stock",
-        rs_stock_api::config::load_background_env_config(),
-    )?;
+    // Wait for enqueues' wake requests even if the worker or job fails (D145).
+    cleanup.after(wake::settled());
+    let rs_stock_config = configure("rs-stock", rs_stock_api::config::load_background_env_config())?;
 
     // One pool per database, which connects when it is first used.
-    let rs_db_pool = connect("rs-db", "RS_DB_DATABASE", &rs_stock_config.rs_db_database)?;
+    let rs_db_pool = connect(
+        "rs-db",
+        "RS_DB_DATABASE",
+        &rs_stock_config.rs_db_database,
+    )?;
 
     // One client per API called.
     let rs_pricing_client = new_rs_pricing_client(&rs_stock_config.rs_pricing_service)?;
@@ -125,8 +116,8 @@ async fn run() -> Result<(), Failure> {
         "rs-cache",
         "RS_CACHE_MEMORY_STORE",
         rs_stock_config.rs_cache_memory_store.as_ref(),
-    )
-    .await;
+    ).await;
+    cleanup.store(&rs_cache_store);
 
     // rs-stock: its workers, built from its Deps.
     let rs_stock_deps = rs_stock_api::Deps {
@@ -144,13 +135,7 @@ async fn run() -> Result<(), Failure> {
     let definition = QueueDefinition::parse(rs_stock_api::database_types::STOCK_LOW_QUEUE)
         .map_err(|err| format!("queue StockLow of rs-db: {err}"))?;
     let queue = PostgresQueue::<Message>::new(rs_db_pool, definition);
-    tracing::info!(
-        api = "rs-stock",
-        class = "ReorderStock",
-        queue = "StockLow",
-        concurrency,
-        "worker started"
-    );
+    tracing::info!(api = "rs-stock", class = "ReorderStock", queue = "StockLow", concurrency, "worker started");
     // In drain mode, which the platform sets (WORKER_MODE), the worker
     // takes a slot of its queue and exits once the queue is empty (D145).
     let drain = worker::drain_from_env()?;
@@ -165,13 +150,7 @@ async fn run() -> Result<(), Failure> {
         let workers = Arc::clone(&workers);
         async move { workers.reorder_stock(message).await }
     };
-    let worked = worker::run_worker(queue, handle, options, shutdown).await;
-    // The wakes its handlers' enqueues sent are answered before it ends
-    // (D145).
-    wake::settled().await;
-    // Each memory store closes once the worker stops.
-    rs_cache_store.close().await;
-    worked?;
+    worker::run_worker(queue, handle, options, shutdown).await?;
     Ok(())
 }
 

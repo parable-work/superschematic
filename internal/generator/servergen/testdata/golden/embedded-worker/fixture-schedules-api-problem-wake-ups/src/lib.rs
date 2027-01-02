@@ -48,6 +48,8 @@
 //!
 //! - fixture-schedules-api: schemas-fixture-schedules-api-implementation
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 // What the binary carries is data, whose lines are as long as the paths
 // it names.
 #[rustfmt::skip]
@@ -350,7 +352,11 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
 
     // Before any request is served, each file goes to the model the
     // carried plans end at (D116).
-    migrate_file(&data, "fixture-schedules-db", FIXTURE_SCHEDULES_DB_FILE)?;
+    migrate_file(
+        &data,
+        "fixture-schedules-db",
+        FIXTURE_SCHEDULES_DB_FILE,
+    )?;
 
     // What the environment binds, where the process's environment says
     // nothing, and each database field's file.
@@ -366,10 +372,7 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
     );
 
     // Each API's configuration, from the environment.
-    let fixture_schedules_api_config = configure(
-        "fixture-schedules-api",
-        fixture_schedules_api_api::config::load_env_config(),
-    )?;
+    let fixture_schedules_api_config = configure("fixture-schedules-api", fixture_schedules_api_api::config::load_env_config())?;
 
     // One open file per database, shared by every API on it: a write
     // waits its turn on the file's one writing connection.
@@ -387,20 +390,12 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
         db: fixture_schedules_db_pool.clone(),
         span: logging::api_span("fixture-schedules-api"),
     };
-    let fixture_schedules_api_handlers =
-        fixture_schedules_api_impl::create(fixture_schedules_api_deps)
-            .await
-            .map_err(|err| format!("implementation of fixture-schedules-api: {err}"))?;
-    let fixture_schedules_api_implementations = fixture_schedules_api_api::Implementations::new(
-        fixture_schedules_api_handlers,
-        fixture_schedules_db_pool.clone(),
-    );
-    let fixture_schedules_api_router =
-        fixture_schedules_api_api::Api::new(fixture_schedules_api_implementations);
-    hold(
-        &apis.fixture_schedules_api,
-        Some(fixture_schedules_api_router),
-    );
+    let fixture_schedules_api_handlers = fixture_schedules_api_impl::create(fixture_schedules_api_deps)
+        .await
+        .map_err(|err| format!("implementation of fixture-schedules-api: {err}"))?;
+    let fixture_schedules_api_implementations = fixture_schedules_api_api::Implementations::new(fixture_schedules_api_handlers, fixture_schedules_db_pool.clone());
+    let fixture_schedules_api_router = fixture_schedules_api_api::Api::new(fixture_schedules_api_implementations);
+    hold(&apis.fixture_schedules_api, Some(fixture_schedules_api_router));
 
     // fixture-schedules-api's workers, built from Deps of their own, as a worker's
     // entrypoint builds them.
@@ -409,16 +404,14 @@ async fn open(options: Options) -> Result<Embedded, Failure> {
         db: fixture_schedules_db_pool.clone(),
         span: logging::api_span("fixture-schedules-api"),
     };
-    let fixture_schedules_api_workers =
-        fixture_schedules_api_impl::create_workers(fixture_schedules_api_worker_deps)
-            .await
-            .map_err(|err| format!("workers of fixture-schedules-api: {err}"))?;
+    let fixture_schedules_api_workers = fixture_schedules_api_impl::create_workers(fixture_schedules_api_worker_deps)
+        .await
+        .map_err(|err| format!("workers of fixture-schedules-api: {err}"))?;
 
     // Worker fixture-schedules-api-problem-wake-ups: ProblemWakeUps of
     // fixture-schedules-api, whose queues are claimed on fixture-schedules-db's file.
     let problem_wake_ups_handlers = Arc::clone(&fixture_schedules_api_workers);
-    let problem_wake_ups_worker_queues =
-        fixture_schedules_api_api::behaviors::problem_wake_ups_worker(problem_wake_ups_handlers)?;
+    let problem_wake_ups_worker_queues = fixture_schedules_api_api::behaviors::problem_wake_ups_worker(problem_wake_ups_handlers)?;
     let problem_wake_ups_worker = Worker::new(
         "fixture-schedules-api-problem-wake-ups",
         problem_wake_ups_worker_queues,

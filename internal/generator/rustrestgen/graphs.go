@@ -313,7 +313,7 @@ func (o *APIOutput) GraphArgs() []string {
 // GraphsInterfacesUse is src/graphs.rs's import of the graph operations'
 // Args structs.
 func (o *APIOutput) GraphsInterfacesUse() string {
-	return rustutil.UseLine("crate::interfaces", o.GraphArgs())
+	return rustutil.Use("crate::interfaces", o.GraphArgs())
 }
 
 // checkGraphDeps refuses graph operations the crate cannot serve: an API

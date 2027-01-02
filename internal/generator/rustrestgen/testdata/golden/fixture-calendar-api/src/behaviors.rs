@@ -17,12 +17,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 use superschematic_http_runtime::postgres::Pool;
-use superschematic_http_runtime::{
-    matched_permissions, wake, ApiError, Authenticator, RequestContext,
-};
-use superschematic_rules_adapter::{
-    postgres, Assurance, Caller, Core, Error, ExecuteOptions, Host, Layout, Refusal,
-};
+use superschematic_http_runtime::{matched_permissions, wake, ApiError, Authenticator, RequestContext};
+use superschematic_rules_adapter::{postgres, Assurance, Caller, Core, Error, ExecuteOptions, Host, Layout, Refusal};
 
 /// The layout document of fixture-calendar-db's tables that compose
 /// behaviors (internal/generator/behaviorlayout), as the Go ORM's RulesLayout

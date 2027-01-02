@@ -250,14 +250,14 @@ impl From<Shutdown> for CancellationToken {
 
 /// SIGTERM and SIGINT.
 #[cfg(all(feature = "server", unix))]
-struct Signals {
+pub(crate) struct Signals {
     terminate: tokio::signal::unix::Signal,
     interrupt: tokio::signal::unix::Signal,
 }
 
 #[cfg(all(feature = "server", unix))]
 impl Signals {
-    fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         use tokio::signal::unix::{signal, SignalKind};
         Ok(Self {
             terminate: signal(SignalKind::terminate())?,
@@ -267,7 +267,7 @@ impl Signals {
 
     /// The next signal's name, and the status a process it ends at once
     /// exits with: 128 and its number.
-    async fn next(&mut self) -> (&'static str, i32) {
+    pub(crate) async fn next(&mut self) -> (&'static str, i32) {
         tokio::select! {
             _ = self.terminate.recv() => ("SIGTERM", 143),
             _ = self.interrupt.recv() => ("SIGINT", 130),
@@ -277,15 +277,15 @@ impl Signals {
 
 /// Ctrl-C, where there is no SIGTERM.
 #[cfg(all(feature = "server", not(unix)))]
-struct Signals;
+pub(crate) struct Signals;
 
 #[cfg(all(feature = "server", not(unix)))]
 impl Signals {
-    fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         Ok(Self)
     }
 
-    async fn next(&mut self) -> (&'static str, i32) {
+    pub(crate) async fn next(&mut self) -> (&'static str, i32) {
         // A Ctrl-C that cannot be waited for never stops the process; its
         // platform still ends it.
         if tokio::signal::ctrl_c().await.is_err() {

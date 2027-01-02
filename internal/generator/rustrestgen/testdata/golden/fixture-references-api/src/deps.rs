@@ -55,7 +55,11 @@ impl Implementations {
     /// `attachments` is the bucket that holds the files of the row feature
     /// operations, fixture-references-files, whose URLs a file's upload and download sign
     /// (#723): what `Deps.fixture_references_files` holds.
-    pub fn new(handlers: Handlers, db: Pool, attachments: Arc<dyn Bucket>) -> Self {
+    pub fn new(
+        handlers: Handlers,
+        db: Pool,
+        attachments: Arc<dyn Bucket>,
+    ) -> Self {
         Self {
             ticket: handlers.ticket,
             authenticator: handlers.authenticator,

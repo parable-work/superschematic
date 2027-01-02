@@ -31,6 +31,8 @@
 //! output root's `impl/<service>`, the mirror this crate builds against
 //! (section 8.6): schemas-fixture-wired-api-implementation, at rust/fixture-wired-api
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,27 +67,12 @@ type Failure = Box<dyn std::error::Error + Send + Sync>;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
+    let defaults = Defaults {
         stack: STACK,
         kind: logging::WORKER,
         name: NAME,
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{NAME}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
     };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "worker failed");
-            ExitCode::FAILURE
-        }
-    }
+    telemetry::main(defaults, run()).await
 }
 
 /// Builds the worker from the environment and claims and handles messages
@@ -93,10 +80,7 @@ async fn main() -> ExitCode {
 /// ends the process at once.
 async fn run() -> Result<(), Failure> {
     let shutdown = Shutdown::on_signals()?;
-    let fixture_wired_api_config = configure(
-        "fixture-wired-api",
-        fixture_wired_api_api::config::load_env_config(),
-    )?;
+    let fixture_wired_api_config = configure("fixture-wired-api", fixture_wired_api_api::config::load_env_config())?;
 
     // One open file per database on SQLite (D116): a write waits its turn
     // on the file's one writing connection.
@@ -109,22 +93,17 @@ async fn run() -> Result<(), Failure> {
     // fixture-wired-api: its workers, built from its Deps.
     // Its database's runtime parts (#620, #622, #617, #610), which its
     // implementation's create_wiring shapes.
-    let fixture_wired_api_providers = Arc::new(configure(
-        "fixture-wired-api",
-        fixture_wired_api_api::providers::from_config(&fixture_wired_api_config),
-    )?);
+    let fixture_wired_api_providers = Arc::new(configure("fixture-wired-api", fixture_wired_api_api::providers::from_config(&fixture_wired_api_config))?);
     let fixture_wired_api_wiring_deps = fixture_wired_api_api::WiringDeps {
         db: fixture_agent_runs_db_pool.clone(),
         config: fixture_wired_api_config.clone(),
         providers: Arc::clone(&fixture_wired_api_providers),
     };
-    let fixture_wired_api_wire =
-        fixture_wired_api_impl::create_wiring(&fixture_wired_api_wiring_deps)
-            .await
-            .map_err(|err| format!("wiring of fixture-wired-api: {err}"))?;
-    let fixture_wired_api_wired =
-        fixture_wired_api_api::Wired::new(&fixture_wired_api_wiring_deps, fixture_wired_api_wire)
-            .map_err(|err| format!("runtime parts of fixture-wired-api: {err}"))?;
+    let fixture_wired_api_wire = fixture_wired_api_impl::create_wiring(&fixture_wired_api_wiring_deps)
+        .await
+        .map_err(|err| format!("wiring of fixture-wired-api: {err}"))?;
+    let fixture_wired_api_wired = fixture_wired_api_api::Wired::new(&fixture_wired_api_wiring_deps, fixture_wired_api_wire)
+        .map_err(|err| format!("runtime parts of fixture-wired-api: {err}"))?;
     let fixture_wired_api_deps = fixture_wired_api_api::Deps {
         providers: Arc::clone(&fixture_wired_api_providers),
         config: fixture_wired_api_config,
@@ -139,13 +118,7 @@ async fn run() -> Result<(), Failure> {
     // the parts were built beside goes unused.
     drop(fixture_wired_api_deps);
     let concurrency = worker::concurrency_from_env(CONCURRENCY)?;
-    tracing::info!(
-        api = "fixture-wired-api",
-        class = "InboundRuns",
-        queue = "RunRequest",
-        concurrency,
-        "worker started"
-    );
+    tracing::info!(api = "fixture-wired-api", class = "InboundRuns", queue = "RunRequest", concurrency, "worker started");
     // In drain mode, which the platform sets (WORKER_MODE), the worker
     // takes a slot of its queue and exits once the queue is empty (D145).
     let drain = worker::drain_from_env()?;
@@ -156,9 +129,7 @@ async fn run() -> Result<(), Failure> {
         prune_every: worker::DEFAULT_PRUNE_EVERY,
         drain,
     };
-    fixture_wired_api_wired
-        .run_run_request(options, shutdown)
-        .await?;
+    fixture_wired_api_wired.run_run_request(options, shutdown).await?;
     Ok(())
 }
 

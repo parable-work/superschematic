@@ -37,9 +37,7 @@ pub struct Triage {
 #[async_trait]
 impl TriageImplementation for Triage {
     async fn summary(&self, _ctx: RequestContext) -> Result<types::Summary, ApiError> {
-        Err(ApiError::not_implemented(
-            "triage.summary is not implemented",
-        ))
+        Err(ApiError::not_implemented("triage.summary is not implemented"))
     }
 }
 
@@ -67,26 +65,17 @@ pub struct DerivedRsApiFillAll {
 #[async_trait]
 impl FillAllDeriver for DerivedRsApiFillAll {
     /// Derives Article.summary.
-    async fn article_summary(
-        &self,
-        _item: DerivedItem<ArticleSummaryInputs>,
-    ) -> Result<DerivedAnswer<String>, BoxError> {
+    async fn article_summary(&self, _item: DerivedItem<ArticleSummaryInputs>) -> Result<DerivedAnswer<String>, BoxError> {
         Err("deriver FillAll: Article.summary is not implemented".into())
     }
 
     /// Derives Ticket.category.
-    async fn ticket_category(
-        &self,
-        _item: DerivedItem<TicketCategoryInputs>,
-    ) -> Result<DerivedAnswer<database_types::Category>, BoxError> {
+    async fn ticket_category(&self, _item: DerivedItem<TicketCategoryInputs>) -> Result<DerivedAnswer<database_types::Category>, BoxError> {
         Err("deriver FillAll: Ticket.category is not implemented".into())
     }
 
     /// Derives Ticket.priority.
-    async fn ticket_priority(
-        &self,
-        _item: DerivedItem<TicketPriorityInputs>,
-    ) -> Result<DerivedAnswer<String>, BoxError> {
+    async fn ticket_priority(&self, _item: DerivedItem<TicketPriorityInputs>) -> Result<DerivedAnswer<String>, BoxError> {
         Err("deriver FillAll: Ticket.priority is not implemented".into())
     }
 }
@@ -99,18 +88,12 @@ pub struct DerivedRsApiTriageTickets {
 #[async_trait]
 impl TriageTicketsDeriver for DerivedRsApiTriageTickets {
     /// Derives Ticket.category.
-    async fn ticket_category(
-        &self,
-        _item: DerivedItem<TicketCategoryInputs>,
-    ) -> Result<DerivedAnswer<database_types::Category>, BoxError> {
+    async fn ticket_category(&self, _item: DerivedItem<TicketCategoryInputs>) -> Result<DerivedAnswer<database_types::Category>, BoxError> {
         Err("deriver TriageTickets: Ticket.category is not implemented".into())
     }
 
     /// Derives Ticket.priority.
-    async fn ticket_priority(
-        &self,
-        _item: DerivedItem<TicketPriorityInputs>,
-    ) -> Result<DerivedAnswer<String>, BoxError> {
+    async fn ticket_priority(&self, _item: DerivedItem<TicketPriorityInputs>) -> Result<DerivedAnswer<String>, BoxError> {
         Err("deriver TriageTickets: Ticket.priority is not implemented".into())
     }
 }

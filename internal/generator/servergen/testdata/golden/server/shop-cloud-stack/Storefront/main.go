@@ -23,20 +23,12 @@ package main
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"net"
 	"net/http"
-	"os"
-	"os/signal"
-	"sync/atomic"
-	"syscall"
-	"time"
 
 	"github.com/go-chi/chi/v5"
-	chimiddleware "github.com/go-chi/chi/v5/middleware"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/parable-work/superschematic/runtime/http/go/entrypoint"
 	runtimemiddleware "github.com/parable-work/superschematic/runtime/http/go/middleware"
 	"github.com/parable-work/superschematic/runtime/http/go/serviceauth"
 	"github.com/parable-work/superschematic/runtime/http/go/stackconfig"
@@ -52,40 +44,13 @@ import (
 	shopapisdk "example.com/schemas/sdk/go/shop-api"
 )
 
-const (
-	// defaultPort is the port the server listens on when $PORT is unset.
-	defaultPort = "8080"
-
-	// shutdownTimeout bounds how long the requests in flight at SIGTERM or
-	// SIGINT have to finish.
-	shutdownTimeout = 10 * time.Second
-
-	// readinessTimeout bounds each check /readyz makes.
-	readinessTimeout = 2 * time.Second
-)
-
 func main() {
-	logger, err := zap.NewProduction()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Storefront: build the logger: %v\n", err)
-		os.Exit(1)
-	}
-	logger = logger.With(zap.String("stack", "shop-cloud-stack"), zap.String("server", "Storefront"))
-	err = run(logger)
-	if err != nil {
-		logger.Error("server stopped", zap.Error(err))
-	}
-	_ = logger.Sync()
-	if err != nil {
-		os.Exit(1)
-	}
+	entrypoint.Main("shop-cloud-stack", "server", "Storefront", run)
 }
 
 // run builds the server from the environment and serves until SIGTERM or
 // SIGINT.
-func run(logger *zap.Logger) error {
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stop()
+func run(ctx context.Context, logger *zap.Logger) error {
 
 	// Telemetry export, on when the environment names an OTLP endpoint (D67).
 	stopTelemetry, err := telemetry.Start(ctx, telemetry.Defaults{Service: "Storefront", Stack: "shop-cloud-stack", Kind: "server", Logger: logger})
@@ -208,67 +173,26 @@ func run(logger *zap.Logger) error {
 		return fmt.Errorf("routes of shop-reviews: %w", err)
 	}
 
-	var draining atomic.Bool
-	handler := newHandler(logger, &draining, []served{
+	server := entrypoint.Server{Logger: logger, Dependencies: []entrypoint.Dependency{
+		{Name: "shop-db", Check: shopDb.Ping},
+	}}
+	handler := server.Handler(dispatch([]served{
 		{"shop-orders", shopOrdersRouter},
 		{"shop-reviews", shopReviewsRouter},
-	}, []dependency{
-		{"shop-db", shopDb.Ping},
-	})
+	}))
 	// A client forwards the end user of the request a call is made for,
 	// whose token this keeps on the request's context (section 9.4).
 	handler = serviceauth.CaptureAuthorization(handler)
 	// With trace export on, each request but the probes is a server span
 	// (D67).
 	handler = telemetry.Handler(handler)
-	return serve(ctx, stop, logger, &draining, handler)
+	return server.Serve(ctx, handler)
 }
 
 // served is an API and the router its routes are registered on.
 type served struct {
 	api    string
 	router *chi.Mux
-}
-
-// dependency is what /readyz checks: a database, by a ping.
-type dependency struct {
-	name  string
-	check func(context.Context) error
-}
-
-// newHandler answers /healthz and /readyz, and hands every other request
-// to the router of the API that registers its method and path. A request
-// ID and a recovered panic cover every request.
-func newHandler(logger *zap.Logger, draining *atomic.Bool, apis []served, dependencies []dependency) http.Handler {
-	route := dispatch(apis)
-	return chimiddleware.RequestID(chimiddleware.Recoverer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/healthz":
-			writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
-		case "/readyz":
-			if draining.Load() {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "draining"})
-				return
-			}
-			unavailable := []string{}
-			for _, dep := range dependencies {
-				ctx, cancel := context.WithTimeout(r.Context(), readinessTimeout)
-				err := dep.check(ctx)
-				cancel()
-				if err != nil {
-					logger.Warn("not ready", zap.String("dependency", dep.name), zap.Error(err))
-					unavailable = append(unavailable, dep.name)
-				}
-			}
-			if len(unavailable) > 0 {
-				writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "unavailable", "unavailable": unavailable})
-				return
-			}
-			writeJSON(w, http.StatusOK, map[string]any{"status": "ready"})
-		default:
-			route.ServeHTTP(w, r)
-		}
-	})))
 }
 
 // dispatch hands a request to the first API, by name, whose router
@@ -293,46 +217,6 @@ func dispatch(apis []served) http.Handler {
 		}
 		apis[0].router.ServeHTTP(w, r)
 	})
-}
-
-// serve listens on $PORT until ctx ends. Then it lets a second signal end
-// the process, answers /readyz 503, and gives the requests in flight
-// shutdownTimeout to finish. The server has no idle timeout: it keeps an
-// idle connection open until the client closes it, so KeepAliveHint, which
-// states a server's idle timeout in Keep-Alive, states nothing here.
-func serve(ctx context.Context, stop context.CancelFunc, logger *zap.Logger, draining *atomic.Bool, handler http.Handler) error {
-	port := os.Getenv("PORT")
-	if port == "" {
-		port = defaultPort
-	}
-	server := &http.Server{
-		Addr:              net.JoinHostPort("", port),
-		Handler:           runtimemiddleware.KeepAliveHint(handler),
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-	errc := make(chan error, 1)
-	go func() {
-		logger.Info("listening", zap.String("addr", server.Addr))
-		errc <- server.ListenAndServe()
-	}()
-	select {
-	case err := <-errc:
-		return fmt.Errorf("listen on %s: %w", server.Addr, err)
-	case <-ctx.Done():
-	}
-	stop()
-	draining.Store(true)
-	logger.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-	if err := server.Shutdown(shutdownCtx); err != nil {
-		return fmt.Errorf("shut down: %w", err)
-	}
-	if err := <-errc; !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
-	logger.Info("stopped")
-	return nil
 }
 
 // connect builds the pool of the database field named field, which the
@@ -395,11 +279,4 @@ func serviceCredential(endpoint stackconfig.Service) (serviceauth.TokenSource, [
 		return token, c.HeaderNames(), nil
 	}
 	return nil, nil, fmt.Errorf("service credential source %q is not one the runtime ships", c.Source)
-}
-
-// writeJSON answers with status and body as JSON.
-func writeJSON(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
 }

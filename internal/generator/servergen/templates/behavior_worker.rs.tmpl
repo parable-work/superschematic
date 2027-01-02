@@ -94,6 +94,8 @@
 //! (section 8.6): {{ $api.ImplCrate }}{{ if $api.ImplDir }}, at {{ rustDocLine $api.ImplDir }}{{ end }}
 {{- end }}
 
+#![cfg_attr(rustfmt, rustfmt::skip)]
+
 use std::process::ExitCode;
 {{- if or $db.SQLite .BehaviorWorkerUsesArc }}
 use std::sync::Arc;
@@ -139,30 +141,7 @@ const GRACE: Duration = Duration::from_secs({{ $w.GraceSeconds }});
 /// failed.
 type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-#[tokio::main]
-async fn main() -> ExitCode {
-    // The log and, when the environment names an OTLP endpoint, trace export
-    // (D67), which flushes the spans still buffered as main returns.
-    let installed = telemetry::start(Defaults {
-        stack: STACK,
-        kind: logging::WORKER,
-        name: NAME,
-    });
-    let _telemetry = match installed {
-        Ok(telemetry) => telemetry,
-        Err(err) => {
-            eprintln!("{NAME}: install the logger: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "worker failed");
-            ExitCode::FAILURE
-        }
-    }
-}
+{{ template "rs-main" . }}
 {{- if $db.SQLite }}
 
 /// Builds the worker from the environment and drains its table's behavior
@@ -174,13 +153,11 @@ async fn main() -> ExitCode {
 /// behavior queues until SIGTERM or SIGINT, then stops within the grace. A
 /// second signal ends the process at once.
 {{- end }}
-async fn run() -> Result<(), Failure> {
-    let shutdown = Shutdown::on_signals()?;
-{{- template "rs-formulas" . }}
+{{ template "rs-run" . }}
 {{- if $w.Emits }}
 {{- template "rs-background-deps" . }}
 {{- if $w.Behavior.NeedsWorkers }}
-{{ rustLetChain "workers" (printf "%s::create_workers(%s)" $api.ImplAlias $api.Deps) "await" (printf "map_err(|err| format!(\"workers of %s: {err}\"))?" $api.Service) }}
+{{ rustLet "workers" (printf "%s::create_workers(%s)" $api.ImplAlias $api.Deps) "await" (printf "map_err(|err| format!(\"workers of %s: {err}\"))?" $api.Service) }}
 {{- end }}
 {{- else }}
 {{- if $api.Config }}
@@ -225,17 +202,7 @@ async fn run() -> Result<(), Failure> {
     };
     // A write this process commits to the file wakes the worker.
     let wake = Arc::clone({{ $db.Var }}.wake());
-{{- if and $w.Emits .MemoryStores }}
-    let worked =
-        worker::run_drain(Arc::new(queues), connections, Some(wake), options, shutdown).await;
-    // Each memory store closes once the worker stops.
-{{- range .MemoryStores }}
-    {{ .Var }}.close().await;
-{{- end }}
-    worked?;
-{{- else }}
     worker::run_drain(Arc::new(queues), connections, Some(wake), options, shutdown).await?;
-{{- end }}
 {{- else }}
     // In drain mode, which the platform sets (WORKER_MODE), the worker
     // takes a slot and exits once its queues are empty (D145).
@@ -268,11 +235,7 @@ async fn run() -> Result<(), Failure> {
 {{- end }}
 {{- if eq (len $w.Queues) 1 }}
 {{- $q := index $w.Queues 0 }}
-    let worked = worker::run_worker({{ $w.QueueVar $q }}, {{ $w.HandlerVar $q }}, options, shutdown).await;
-    // The wakes its handlers' commands sent are answered before it ends
-    // (D145, D151).
-    wake::settled().await;
-    worked?;
+    worker::run_worker({{ $w.QueueVar $q }}, {{ $w.HandlerVar $q }}, options, shutdown).await?;
 {{- else }}
 {{- $first := index $w.Queues 0 }}
     // The queues run together: in drain mode one slot for them all, and
@@ -286,9 +249,6 @@ async fn run() -> Result<(), Failure> {
         group.run({{ $w.QueueVar . }}, {{ $w.HandlerVar . }}, options),
 {{- end }}
     );
-    // The wakes its handlers' commands sent are answered before it ends
-    // (D145, D151).
-    wake::settled().await;
 {{- range $i, $q := $w.Queues }}
     ran.{{ $i }}?;
 {{- end }}

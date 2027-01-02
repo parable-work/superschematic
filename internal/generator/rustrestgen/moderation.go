@@ -83,8 +83,7 @@ func (o *APIOutput) ModerationService() string {
 	return codegen.TitleCase(o.ModerationDialect()) + "ModerationService"
 }
 
-// ModerationTargetLines are the fields of t's TargetConfig, as rustfmt lays
-// a struct's out.
+// ModerationTargetLines are the fields of t's TargetConfig.
 func ModerationTargetLines(t sqlutil.ModerationTarget) []string {
 	owned := func(s string) string { return rustString(s) + ".to_owned()" }
 	option := func(s string) string {

@@ -2,7 +2,6 @@ package rustrestgen
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -19,8 +18,8 @@ var audienceLevelsFixture = behaviorFixture{api: "fixture-audience-levels-api", 
 // TestTheBehaviorOperationsOfATableWithLevelsAskTheirLevel: the crate of an
 // API that serves the behavior operations of a table whose @audience lists
 // levels (#1324) holds each to the level the layout gives it, and a
-// proposal of Revisions to what an update of its fields asks, in source
-// rustfmt leaves as it is on either database. One over a table with no
+// proposal of Revisions to what an update of its fields asks on either
+// database. One over a table with no
 // levels, whose Revisions could move no row, asks whether an operation
 // writes.
 func TestTheBehaviorOperationsOfATableWithLevelsAskTheirLevel(t *testing.T) {
@@ -59,7 +58,6 @@ func TestTheBehaviorOperationsOfATableWithLevelsAskTheirLevel(t *testing.T) {
 	deps.DatabaseTypesCrate = "schemas-fixture-audience-levels-db-types"
 	deps.DatabaseTypesPath = "../../types/rust/" + audienceLevelsFixture.db
 	deps.Buckets = []DepsBucket{rowFeaturesBucket}
-	rustfmt, fmtErr := exec.LookPath("rustfmt")
 	for _, sqlite := range []bool{false, true} {
 		for _, hasTenancy := range []bool{false, true} {
 			out := audienceLevelsFixture.generate(t, db)
@@ -83,12 +81,10 @@ func TestTheBehaviorOperationsOfATableWithLevelsAskTheirLevel(t *testing.T) {
 					t.Errorf("src/behaviors.rs (sqlite=%v, tenancy=%v) has no %s", sqlite, hasTenancy, want)
 				}
 			}
-			if fmtErr != nil {
-				continue
+			if sqlite {
+				checkSQLiteReach(t, source, true, hasTenancy)
 			}
-			if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", path).CombinedOutput(); err != nil {
-				t.Errorf("rustfmt lays out src/behaviors.rs otherwise (sqlite=%v, tenancy=%v): %v\n%s", sqlite, hasTenancy, err, diff)
-			}
+			checkGeneratedModule(t, path)
 		}
 	}
 }

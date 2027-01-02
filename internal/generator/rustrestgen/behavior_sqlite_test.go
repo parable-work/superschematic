@@ -21,8 +21,7 @@ const sqliteBehaviorsGoldenRoot = "testdata/golden-sqlite"
 
 // writeSQLiteBehaviorsGolden writes the fixture's crate with its Deps on a
 // SQLite file and pins the files that differ from the crate on Postgres:
-// Cargo.toml, src/deps.rs and src/behaviors.rs. It returns them, and checks
-// that rustfmt lays out behaviors.rs as written, when rustfmt is there.
+// Cargo.toml, src/deps.rs and src/behaviors.rs.
 func writeSQLiteBehaviorsGolden(t *testing.T, name string, output *APIOutput, deps DepsInfo) map[string]string {
 	t.Helper()
 	deps.SQLite = true
@@ -62,12 +61,7 @@ func writeSQLiteBehaviorsGolden(t *testing.T, name string, output *APIOutput, de
 			t.Errorf("%s/%s differs from golden (run with -update to accept)", name, file)
 		}
 	}
-	if rustfmt, err := exec.LookPath("rustfmt"); err == nil {
-		source := filepath.Join(outDir, "src", "behaviors.rs")
-		if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", source).CombinedOutput(); err != nil {
-			t.Errorf("rustfmt lays out %s's src/behaviors.rs otherwise: %v\n%s", name, err, diff)
-		}
-	}
+	checkGeneratedModule(t, filepath.Join(outDir, "src", "behaviors.rs"))
 	return generated
 }
 
@@ -92,7 +86,7 @@ func TestWriteRustAPIGoldenTimersOnSQLite(t *testing.T) {
 		"src/deps.rs": {"pub db: Arc<Database>,", "behaviors: crate::behaviors::Behaviors::new(db),"},
 		"src/behaviors.rs": {
 			"use superschematic_http_runtime::worker::{Claimed, SqliteWorker, Unit};",
-			"use crate::database_types::{\n    TicketChange, TicketDeadline, TICKET_CHANGE_QUEUE, TICKET_DEADLINE_QUEUE,\n};",
+			"use crate::database_types::{TicketChange, TicketDeadline, TICKET_CHANGE_QUEUE, TICKET_DEADLINE_QUEUE};",
 			"pub struct Behaviors {\n    db: Arc<Database>,\n",
 			".write_async(move |connection| {",
 			"sqlite::run_operation(",
@@ -104,7 +98,7 @@ func TestWriteRustAPIGoldenTimersOnSQLite(t *testing.T) {
 			"let worker = worker.queue_in_unit(changes, run_ticket_timers_change)?;",
 			"pub fn run_ticket_timers_deadline(\n    unit: &Unit<'_>,\n    claimed: Claimed<TicketDeadline>,\n    now: SystemTime,\n) -> Result<(), BoxError> {",
 			"let host = host_at(now);",
-			"let run = unit.with(|connection| {\n        sqlite::run_deadline(",
+			"let run = unit.with(|connection| sqlite::run_deadline(",
 			"sqlite::run_change(",
 			"Some(&claim),",
 		},
@@ -140,8 +134,8 @@ func TestWriteRustAPIGoldenSchedulesOnSQLite(t *testing.T) {
 		"pub fn problem_wake_ups_worker(workers: Arc<dyn crate::Workers>) -> Result<SqliteWorker, BoxError> {",
 		"let handle = move |unit: &Unit<'_>, claimed: Claimed<ProblemEvent>, now: SystemTime| {\n        run_problem_wake_ups_event(unit, workers.as_ref(), claimed, now)\n    };",
 		"let worker = worker.queue_in_unit(events, handle)?;",
-		"let spent =\n        unit.with(|connection| sqlite::spend_event(&host, connection, \"Problem\", Some(&claim)))?;",
-		"block_on(problem_wake_ups_event(workers, &run, &claimed.message))",
+		"let spent = unit.with(|connection| sqlite::spend_event(\n        &host,\n        connection,\n        \"Problem\",\n        Some(&claim),\n    ))?;",
+		"block_on(problem_wake_ups_event(\n        workers,\n        &run,\n        &claimed.message,\n    ))",
 		"workers.problem_wake_ups_schedules_run(typed, run).await",
 	} {
 		if !strings.Contains(generated["src/behaviors.rs"], text) {
@@ -150,15 +144,10 @@ func TestWriteRustAPIGoldenSchedulesOnSQLite(t *testing.T) {
 	}
 }
 
-// TestBehaviorsOnSQLiteAreLaidOutAsRustfmtLaysThem writes src/behaviors.rs
-// of each behavior fixture with a worker over a SQLite file, an operation
-// of a table as a whole and the caller's preconditions among them, and
-// holds each to rustfmt's layout. It skips without rustfmt.
-func TestBehaviorsOnSQLiteAreLaidOutAsRustfmtLaysThem(t *testing.T) {
-	rustfmt, err := exec.LookPath("rustfmt")
-	if err != nil {
-		t.Skip("rustfmt not available")
-	}
+// Cargo fmt checks the whole generated crate, including its module declarations.
+func TestGeneratedSQLiteBehaviorCratesPassCargoFmt(t *testing.T) {
+	cargo, cargoErr := exec.LookPath("cargo")
+	_, fmtErr := exec.LookPath("rustfmt")
 	seen := map[string]bool{}
 	for name, fixture := range map[string]func(*testing.T) (*APIOutput, DepsInfo){
 		agentsFixture.api:    agentsDeps,
@@ -182,9 +171,13 @@ func TestBehaviorsOnSQLiteAreLaidOutAsRustfmtLaysThem(t *testing.T) {
 			if err := WriteAPI(output, outDir); err != nil {
 				t.Fatalf("write api: %v", err)
 			}
-			source := filepath.Join(outDir, "src", "behaviors.rs")
-			if diff, err := exec.Command(rustfmt, "--edition", "2021", "--check", source).CombinedOutput(); err != nil {
-				t.Errorf("rustfmt lays out %s's src/behaviors.rs otherwise: %v\n%s", name, err, diff)
+			checkGeneratedModule(t, filepath.Join(outDir, "src", "behaviors.rs"))
+			if cargoErr == nil && fmtErr == nil {
+				cmd := exec.Command(cargo, "fmt", "--check")
+				cmd.Dir = outDir
+				if out, err := cmd.CombinedOutput(); err != nil {
+					t.Errorf("cargo fmt --check on %s: %v\n%s", name, err, out)
+				}
 			}
 		})
 	}
@@ -262,5 +255,23 @@ func TestWhatARustAPIOnASQLiteFileRuns(t *testing.T) {
 	}
 	if got := output.RuntimeFeatures(); !slices.Equal(got, []string{"identity", "sqlite", "identity-sqlite"}) {
 		t.Errorf("the runtime's features = %v, want its identity store on SQLite", got)
+	}
+}
+
+// The SQLite write passes its access and optional tenant to reach. With
+// levels, require_change needs both values again after that call.
+func checkSQLiteReach(t *testing.T, source []byte, levels, tenancy bool) {
+	t.Helper()
+	suffix := ""
+	if levels {
+		suffix = ".clone()"
+	}
+	args := "connection,access" + suffix + ","
+	if tenancy {
+		args += "tenant" + suffix + ","
+	}
+	want := "reach(" + args + "&type_name,&key,&use_id,&operation,)?;"
+	if !strings.Contains(strings.Join(strings.Fields(string(source)), ""), want) {
+		t.Errorf("src/behaviors.rs (levels=%v, tenancy=%v) lacks %s", levels, tenancy, want)
 	}
 }
