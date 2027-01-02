@@ -1334,39 +1334,44 @@ impl<C: Client> Routes<'_, C> {
         Ok(views.pop().unwrap_or(Value::Null))
     }
 
-    /// The `@computed` members of a row's view (#812), each the value its
-    /// use's view answers for the row: the repositories read the row
-    /// through the behaviors' core as the operation's caller, once per use,
-    /// so a count leaves out the rows the caller may not read. A value the
-    /// read leaves out (a min of no row) is null.
-    async fn computed(&self, row: &Values, view: &mut Value) -> Result<(), ApiError> {
-        let computed = &self.operation.computed;
-        if computed.is_empty() {
+    /// Request all uses for the page together. A behavior computes its
+    /// fields as this caller, so a count still excludes unreadable rows.
+    async fn computed(&self, rows: &[Values], views: &mut [Value]) -> Result<(), ApiError> {
+        if rows.is_empty() || self.operation.computed.is_empty() {
             return Ok(());
         }
-        let key = row
-            .get(&self.runner.table.key)
-            .cloned()
-            .unwrap_or(Value::Null);
-        let mut read: BTreeMap<&str, Values> = BTreeMap::new();
-        for (member, path) in computed {
+        let mut uses = BTreeMap::<_, Vec<_>>::new();
+        for (member, path) in &self.operation.computed {
             let (use_member, field) = path.split_once('.').ok_or_else(|| {
                 ApiError::internal(format!(
                     "table operation: {}'s view computes {member} from {path}, which names no use and field",
                     self.operation.table
                 ))
             })?;
-            if !read.contains_key(use_member) {
-                let fields = self.runner.view(use_member, &key).await?;
-                read.insert(use_member, fields);
-            }
-            let value = read
-                .get(use_member)
-                .and_then(|fields| fields.get(field))
-                .cloned()
-                .unwrap_or(Value::Null);
-            if let Value::Object(members) = view {
-                members.insert(member.clone(), value);
+            uses.entry(use_member).or_default().push((member, field));
+        }
+        let keys: Vec<_> = rows
+            .iter()
+            .map(|row| {
+                row.get(&self.runner.table.key)
+                    .cloned()
+                    .unwrap_or(Value::Null)
+            })
+            .collect();
+        let members: Vec<_> = uses.keys().copied().collect();
+        let page = self.runner.view_many(&members, &keys).await?;
+        for (view, fields) in views.iter_mut().zip(page) {
+            if let Value::Object(view) = view {
+                for (&name, paths) in &uses {
+                    let values = fields.get(name);
+                    for &(member, field) in paths {
+                        let value = values
+                            .and_then(|v| v.get(field))
+                            .cloned()
+                            .unwrap_or(Value::Null);
+                        view.insert(member.clone(), value);
+                    }
+                }
             }
         }
         Ok(())
@@ -1448,7 +1453,7 @@ impl<C: Client> Routes<'_, C> {
                     let filter = condition(&child_key_field, "in", Value::Array(keys));
                     let options = FindOptions {
                         skip_count: true,
-                        limit: Some(i32::MAX as u32),
+                        limit: Some(child_runner.relation_limit()),
                         ..Default::default()
                     };
                     child_runner
@@ -1536,13 +1541,14 @@ impl<C: Client> Routes<'_, C> {
         let mut records = Vec::new();
         for row in source_rows {
             let mut opened = Vec::new();
-            let mut view = view_of(operation, row, self.principal, &mut opened);
-            self.computed(row, &mut view).await?;
-            self.others(row, &mut view);
-            views.push(view);
+            views.push(view_of(operation, row, self.principal, &mut opened));
             for reveal in opened {
                 records.push(self.reveal_entry(reveal));
             }
+        }
+        self.computed(source_rows, &mut views).await?;
+        for (row, view) in source_rows.iter().zip(&mut views) {
+            self.others(row, view);
         }
         if records.is_empty() {
             return Ok(views);
@@ -1563,9 +1569,7 @@ impl<C: Client> Routes<'_, C> {
             table: log,
             client: self.runner.client,
         };
-        for record in &records {
-            runner.create_one(record).await?;
-        }
+        runner.create_many(&records).await?;
         Ok(views)
     }
 
@@ -2604,6 +2608,13 @@ mod tests {
 
             async fn core_read(&self, _read: CoreRead<'_>) -> Result<Value, Error> {
                 Ok(Value::Null)
+            }
+
+            async fn core_read_many(
+                &self,
+                _read: super::super::CoreReadMany<'_>,
+            ) -> Result<Vec<Values>, Error> {
+                unreachable!()
             }
 
             async fn core_deadline(

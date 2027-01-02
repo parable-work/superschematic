@@ -16,10 +16,10 @@ use serde_json::Value;
 use super::plan::{key_text, row_key_text, DeletePlan, Plan, PlannedListOp, Statement, UpdatePlan};
 use super::{
     AccessCaller, AudienceLevel, AudienceNeed, AudienceParent, AudienceSharing, Column, CoreCreate,
-    CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreRestore, CoreTableOperation, CoreUpdate,
-    CreateOptions, CreatedKeys, DeadlineClaim, DeadlineRun, Dialect, Error, Fence, FindOptions,
-    Found, MergeResult, PageOptions, RowAccess, RowPage, Table, UpsertManyOptions, UpsertOptions,
-    UpsertStatus, Upserted, Values, WriteOptions, VERSION,
+    CoreDeadline, CoreDelete, CoreOperation, CoreRead, CoreReadMany, CoreRestore,
+    CoreTableOperation, CoreUpdate, CreateOptions, CreatedKeys, DeadlineClaim, DeadlineRun,
+    Dialect, Error, Fence, FindOptions, Found, MergeResult, PageOptions, RowAccess, RowPage, Table,
+    UpsertManyOptions, UpsertOptions, UpsertStatus, Upserted, Values, WriteOptions, VERSION,
 };
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 
@@ -94,6 +94,11 @@ pub(crate) trait Client {
     /// Reads a row through the core as the caller (#713), and answers the
     /// use's fields it computes through its reads.
     fn core_read(&self, read: CoreRead<'_>) -> impl Future<Output = Result<Value, Error>>;
+
+    fn core_read_many(
+        &self,
+        read: CoreReadMany<'_>,
+    ) -> impl Future<Output = Result<Vec<Values>, Error>>;
 
     /// Runs a due deadline of a row through the core (#622).
     fn core_deadline(
@@ -576,7 +581,12 @@ impl<C: Client> Runner<'_, C> {
             .collect();
         for chunk in keys.chunks(REACH_BATCH) {
             let reached: std::collections::HashSet<String> = self
-                .rows(&self.plan.reach_many(chunk, true)?, 0)
+                .rows(
+                    &self
+                        .plan
+                        .reach_many(chunk, true, &self.table.statements.columns)?,
+                    0,
+                )
                 .await?
                 .iter()
                 .map(|(row, _)| row.get(&self.table.key).unwrap_or(&Value::Null).to_string())
@@ -910,8 +920,7 @@ impl<C: Client> Runner<'_, C> {
         in_op.insert("in".to_owned(), Value::Array(unique_keys));
         let mut filter = Values::new();
         filter.insert(many.column.clone(), Value::Object(in_op));
-        let limit =
-            u32::try_from(self.plan.definition.many_limit.unwrap_or(1_000_000)).unwrap_or(u32::MAX);
+        let limit = self.relation_limit();
         let found = target_runner
             .find_many(
                 Some(&filter),
@@ -2174,6 +2183,58 @@ impl<C: Client> Runner<'_, C> {
         }
     }
 
+    /// The shared child row bound for repository reads and route includes.
+    pub(crate) fn relation_limit(&self) -> u32 {
+        u32::try_from(self.plan.definition.many_limit.unwrap_or(1_000_000)).unwrap_or(u32::MAX)
+    }
+
+    /// Check the entire page before asking the core about any of it.
+    /// Keep the first missing key in page order, including duplicate keys.
+    pub(crate) async fn view_many(
+        &self,
+        members: &[&str],
+        keys: &[Value],
+    ) -> Result<Vec<Values>, Error> {
+        if keys.is_empty() || members.is_empty() {
+            return Ok(Vec::new());
+        }
+        if self.plan.kept(self.table) || self.table.tenant_scoped {
+            let column = self.table.key_column();
+            for chunk in keys.chunks(512) {
+                let statement = self.plan.reach_many(chunk, false, &column.qualified)?;
+                let rows = self.client.cells(self.table, &statement, &[column]).await?;
+                let found: HashSet<_> = rows
+                    .iter()
+                    .filter_map(|row| key_text(column, row.first()?))
+                    .collect();
+                for key in chunk {
+                    if !key_text(column, key).is_some_and(|key| found.contains(&key)) {
+                        return Err(self.not_found(key));
+                    }
+                }
+            }
+        }
+        let read = self.plan.core_read_many(members, keys)?;
+        let rows = self.client.core_read_many(read).await.map_err(|err| {
+            let key = match &err {
+                Error::Refused(refusal) if refusal.code == "not_found" => keys
+                    .iter()
+                    .find(|key| self.plan.names(&refusal.message, key)),
+                _ => None,
+            };
+            self.core_miss(err, key.unwrap_or(&keys[0]))
+        })?;
+        if rows.len() != keys.len() {
+            return Err(Error::Definition(format!(
+                "{}: expected {} computed views, got {}",
+                self.table.name,
+                keys.len(),
+                rows.len()
+            )));
+        }
+        Ok(rows)
+    }
+
     /// Runs a due deadline of a row of the table through the behaviors' core
     /// (D103, #622), spending `claim` in the same transaction unit when given.
     pub(crate) async fn run_deadline(
@@ -2977,10 +3038,17 @@ mod tests {
         async fn cells(
             &self,
             _table: &Table,
-            _statement: &Statement,
-            _columns: &[&Column],
+            statement: &Statement,
+            columns: &[&Column],
         ) -> Result<Vec<Vec<Value>>, Error> {
-            Ok(Vec::new())
+            self.log.lock().unwrap().push(statement.sql.clone());
+            if !statement.sql.contains(" IN (") {
+                return Ok(Vec::new());
+            }
+            assert_eq!(columns.len(), 1);
+            assert_eq!(columns[0].name, "id");
+            assert_eq!(statement.args.last().unwrap().value, "tenant-1");
+            Ok(vec![vec![Value::from("b")], vec![Value::from("a")]])
         }
 
         async fn execute(&self, _table: &Table, statement: &Statement) -> Result<u64, Error> {
@@ -3025,6 +3093,19 @@ mod tests {
         async fn core_read(&self, _read: CoreRead<'_>) -> Result<Value, Error> {
             unreachable!()
         }
+        async fn core_read_many(&self, read: CoreReadMany<'_>) -> Result<Vec<Values>, Error> {
+            self.log.lock().unwrap().push("read_many".into());
+            assert_eq!(read.members, &["progress", "status"]);
+            assert_eq!(
+                read.session.tenant.as_ref().unwrap().tenant_id(),
+                "tenant-1"
+            );
+            Ok(read
+                .keys
+                .into_iter()
+                .map(|key| Values::from_iter([("key".into(), Value::String(key))]))
+                .collect())
+        }
         async fn core_deadline(&self, _deadline: CoreDeadline<'_>) -> Result<DeadlineRun, Error> {
             unreachable!()
         }
@@ -3057,6 +3138,7 @@ mod tests {
                 ],
                 "statements": {
                   "columns": "\"id\", \"label\"",
+                  "findMany": "SELECT %s FROM item%s%s%s",
                   "insertMany": "INSERT INTO item (%s) VALUES %s RETURNING %s"
                 }
               }]
@@ -3070,6 +3152,53 @@ mod tests {
             .as_object()
             .unwrap()
             .clone()
+    }
+
+    #[tokio::test]
+    async fn computed_views_check_reach_once_before_reading_all_members_as_the_caller() {
+        let mut def = mock_pg_def();
+        def.tables[0].tenant_scoped = true;
+        def.tables[0].behaviors = Some(Default::default());
+        let table = def.table("Item").unwrap();
+        let session = super::super::Session {
+            tenant: Some(crate::tenancy::TenantContext::for_test("tenant-1", None)),
+            ..Default::default()
+        };
+        let client = MockPgClient {
+            in_tx: true,
+            fail_on_insert: None,
+            log: Mutex::new(Vec::new()),
+            inserts: Mutex::new(0),
+        };
+        let runner = Runner {
+            plan: Plan::new(&def, table, &session).unwrap(),
+            table,
+            client: &client,
+        };
+        let members = ["progress", "status"];
+        assert!(runner.view_many(&members, &[]).await.unwrap().is_empty());
+        let keys = [Value::from("a"), Value::from("b"), Value::from("a")];
+        let views = runner.view_many(&members, &keys).await.unwrap();
+        assert_eq!(
+            views
+                .iter()
+                .map(|row| row["key"].clone())
+                .collect::<Vec<_>>(),
+            keys
+        );
+        let missing = [Value::from("a"), Value::from("c"), Value::from("d")];
+        assert!(matches!(runner.view_many(&members, &missing).await,
+            Err(Error::NotFound(message)) if message == "Item c not found"));
+        let log = client.log.lock().unwrap();
+        assert_eq!(log.len(), 3);
+        assert!(
+            log[0].starts_with("SELECT item.id FROM item")
+                && log[0].contains(" IN (")
+                && log[0].contains("tenant_id"),
+            "{log:?}"
+        );
+        assert_eq!(log[1], "read_many");
+        assert!(log[2].starts_with("SELECT item.id FROM item"));
     }
 
     #[tokio::test]

@@ -211,7 +211,7 @@ func (h Host) Purges(typeName, useID, name string) (bool, error) {
 	if use == nil {
 		return false, nil
 	}
-	declarations, err := h.core().Declarations()
+	declarations, err := declarationsOf(h.core())
 	if err != nil {
 		return false, err
 	}

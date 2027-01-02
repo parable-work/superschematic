@@ -119,6 +119,7 @@ type multiplexSession struct {
 	closed      bool
 	closeWSCode uint16
 	closeWSMsg  string
+	terminal    []Frame // read only after outCh closes
 
 	outCh  chan string
 	doneCh chan struct{}
@@ -154,49 +155,8 @@ type activeMuxSub struct {
 }
 
 func (s *multiplexSession) run() {
-	// Dedicated writer goroutine draining the bounded outbound queue.
 	var writerWG sync.WaitGroup
-	writerWG.Add(1)
-	go func() {
-		defer writerWG.Done()
-		for {
-			select {
-			case msg, ok := <-s.outCh:
-				if !ok {
-					return
-				}
-				s.mu.Lock()
-				s.queuedBytes -= len(msg)
-				s.mu.Unlock()
-				if err := s.conn.WriteText(msg); err != nil {
-					s.shutdown()
-					return
-				}
-			case <-s.doneCh:
-				// Flush every queued terminal frame before sending the WebSocket Close frame.
-				for {
-					select {
-					case msg, ok := <-s.outCh:
-						if !ok {
-							return
-						}
-						_ = s.conn.WriteText(msg)
-					default:
-						s.mu.Lock()
-						wsCode := s.closeWSCode
-						wsMsg := s.closeWSMsg
-						s.mu.Unlock()
-						if wsCode != 0 {
-							_ = s.conn.WriteClose(wsCode, wsMsg)
-						} else {
-							_ = s.conn.Close()
-						}
-						return
-					}
-				}
-			}
-		}
-	}()
+	writerWG.Go(s.write)
 
 	unregClose := s.hub.OnClose(func() {
 		s.closeAll("server_draining", 0, "")
@@ -213,6 +173,33 @@ func (s *multiplexSession) run() {
 
 	s.shutdown()
 	writerWG.Wait()
+}
+
+// One goroutine writes every data and terminal frame. A stalled write
+// cannot hold up a hub publisher, even when the queue is full.
+func (s *multiplexSession) write() {
+	defer func() { _ = s.conn.Close() }()
+	for msg := range s.outCh {
+		s.mu.Lock()
+		s.queuedBytes -= len(msg)
+		discard := s.closeWSCode == 1008
+		s.mu.Unlock()
+		if !discard {
+			if err := s.conn.WriteText(msg); err != nil {
+				s.shutdown()
+				return
+			}
+		}
+	}
+	for _, frame := range s.terminal {
+		raw, _ := json.Marshal(frame)
+		if err := s.conn.WriteText(string(raw)); err != nil {
+			return
+		}
+	}
+	if s.closeWSCode != 0 {
+		_ = s.conn.WriteClose(s.closeWSCode, s.closeWSMsg)
+	}
 }
 
 func (s *multiplexSession) sendFrame(frame Frame) bool {
@@ -233,7 +220,7 @@ func (s *multiplexSession) sendTerminalFrame(frame Frame) {
 
 func (s *multiplexSession) enqueue(msg string, terminal bool) bool {
 	s.mu.Lock()
-	if s.closed && !terminal {
+	if s.closed {
 		s.mu.Unlock()
 		return false
 	}
@@ -257,33 +244,21 @@ func (s *multiplexSession) enqueue(msg string, terminal bool) bool {
 }
 
 func (s *multiplexSession) terminateSlowConsumer() {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	s.closed = true
-	ids := make([]string, 0, len(s.subs))
-	for id, sub := range s.subs {
-		ids = append(ids, id)
-		sub.cancel()
-		sub.unsubNotice()
-		sub.releaseSlot()
-	}
-	clear(s.subs)
-	s.mu.Unlock()
+	s.closeAll("slow_consumer", 0, "")
+}
 
-	for _, id := range ids {
-		raw, _ := json.Marshal(Frame{Type: "closed", SubID: id, Code: "slow_consumer"})
-		_ = s.conn.WriteText(string(raw))
-	}
-	_ = s.conn.WriteClose(1008, "slow_consumer")
-	close(s.doneCh)
+func (s *multiplexSession) shutdown() {
+	s.closeAll("", 0, "")
 }
 
 func (s *multiplexSession) closeAll(code string, status int, message string) {
 	wsCode := uint16(1000)
-	if code == "unauthorized" || code == "forbidden" {
+	switch code {
+	case "":
+		wsCode = 0
+	case "slow_consumer":
+		wsCode = 1008
+	case "unauthorized", "forbidden":
 		wsCode = 4401
 	}
 	s.mu.Lock()
@@ -301,42 +276,23 @@ func (s *multiplexSession) closeAll(code string, status int, message string) {
 	clear(s.subs)
 	s.mu.Unlock()
 
+	if wsCode == 0 {
+		_ = s.conn.Close()
+	} else {
+		s.conn.beginClose()
+	}
 	for _, sub := range subs {
 		sub.cancel()
 		sub.unsubNotice()
 		sub.releaseSlot()
-		s.sendTerminalFrame(Frame{
-			Type:    "closed",
-			SubID:   sub.subID,
-			Code:    code,
-			Status:  status,
-			Message: message,
-		})
+		if wsCode != 0 {
+			s.terminal = append(s.terminal, Frame{Type: "closed", SubID: sub.subID, Code: code, Status: status, Message: message})
+		}
 	}
+	// A sender checks closed and queues under mu. Once closed, there are
+	// no more sends. Closing outCh publishes the final frames to write.
 	close(s.doneCh)
-}
-
-func (s *multiplexSession) shutdown() {
-	s.mu.Lock()
-	if s.closed {
-		s.mu.Unlock()
-		return
-	}
-	s.closed = true
-	subs := make([]*activeMuxSub, 0, len(s.subs))
-	for _, sub := range s.subs {
-		subs = append(subs, sub)
-	}
-	clear(s.subs)
-	s.mu.Unlock()
-
-	for _, sub := range subs {
-		sub.cancel()
-		sub.unsubNotice()
-		sub.releaseSlot()
-	}
-	close(s.doneCh)
-	_ = s.conn.Close()
+	close(s.outCh)
 }
 
 func (s *multiplexSession) handleMessage(text string) {

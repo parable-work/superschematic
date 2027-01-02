@@ -116,12 +116,6 @@ func (w *where) eq(field string, v any) *where {
 	return w
 }
 
-// ne keeps the rows whose field is not v, null among them.
-func (w *where) ne(field string, v any) *where {
-	w.cond(fmt.Sprintf("%s IS DISTINCT FROM %s", w.t.c(field), w.arg(w.t.value(field, v))))
-	return w
-}
-
 // in keeps the rows whose field is one of values, each as eq writes it.
 func (w *where) in(field string, values ...string) *where {
 	list := make([]any, 0, len(values))

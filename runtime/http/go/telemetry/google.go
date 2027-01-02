@@ -10,8 +10,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/parable-work/superschematic/runtime/http/go/internal/credentials"
 )
 
 // Google's OTLP endpoint (D67, amended): Cloud Trace takes OTLP over HTTP
@@ -59,10 +60,6 @@ const metadataHostVariable = "GCE_METADATA_HOST"
 // token.
 const googleTokenPath = "/computeMetadata/v1/instance/service-accounts/default/token"
 
-// googleTokenMargin is how long before it expires an access token is
-// fetched again.
-const googleTokenMargin = 5 * time.Minute
-
 // maxGoogleTokenBytes bounds the metadata server's answer.
 const maxGoogleTokenBytes = 64 << 10
 
@@ -102,9 +99,7 @@ type googleTokenTransport struct {
 	tokenURL string
 	now      func() time.Time
 
-	mu      sync.Mutex
-	token   string
-	expires time.Time
+	cache credentials.Cache[string]
 }
 
 // newGoogleTokenTransport is a googleTokenTransport over base, nil for
@@ -145,41 +140,36 @@ func (g *googleTokenTransport) RoundTrip(req *http.Request) (*http.Response, err
 // accessToken returns the token held, or a new one from the metadata
 // server when it expires within the margin.
 func (g *googleTokenTransport) accessToken(req *http.Request) (string, error) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.token != "" && g.now().Add(googleTokenMargin).Before(g.expires) {
-		return g.token, nil
-	}
-	get, err := http.NewRequestWithContext(req.Context(), http.MethodGet, g.tokenURL, nil)
-	if err != nil {
-		return "", err
-	}
-	get.Header.Set("Metadata-Flavor", "Google")
-	resp, err := g.base.RoundTrip(get)
-	if err != nil {
-		return "", fmt.Errorf("telemetry: the access token for %s: %w", req.URL.Host, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxGoogleTokenBytes))
-	if err != nil {
-		return "", fmt.Errorf("telemetry: the access token for %s: %w", req.URL.Host, err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("telemetry: the access token for %s: the metadata server answered %d: %s", req.URL.Host, resp.StatusCode, strings.TrimSpace(string(body)))
-	}
-	var answer struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-	}
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return "", fmt.Errorf("telemetry: the access token for %s: %w", req.URL.Host, err)
-	}
-	if answer.AccessToken == "" {
-		return "", errors.New("telemetry: the metadata server answered no access token")
-	}
-	g.token = answer.AccessToken
-	g.expires = g.now().Add(time.Duration(answer.ExpiresIn) * time.Second)
-	return g.token, nil
+	return g.cache.Get(req.Context(), false, g.now, func() (string, time.Time, error) {
+		get, err := http.NewRequestWithContext(req.Context(), http.MethodGet, g.tokenURL, nil)
+		if err != nil {
+			return "", time.Time{}, err
+		}
+		get.Header.Set("Metadata-Flavor", "Google")
+		resp, err := g.base.RoundTrip(get)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("telemetry: the access token for %s: %w", req.URL.Host, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxGoogleTokenBytes))
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("telemetry: the access token for %s: %w", req.URL.Host, err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", time.Time{}, fmt.Errorf("telemetry: the access token for %s: the metadata server answered %d: %s", req.URL.Host, resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		var answer struct {
+			AccessToken string `json:"access_token"`
+			ExpiresIn   int64  `json:"expires_in"`
+		}
+		if err := json.Unmarshal(body, &answer); err != nil {
+			return "", time.Time{}, fmt.Errorf("telemetry: the access token for %s: %w", req.URL.Host, err)
+		}
+		if answer.AccessToken == "" {
+			return "", time.Time{}, errors.New("telemetry: the metadata server answered no access token")
+		}
+		return answer.AccessToken, g.now().Add(time.Duration(answer.ExpiresIn) * time.Second), nil
+	})
 }
 
 // endpointHost is the host[:port] of endpoint, as a request's URL names

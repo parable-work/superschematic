@@ -17,8 +17,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/parable-work/superschematic/runtime/http/go/internal/credentials"
 )
 
 // awsCredentials are the keys an S3 request is signed with.
@@ -44,8 +45,7 @@ type awsCredentialSource struct {
 	client *http.Client
 	getenv func(string) string
 
-	mu     sync.Mutex
-	cached awsCredentials
+	cache credentials.Cache[awsCredentials]
 }
 
 // newAWSCredentialSource is the source of an S3 connection's keys, in
@@ -54,37 +54,33 @@ func newAWSCredentialSource(region string, client *http.Client, getenv func(stri
 	return &awsCredentialSource{region: region, client: client, getenv: getenv}
 }
 
-// awsRefreshWindow is how long before keys expire they are fetched again.
-const awsRefreshWindow = 5 * time.Minute
-
 func (s *awsCredentialSource) get(ctx context.Context) (awsCredentials, error) {
 	if id, secret := s.getenv("AWS_ACCESS_KEY_ID"), s.getenv("AWS_SECRET_ACCESS_KEY"); id != "" && secret != "" {
 		return awsCredentials{AccessKeyID: id, SecretAccessKey: secret, SessionToken: s.getenv("AWS_SESSION_TOKEN")}, nil
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.cached.AccessKeyID != "" && (s.cached.Expires.IsZero() || time.Until(s.cached.Expires) > awsRefreshWindow) {
-		return s.cached, nil
-	}
-	var (
-		creds awsCredentials
-		err   error
-	)
-	switch {
-	case s.getenv("AWS_WEB_IDENTITY_TOKEN_FILE") != "" && s.getenv("AWS_ROLE_ARN") != "":
-		creds, err = s.webIdentity(ctx)
-	case s.getenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") != "" || s.getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "":
-		creds, err = s.container(ctx)
-	case strings.EqualFold(s.getenv("AWS_EC2_METADATA_DISABLED"), "true"):
-		err = errors.New("no AWS credentials: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or run with a web identity, a container's or the instance's role")
-	default:
-		creds, err = s.instance(ctx)
-	}
-	if err != nil {
-		return awsCredentials{}, fmt.Errorf("AWS credentials: %w", err)
-	}
-	s.cached = creds
-	return creds, nil
+	return s.cache.Get(ctx, false, time.Now, func() (awsCredentials, time.Time, error) {
+		var (
+			creds awsCredentials
+			err   error
+		)
+		switch {
+		case s.getenv("AWS_WEB_IDENTITY_TOKEN_FILE") != "" && s.getenv("AWS_ROLE_ARN") != "":
+			creds, err = s.webIdentity(ctx)
+		case s.getenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI") != "" || s.getenv("AWS_CONTAINER_CREDENTIALS_FULL_URI") != "":
+			creds, err = s.container(ctx)
+		case strings.EqualFold(s.getenv("AWS_EC2_METADATA_DISABLED"), "true"):
+			err = errors.New("no AWS credentials: set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY, or run with a web identity, a container's or the instance's role")
+		default:
+			creds, err = s.instance(ctx)
+		}
+		if err != nil {
+			return awsCredentials{}, time.Time{}, fmt.Errorf("AWS credentials: %w", err)
+		}
+		if creds.AccessKeyID == "" || creds.SecretAccessKey == "" {
+			return awsCredentials{}, time.Time{}, errors.New("AWS credentials: no keys")
+		}
+		return creds, creds.Expires, nil
+	})
 }
 
 // webIdentity exchanges the web identity token for keys with STS's

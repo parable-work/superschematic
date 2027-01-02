@@ -177,6 +177,17 @@ impl Behavior for Toy {
             .preconditions()
     }
 
+    fn read_view(&self, view: &View<'_, Value>) -> Hook<Map<String, Value>> {
+        let mut fields = view.own();
+        fields.insert("reader".into(), json!(view.caller().subject));
+        if view.caller().subject == "limited" {
+            let other = if view.key() == Some(KEY) { ABSENT } else { KEY };
+            let visible = view.row_of_as_caller(view.type_name(), other)?;
+            fields.insert("visible".into(), json!(visible.is_some()));
+        }
+        Ok(fields)
+    }
+
     // A caller presents it a precondition of `{"stop": <boolean>}`, an
     // object with no other member.
     fn check_precondition(&self, _config: &Value, entry: &Value) -> Vec<SchemaIssue> {
@@ -4546,4 +4557,99 @@ fn a_new_merge_opts_into_deferral_in_its_declaration_alone() {
         serde_json::to_value(&declared.operations[0]).unwrap(),
         json!({"name": "mergeText", "writes": true})
     );
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[tokio::test]
+async fn computed_views_load_live_keys_once_per_chunk_in_the_tenant_and_preserve_page_order() {
+    let core = toy();
+    let mut layout = Layout::new([Table {
+        live: Some(Live {
+            column: "deleted_at".into(),
+        }),
+        ..toy_table()
+    }]);
+    layout.tenant_tables.push("order".into());
+    let host = Host::new(&core, &layout).with_tenant(KEY_COLUMN);
+    for dialect in [Dialect::Sqlite, Dialect::Postgres] {
+        let row = |key: &str, title: &str| {
+            vec![
+                Cell::Text(key.into()),
+                Cell::Text(title.into()),
+                Cell::Null,
+                Cell::Int(1),
+            ]
+        };
+        let other = crate::convert::hyphenate(1);
+        let store = MemoryStore::new(dialect, None).responding(
+            "SELECT ",
+            vec![row(&other, "Chair"), row(KEY_COLUMN, "Desk")],
+        );
+        let mut keys = vec![KEY.to_owned(); 513];
+        keys[1] = other.clone();
+        keys[2] = crate::convert::base62(1);
+        let views = run::run_read_many(&host, &store, "Order", &keys, alice())
+            .await
+            .unwrap();
+        assert_eq!(views.len(), keys.len());
+        assert_eq!(views[0]["Toy"], json!({"title":"Desk","reader":"alice"}));
+        assert_eq!(views[1]["Toy"]["title"], "Chair");
+        assert_eq!(views[1], views[2]);
+        assert_eq!(views[0], views[512]);
+        let queries = store.queries();
+        assert_eq!(queries.len(), 2);
+        for (sql, args) in queries {
+            assert!(
+                sql.contains(" IN (") && sql.contains("tenant_id") && sql.contains("deleted_at"),
+                "{sql}"
+            );
+            assert_eq!(args.last(), Some(&text(KEY_COLUMN)));
+            assert!(args.len() <= 513);
+        }
+        assert!(store.applied().is_empty());
+        let missing = run::run_read_many(
+            &host,
+            &store,
+            "Order",
+            &[KEY.into(), ABSENT.into()],
+            alice(),
+        )
+        .await;
+        assert!(
+            matches!(missing, Err(Error::Refused(refusal)) if refusal.code == Code::NotFound && refusal.message.contains(ABSENT))
+        );
+        let no_tenant = Host::new(&core, &layout);
+        let count = store.queries().len();
+        assert!(
+            run::run_read_many(&no_tenant, &store, "Order", &keys, alice())
+                .await
+                .is_err()
+        );
+        assert_eq!(store.queries().len(), count);
+    }
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+#[tokio::test]
+async fn a_prefetched_row_never_answers_another_commands_caller_filtered_read() {
+    let core = toy();
+    let layout = Layout::new([toy_table()]);
+    let host =
+        Host::new(&core, &layout).with_read_filter(|_, _| Ok((vec!["FALSE".into()], vec![])));
+    let mut row = vec![Cell::Text(KEY_COLUMN.into())];
+    row.extend(toy_row());
+    let mut other = row.clone();
+    other[0] = Cell::Text(crate::convert::hyphenate(
+        crate::convert::uuid_value(ABSENT).unwrap(),
+    ));
+    let store =
+        MemoryStore::new(Dialect::Sqlite, None).responding(r#"SELECT "id" AS k"#, vec![row, other]);
+    let caller = Caller::new("limited", Vec::<String>::new());
+    let views = run::run_read_many(&host, &store, "Order", &[KEY.into(), ABSENT.into()], caller)
+        .await
+        .unwrap();
+    assert_eq!(views[0]["Toy"]["visible"], false);
+    assert_eq!(views[1]["Toy"]["visible"], false);
+    assert_eq!(store.queries().len(), 3);
+    assert!(store.queries()[1].0.contains("FALSE"));
 }

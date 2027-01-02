@@ -193,6 +193,7 @@ func sqliteWords(text string) string {
 	text = strings.ReplaceAll(text, "now()", "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')")
 	text = strings.ReplaceAll(text, "::jsonb", "")
 	text = strings.ReplaceAll(text, "'{sms,email}'", `'["sms","email"]'`)
+	text = strings.ReplaceAll(text, "'{email}'", `'["email"]'`)
 	text = strings.ReplaceAll(text, "'{}'", `'[]'`)
 	for i := 9; i >= 1; i-- {
 		text = strings.ReplaceAll(text, fmt.Sprintf("$%d", i), fmt.Sprintf("?%d", i))
@@ -268,7 +269,9 @@ func newWorld(t *testing.T, open func(*testing.T) dialect) *world {
 		Definitions: []providers.Definition{channel("sms-relay", smsRelay{r}), channel("mail-relay", mailRelay{r})},
 	}))
 	replies := map[string]map[string]notify.ReplyAction{"ticket.overdue": {"done": markDone}}
-	n := must(notify.New(db.Notifications(), notify.Options{Providers: p, Replies: replies}))
+	n := must(notify.New(db.Notifications(), notify.Options{Providers: p, Replies: replies, Expand: func(notify.ExpandInput) ([]time.Time, error) {
+		return []time.Time{time.Now().Add(time.Hour)}, nil
+	}}))
 	w := &world{t: t, d: d, db: db, notifier: n, relays: r}
 
 	account := func(email string) string {
@@ -377,6 +380,39 @@ func (w *world) ticketStatus() string {
 // name, which TestGoNotifierOnSQLite holds equal across the two.
 func notifierCases(t *testing.T, open func(*testing.T) dialect) map[string]any {
 	answers := map[string]any{}
+
+	t.Run("an immediate digest notice neither blocks nor joins the next scheduled batch", func(t *testing.T) {
+		w := newWorld(t, open)
+		w.exec(`INSERT INTO notice_route (name,event_kind,recipients) VALUES ('Summaries','ticket.summary','[{"path":"owner"}]'::jsonb)`)
+		ann := rowrefs.UUIDToDB(w.ann)
+		w.exec(`INSERT INTO notice_preference (principal,event_kind,urgency,channels,time_zone) VALUES ($1,'*','digest','{email}','UTC')`, ann)
+		summary := func() { must(w.raise(notify.RaiseInput{Table: "Ticket", Key: w.ticket, Kind: "ticket.summary"})) }
+		summary()
+		w.drain()
+		if messages := w.relays.mailSent(); len(messages) != 1 {
+			t.Fatalf("immediate summary: %v", messages)
+		}
+		w.exec(`UPDATE notice_preference SET digest='FREQ=DAILY;BYHOUR=8;BYMINUTE=0' WHERE principal=$1`, ann)
+		summary()
+		summary()
+		w.drain()
+		if len(w.relays.mailSent()) != 1 {
+			t.Fatal("scheduled digest sent early")
+		}
+		w.advance("digest")
+		if steps := w.drain(); steps != 2 {
+			t.Fatalf("wanted one digest and its delivery, got %d steps", steps)
+		}
+		messages := w.relays.mailSent()
+		if len(messages) != 2 || strings.Contains(messages[1].text, "#1 ") || !strings.Contains(messages[1].text, "#2 ") || !strings.Contains(messages[1].text, "#3 ") {
+			t.Fatalf("unexpected batch: %v", messages)
+		}
+		notices := w.notices(w.ann)
+		if len(notices) != 3 || notices[0].DigestedAt == nil || notices[1].DigestedAt == nil || notices[2].DigestedAt != nil || notices[2].Urgency != notify.Digest {
+			t.Fatalf("digest timestamps: %+v", notices)
+		}
+		answers["digest"] = len(messages)
+	})
 
 	t.Run("an urgent event reaches two recipients, skips one who cannot read the record, and escalates to a second channel when not acknowledged", func(t *testing.T) {
 		w := newWorld(t, open)

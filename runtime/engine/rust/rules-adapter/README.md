@@ -50,6 +50,15 @@ from the table's change queue, below), and `run_deadline_with` and
 `run_change_with`, which also set the given columns, the row's `updatedAt`
 among them, on the row's write (#1207).
 
+`run_read` computes all uses' fields for one row. `run_read_many` does
+this for a page on the same transaction and returns those maps in input
+order. Pass only keys the caller may read. The generated HTTP repository
+checks the entire page first, including tenant and per-row reach. The
+adapter loads live rows through the tenant store in groups of at most 512.
+Each command has its own answers. A behavior reading another row on the
+page as the caller still applies its filter. PostgreSQL can pipeline up to
+32 commands in a group. A missing row refuses the page.
+
 ```rust
 use axum::{extract::{Path, State}, Json};
 use serde_json::{json, Value};

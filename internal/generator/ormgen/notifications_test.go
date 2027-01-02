@@ -34,6 +34,9 @@ func TestWriteORMGoldenNotifications(t *testing.T) {
 			t.Errorf("no part %s: %v", part, defs.Parts)
 		}
 	}
+	if q := defs.Parts["dispatch"]; q.Table != "notice_work_queue" || q.Tenant != "" || !q.Columns["recipient"].UUID {
+		t.Fatalf("notification dispatch queue: %+v", q)
+	}
 	if recipient := defs.Parts["inbox"].Columns["recipient"]; recipient.Name != "recipient" || !recipient.UUID {
 		t.Errorf("the inbox's recipient column: %+v", recipient)
 	}

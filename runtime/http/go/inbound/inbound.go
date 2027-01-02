@@ -64,6 +64,7 @@ import (
 	"github.com/google/uuid"
 	"go.uber.org/zap"
 
+	"github.com/parable-work/superschematic/runtime/http/go/internal/rundelivery"
 	"github.com/parable-work/superschematic/runtime/http/go/notify"
 	"github.com/parable-work/superschematic/runtime/http/go/providers"
 	"github.com/parable-work/superschematic/runtime/http/go/session"
@@ -1690,7 +1691,7 @@ func (in *Inbound) RunQueue(handle func(ctx context.Context, request RunRequest)
 					if err := decoder.Decode(&request); err != nil {
 						return fmt.Errorf("inbound: a run request %s: %w", message, err)
 					}
-					return handle(ctx, request)
+					return handle(rundelivery.With(ctx, queue.Name(), claim.ID), request)
 				}})
 			}
 			return out, err

@@ -329,21 +329,38 @@ func ProcessAttachment(ctx context.Context, msg ProcessAttachmentMessage, opts P
 	}
 
 	stripExif := hasHolder && holder.Sanitize != nil && holder.Sanitize.StripExif
+	// Only objects this pass created may be discarded on failure. The
+	// derivatives belong to their parent and may be shared along with it.
+	var staged string
+	var thumbnails []string
+	release := func(key string, children []string) {
+		refs, ok := opts.Attachments.(mediaObjectRefs)
+		if !ok {
+			return
+		}
+		held, err := refs.ObjectRefs(ctx, key)
+		if err != nil {
+			log.Warn("attachment reference check failed", zap.String("objectKey", key), zap.Error(err))
+			return
+		}
+		if held != 0 {
+			return
+		}
+		for _, object := range append(children, key) {
+			if err := opts.Bucket.Delete(ctx, object); err != nil && !errors.Is(err, bucket.ErrNotFound) {
+				log.Warn("attachment object cleanup failed", zap.String("objectKey", object), zap.Error(err))
+			}
+		}
+	}
 	finish := func(in rowrefs.FinishProcessingInput) (rowrefs.Attachment, error) {
 		file, err := opts.Attachments.FinishProcessing(ctx, in)
-		if err != nil || !stripExif || (in.ObjectKey != nil && *in.ObjectKey == msg.ObjectKey) {
-			return file, err
+		if staged != "" && (err != nil || in.State != rowrefs.StateReady) {
+			release(staged, thumbnails)
 		}
-		if refs, ok := opts.Attachments.(mediaObjectRefs); ok {
-			held, err := refs.ObjectRefs(ctx, msg.ObjectKey)
-			if err == nil && held == 0 {
-				err = opts.Bucket.Delete(ctx, msg.ObjectKey)
-			}
-			if err != nil && !errors.Is(err, bucket.ErrNotFound) {
-				log.Warn("attachment source cleanup failed", zap.String("objectKey", msg.ObjectKey), zap.Error(err))
-			}
+		if err == nil && stripExif && (in.ObjectKey == nil || *in.ObjectKey != msg.ObjectKey) {
+			release(msg.ObjectKey, nil)
 		}
-		return file, nil
+		return file, err
 	}
 
 	fail := func(reason error) (rowrefs.Attachment, error) {
@@ -420,8 +437,12 @@ func ProcessAttachment(ctx context.Context, msg ProcessAttachmentMessage, opts P
 			}
 		}
 		if newKey != msg.ObjectKey {
-			if _, err := opts.Bucket.Put(ctx, newKey, bytes.NewReader(san.Bytes), bucket.PutOptions{ContentType: san.MediaType, IfAbsent: true}); err != nil {
+			put, err := opts.Bucket.Put(ctx, newKey, bytes.NewReader(san.Bytes), bucket.PutOptions{ContentType: san.MediaType, IfAbsent: true})
+			if err != nil {
 				return fail(err)
+			}
+			if put.Created {
+				staged = newKey
 			}
 		}
 		finalKey = newKey
@@ -488,8 +509,12 @@ func ProcessAttachment(ctx context.Context, msg ProcessAttachmentMessage, opts P
 				}
 				if prev != nil {
 					key := rowrefs.DerivativeObjectOf(finalKey, thumb.Name, thumb.Format)
-					if _, err := opts.Bucket.Put(ctx, key, bytes.NewReader(prev.Bytes), bucket.PutOptions{ContentType: prev.MediaType}); err != nil {
+					put, err := opts.Bucket.Put(ctx, key, bytes.NewReader(prev.Bytes), bucket.PutOptions{ContentType: prev.MediaType, IfAbsent: staged != ""})
+					if err != nil {
 						return fail(err)
+					}
+					if staged != "" && put.Created {
+						thumbnails = append(thumbnails, key)
 					}
 					made[thumb.Name] = rowrefs.AttachmentDerivative{
 						Key:       key,

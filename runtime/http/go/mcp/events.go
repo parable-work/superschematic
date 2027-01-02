@@ -48,7 +48,19 @@ type EventOccurrence struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
-// EventPollRequest carries parameters for events/poll.
+// A large positive limit requests the largest page. Callers continue
+// from the returned cursor, including after a page with no visible events.
+const maxEventPollLimit = 1000
+
+func eventPollLimit(n int) int {
+	if n <= 0 {
+		return 100
+	}
+	return min(n, maxEventPollLimit)
+}
+
+// EventPollRequest carries parameters for events/poll. Limit defaults
+// to 100. The built-in stores and transport cap it at 1000.
 type EventPollRequest struct {
 	Name      string
 	Arguments map[string]any
@@ -417,10 +429,7 @@ func (s *MemoryEventStore) Poll(_ context.Context, caller string, req EventPollR
 		return EventPollResult{}, err
 	}
 	truncated := len(s.log) > 0 && afterSeq > 0 && afterSeq < s.minSeq-1
-	limit := req.Limit
-	if limit <= 0 {
-		limit = 100
-	}
+	limit := eventPollLimit(req.Limit)
 	matched := []EventOccurrence{}
 	for _, entry := range s.log {
 		if entry.seq <= afterSeq {

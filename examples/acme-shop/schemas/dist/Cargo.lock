@@ -3422,6 +3422,7 @@ name = "superschematic-rules-adapter"
 version = "0.0.0"
 dependencies = [
  "bytes",
+ "futures-util",
  "serde",
  "serde_json",
  "superschematic-engine-pg",

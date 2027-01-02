@@ -508,11 +508,23 @@ func (s *SQLEventStore) page(ctx context.Context, tenant, name string, after, th
 	return out, err
 }
 
-// visible reports whether caller may read o with args.
-func (s *SQLEventStore) visible(ctx context.Context, caller string, args map[string]any, o storedOccurrence) bool {
+type eventSubject struct{ table, key string }
+
+// visible reports whether caller may read o with args. A poll can reuse
+// one decision per subject across SQL pages. Streams pass nil to recheck
+// permissions for every delivery.
+func (s *SQLEventStore) visible(ctx context.Context, caller string, args map[string]any, o storedOccurrence, decisions map[eventSubject]bool) bool {
 	switch {
 	case s.authorizeSubject != nil:
-		if !s.authorizeSubject(ctx, caller, o.subjectTable, o.subjectKey) {
+		subject := eventSubject{o.subjectTable, o.subjectKey}
+		allowed, checked := decisions[subject]
+		if !checked {
+			allowed = s.authorizeSubject(ctx, caller, o.subjectTable, o.subjectKey)
+			if decisions != nil {
+				decisions[subject] = allowed
+			}
+		}
+		if !allowed {
 			return false
 		}
 	case o.subjectTable != "":
@@ -552,37 +564,35 @@ func (s *SQLEventStore) Poll(ctx context.Context, caller string, req EventPollRe
 		return EventPollResult{}, err
 	}
 	truncated := high > 0 && after > 0 && after < low-1
-	limit := req.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	matched := []EventOccurrence{}
-	for from := after; len(matched) < limit; {
-		page, err := s.page(ctx, tenant, req.Name, from, high)
+	limit := eventPollLimit(req.Limit)
+	// Bound the work and the decision map even if every row is hidden.
+	// Never advance over the unexamined tail of a partially consumed page.
+	decisions := make(map[eventSubject]bool)
+	result := EventPollResult{Events: []EventOccurrence{}, Truncated: truncated}
+	for scanned := 0; after < high; {
+		page, err := s.page(ctx, tenant, req.Name, after, high)
 		if err != nil {
 			return EventPollResult{}, err
 		}
 		for _, o := range page {
-			from = o.seq
-			if !s.visible(ctx, caller, req.Arguments, o) {
-				continue
+			after = o.seq
+			scanned++
+			if s.visible(ctx, caller, req.Arguments, o, decisions) {
+				occ := o.occurrence()
+				occ.Truncated = truncated && len(result.Events) == 0
+				result.Events = append(result.Events, occ)
 			}
-			occ := o.occurrence()
-			occ.Truncated = truncated && len(matched) == 0
-			matched = append(matched, occ)
-			if len(matched) >= limit {
-				break
+			if len(result.Events) >= limit || scanned >= maxEventPollLimit {
+				result.Cursor = strconv.FormatInt(after, 10)
+				return result, nil
 			}
 		}
 		if len(page) < eventPage {
 			break
 		}
 	}
-	cursor := strconv.FormatInt(max(after, high), 10)
-	if len(matched) > 0 {
-		cursor = matched[len(matched)-1].Cursor
-	}
-	return EventPollResult{Events: matched, Cursor: cursor, Truncated: truncated}, nil
+	result.Cursor = strconv.FormatInt(max(after, high), 10)
+	return result, nil
 }
 
 // Stream implements EventSet: the occurrences past req.Cursor, then each
@@ -631,7 +641,7 @@ func (s *SQLEventStore) Stream(ctx context.Context, caller string, req EventStre
 					return strconv.FormatInt(last, 10), nil
 				}
 				last = o.seq
-				if !s.visible(ctx, caller, req.Arguments, o) {
+				if !s.visible(ctx, caller, req.Arguments, o, nil) {
 					continue
 				}
 				if err := emit(o.occurrence()); err != nil {

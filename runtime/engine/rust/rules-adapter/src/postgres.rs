@@ -72,6 +72,20 @@ pub async fn run_read<C: GenericClient + Sync>(
     run::run_read(host, &store, type_name, key, caller).await
 }
 
+/// Read the live rows at these keys as one caller. Return one map of
+/// fields by use id for each key in input order, including repeated keys.
+/// A missing row refuses the read, as for a single key.
+pub async fn run_read_many<C: GenericClient + Sync>(
+    host: &Host<'_>,
+    client: &C,
+    type_name: &str,
+    keys: &[String],
+    caller: Caller,
+) -> Result<Vec<Map<String, Value>>, Error> {
+    let store = PgStore { client };
+    run::run_read_many(host, &store, type_name, keys, caller).await
+}
+
 /// Runs an operation of a use on a row and returns its result; null
 /// params are `{}`.
 #[allow(clippy::too_many_arguments)]

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -23,6 +24,8 @@ type envRecordHost struct {
 	version     int64
 	sourceRows  map[string][]Row
 	reachMatch  bool
+	reachRows   []Row
+	reachErr    error
 	searchRows  []Row
 	copiedErr   error
 }
@@ -48,7 +51,7 @@ func (h *envRecordHost) CopiedGrants(_ context.Context, id string) ([]CopiedGran
 func (h *envRecordHost) ReachCondition(table, path, targetType, targetID string, args *[]any, offset int) (string, bool) {
 	if table == "Note" && path == "project" && targetType == "Project" {
 		*args = append(*args, targetID)
-		return "note.project_id = $" + string(rune('1'+offset)) + "::uuid", true
+		return fmt.Sprintf("note.project_id = $%d::uuid", offset+1), true
 	}
 	return "", false
 }
@@ -82,11 +85,11 @@ func (h *envRecordHost) Query(ctx context.Context, sql string, args ...any) ([]R
 			"embedding":       []float64{0.6, 0.8},
 			"embedding_model": "m1",
 		}}, nil
-	case strings.HasPrefix(sql, "SELECT 1 FROM "):
-		if h.reachMatch {
-			return []Row{{"1": int64(1)}}, nil
+	case strings.Contains(sql, " AS reach0"):
+		if h.reachRows != nil || h.reachErr != nil {
+			return h.reachRows, h.reachErr
 		}
-		return nil, nil
+		return []Row{{"reach0": h.reachMatch}}, nil
 	case strings.HasPrefix(sql, "SELECT ") && strings.Contains(sql, " AS key FROM "):
 		return []Row{{"key": "00000000-0000-4000-8000-000000000002"}}, nil
 	case strings.HasPrefix(sql, "SELECT source_key FROM "):
@@ -116,6 +119,75 @@ func (h *envRecordHost) Query(ctx context.Context, sql string, args ...any) ([]R
 }
 
 var envIndexDefs = (&Definitions{}).WithEnvironment(`{"index":"\"environment_search_index\"","document":"to_tsvector('simple'::regconfig, coalesce(si.title, ''))","config":"simple"}`)
+
+func TestRowReachBatchesSharedPaths(t *testing.T) {
+	h := &envRecordHost{recordHost: &recordHost{}, reachRows: []Row{{"reach0": true, "reach1": false}}}
+	d := Searchable{Table: "note", Key: "id", KeyType: "uuid", DeletedAt: "deleted_at"}
+	grants := []CopiedGrant{
+		{ID: "ga", TargetType: "Project", TargetID: "p1", Reaches: map[string][]string{"Note": {"project", "project", "*"}}},
+		{ID: "gb", TargetType: "Project", TargetID: "p1", Reaches: map[string][]string{"Note": {"project", "unknown"}}},
+		{ID: "gc", TargetType: "Project", TargetID: "p2", Reaches: map[string][]string{"Note": {"project"}}},
+		{ID: "gd", TargetType: "Note", TargetID: "n1"},
+	}
+	plan := planRowReach(h, grants, "Note", d)
+	check := func(key string, want []string) {
+		t.Helper()
+		got, err := plan.forRow(t.Context(), h, d, key)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Fatalf("reach(%s) = %v, %v; want %v", key, got, err, want)
+		}
+	}
+	check("n1", []string{"ga:Note:*", "ga:Note:project", "gb:Note:project", "gd"})
+	h.reachRows = []Row{{"reach0": nil, "reach1": true}}
+	check("n2", []string{"ga:Note:*", "gc:Note:project"})
+	h.reachRows = []Row{}
+	check("n3", []string{"ga:Note:*"})
+	if len(h.statements) != 3 {
+		t.Fatalf("expected one query per row, got %v", h.statements)
+	}
+	for i, key := range []string{"n1", "n2", "n3"} {
+		if !reflect.DeepEqual(h.args[i], []any{key, "p1", "p2"}) {
+			t.Fatalf("bindings for %s = %v", key, h.args[i])
+		}
+		holdsWords(t, "path predicates", h.statements[i:i+1], []string{
+			"(note.project_id = $2::uuid) AS reach0", "(note.project_id = $3::uuid) AS reach1",
+			"FROM note WHERE note.id = $1::uuid AND note.deleted_at IS NULL",
+		}, []string{"reach2"})
+	}
+	h.reachErr = errors.New("read failed")
+	if got, err := plan.forRow(t.Context(), h, d, "n1"); !errors.Is(err, h.reachErr) || got != nil {
+		t.Fatalf("failed read returned partial reach %v, %v", got, err)
+	}
+
+	h.statements = nil
+	plan = planRowReach(h, grants[3:], "Note", d)
+	check("n1", []string{"gd"})
+	check("n2", []string{})
+	if len(h.statements) != 0 {
+		t.Fatalf("direct grant probed source: %v", h.statements)
+	}
+}
+
+func TestRowReachBoundsBatchSize(t *testing.T) {
+	h := &envRecordHost{recordHost: &recordHost{}, reachMatch: true}
+	d := Searchable{Table: "note", Key: "id", KeyType: "uuid"}
+	grants := make([]CopiedGrant, reachBatchSize+1)
+	for i := range grants {
+		grants[i] = CopiedGrant{ID: fmt.Sprintf("g%03d", i), TargetType: "Project", TargetID: fmt.Sprintf("p%d", i), Reaches: map[string][]string{"Note": {"project"}}}
+	}
+	// The host matches only the first path of each batch.
+	got, err := planRowReach(h, grants, "Note", d).forRow(t.Context(), h, d, "n1")
+	want := []string{"g000:Note:project", grants[reachBatchSize].ID + ":Note:project"}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("reach = %v, %v; want %v", got, err, want)
+	}
+	if len(h.args) != 2 || len(h.args[0]) != reachBatchSize+1 || !reflect.DeepEqual(h.args[1], []any{"n1", grants[reachBatchSize].TargetID}) {
+		t.Fatalf("expected two bounded probes, got %v", h.args)
+	}
+	if !strings.Contains(h.statements[1], "note.project_id = $2::uuid") {
+		t.Errorf("second batch did not restart parameter numbering: %s", h.statements[1])
+	}
+}
 
 func TestIndexEnvironmentSearchRowAndTombstone(t *testing.T) {
 	indexRec := &recordHost{defs: envIndexDefs}

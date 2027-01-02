@@ -11,14 +11,15 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/parable-work/superschematic/runtime/http/go/internal/credentials"
 )
 
 // A store whose connection's auth is iam authenticates each new
 // connection as the workload's own account: the password is an OAuth
 // access token the metadata server gives (GCE_METADATA_HOST when set, else
 // metadata.google.internal), and the user `default`. The token is held
-// until five minutes before it expires, then fetched again, so a new
-// connection never sends one about to expire. A connection that opened
+// until expiry and refreshed five minutes early. A connection that opened
 // keeps the token it sent: the server checks a token when a connection
 // authenticates.
 
@@ -33,9 +34,6 @@ const MetadataTokenPath = "/computeMetadata/v1/instance/service-accounts/default
 // IAMUser is the user a token authenticates as.
 const IAMUser = "default"
 
-// tokenMargin is how long before it expires a token is fetched again.
-const tokenMargin = 5 * time.Minute
-
 // maxTokenBytes bounds the metadata server's answer.
 const maxTokenBytes = 64 << 10
 
@@ -48,9 +46,8 @@ type MetadataTokens struct {
 	// onToken sees each new token, for RedactingLog.AddSecret.
 	onToken func(string)
 
-	mu      sync.Mutex
-	token   string
-	expires time.Time
+	mu    sync.Mutex
+	cache credentials.Cache[string]
 }
 
 // NewMetadataTokens asks the metadata server host (host[:port]), or
@@ -88,45 +85,48 @@ func (m *MetadataTokens) Credentials(ctx context.Context) (username, password st
 	return IAMUser, token, nil
 }
 
-// Token returns the token held, or a new one when it expires within five
-// minutes. An error never holds a token.
-func (m *MetadataTokens) Token(ctx context.Context) (string, error) {
+func (m *MetadataTokens) clock() time.Time {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.token != "" && m.now().Add(tokenMargin).Before(m.expires) {
-		return m.token, nil
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.url, nil)
-	if err != nil {
-		return "", fmt.Errorf("memorystore: the access token: %w", err)
-	}
-	req.Header.Set("Metadata-Flavor", "Google")
-	resp, err := m.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("memorystore: the access token: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenBytes))
-	if err != nil {
-		return "", fmt.Errorf("memorystore: the access token: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("memorystore: the access token: the metadata server answered %d", resp.StatusCode)
-	}
-	var answer struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-	}
-	if err := json.Unmarshal(body, &answer); err != nil {
-		return "", errors.New("memorystore: the access token: the metadata server's answer is no token")
-	}
-	if answer.AccessToken == "" {
-		return "", errors.New("memorystore: the access token: the metadata server answered no token")
-	}
-	m.token = answer.AccessToken
-	m.expires = m.now().Add(time.Duration(answer.ExpiresIn) * time.Second)
-	if m.onToken != nil {
-		m.onToken(m.token)
-	}
-	return m.token, nil
+	now := m.now
+	m.mu.Unlock()
+	return now()
+}
+
+// Token refreshes within five minutes of expiry. If the metadata server
+// fails, a token may serve until it expires.
+func (m *MetadataTokens) Token(ctx context.Context) (string, error) {
+	return m.cache.Get(ctx, false, m.clock, func() (string, time.Time, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, m.url, nil)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("memorystore: the access token: %w", err)
+		}
+		req.Header.Set("Metadata-Flavor", "Google")
+		resp, err := m.client.Do(req)
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("memorystore: the access token: %w", err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxTokenBytes))
+		if err != nil {
+			return "", time.Time{}, fmt.Errorf("memorystore: the access token: %w", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return "", time.Time{}, fmt.Errorf("memorystore: the access token: the metadata server answered %d", resp.StatusCode)
+		}
+		var answer struct {
+			AccessToken string `json:"access_token"`
+			ExpiresIn   int64  `json:"expires_in"`
+		}
+		if err := json.Unmarshal(body, &answer); err != nil {
+			return "", time.Time{}, errors.New("memorystore: the access token: the metadata server's answer is no token")
+		}
+		if answer.AccessToken == "" {
+			return "", time.Time{}, errors.New("memorystore: the access token: the metadata server answered no token")
+		}
+		expires := m.clock().Add(time.Duration(answer.ExpiresIn) * time.Second)
+		if m.onToken != nil {
+			m.onToken(answer.AccessToken)
+		}
+		return answer.AccessToken, expires, nil
+	})
 }

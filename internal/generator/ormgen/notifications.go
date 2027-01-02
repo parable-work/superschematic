@@ -150,6 +150,16 @@ func notificationsOf(schema *ir.Schema, tables []sqlutil.TableModel, repositorie
 	}
 	defs := notifierDefinitions{Parts: map[string]notifierPartDef{}, Tables: map[string]notifierTableDef{}}
 	model := &NotificationsModel{Dispatch: dispatch.Name, DispatchTenantScoped: dispatch.TenantScoped && schema.HasTenancy()}
+	// A digest appends to a still-ready dispatch message in the same
+	// transaction as the notice. Carry the actual queue name even when
+	// the declaration overrides the default SQL name.
+	queue := notifierPartDef{Type: dispatch.Name, Table: sqlutil.QuoteIdentifier(sqlutil.QueueTableName(dispatch)), Columns: map[string]notifierColumnDef{
+		"step": {Name: "step"}, "recipient": {Name: "recipient", UUID: true}, "event": {Name: "event"},
+	}}
+	if model.DispatchTenantScoped {
+		queue.Tenant = sqlutil.QuoteIdentifier("tenant_id")
+	}
+	defs.Parts[ir.NotifierDispatch] = queue
 	for _, repo := range repositories {
 		td := schema.Types[repo.TypeName]
 		t := byType[repo.TypeName]

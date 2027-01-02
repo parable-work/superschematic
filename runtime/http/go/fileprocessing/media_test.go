@@ -26,6 +26,9 @@ func (b *memMediaBucket) Put(_ context.Context, name string, body io.Reader, opt
 	if err != nil {
 		return bucket.PutResult{}, err
 	}
+	if _, exists := b.objects[name]; opts.IfAbsent && exists {
+		return bucket.PutResult{Object: bucket.Object{Name: name}}, nil
+	}
 	b.objects[name] = data
 	return bucket.PutResult{Object: bucket.Object{Name: name, Size: int64(len(data)), ContentType: opts.ContentType}, Created: true}, nil
 }
@@ -272,5 +275,79 @@ func TestProcessAttachmentSanitizesAndBuildsDerivatives(t *testing.T) {
 	}
 	if got.Derivatives["preview"].Key != rowrefs.DerivativeObjectOf(got.ObjectKey, "preview", "jpeg") {
 		t.Fatalf("unexpected preview derivative: %+v", got.Derivatives["preview"])
+	}
+}
+
+type failingPreview struct{ fakeMediaProcessor }
+
+func (p failingPreview) Preview(ctx context.Context, input providers.FileInput, opts providers.PreviewOptions) (*providers.Preview, error) {
+	if opts.Format == "jpeg" {
+		return nil, errors.New("second preview failed")
+	}
+	return p.fakeMediaProcessor.Preview(ctx, input, opts)
+}
+
+func TestProcessAttachmentDiscardsOnlyItsUnreferencedOutputs(t *testing.T) {
+	dbErr := errors.New("write failed")
+	for _, tc := range []struct {
+		name                                       string
+		previewFails, preexisting, shared, unknown bool
+	}{
+		{name: "final write"},
+		{name: "second preview", previewFails: true},
+		{name: "deduplicated replacement", preexisting: true},
+		{name: "another attachment references the replacement", shared: true},
+		{name: "uncertain references", unknown: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			bkt := &memMediaBucket{objects: map[string][]byte{}}
+			raw, err := bucket.NewContent(bkt, 0).Put(ctx, strings.NewReader("original"), bucket.ContentPutOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rawKey := bucket.ContentPrefix + raw.Hash
+			p := fakeMediaProcessor{stripped: true}
+			san, err := p.Sanitize(ctx, providers.FileInput{}, providers.SanitizeOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := bucket.ContentPrefix + san.SHA256
+			if tc.preexisting {
+				bkt.objects[key] = san.Bytes
+			}
+			att := &fakeMediaAttachments{
+				holder:    rowrefs.AttachmentsHolder{Sanitize: &rowrefs.AttachmentsSanitize{StripExif: true}, Derivatives: &rowrefs.AttachmentsDerivatives{Thumbnails: []rowrefs.AttachmentThumbnail{{Name: "small", Format: "webp"}, {Name: "large", Format: "jpeg"}}}},
+				keys:      map[string]string{"current": rawKey},
+				finishErr: dbErr,
+			}
+			if tc.shared {
+				att.keys["other"] = key
+			}
+			if tc.unknown {
+				att.refsErr = errors.New("lookup failed")
+			}
+			var processor providers.FileProcessor = p
+			if tc.previewFails {
+				processor = failingPreview{p}
+				att.finishErr = nil
+			}
+			got, err := ProcessAttachment(ctx, ProcessAttachmentMessage{TableName: "Photo", AttachmentID: "current", ObjectKey: rawKey, MediaType: "image/jpeg"}, ProcessAttachmentOptions{Bucket: bkt, Attachments: att, Processors: []providers.FileProcessor{processor}})
+			if !errors.Is(err, att.finishErr) || (tc.previewFails && got.State != rowrefs.StateFailed) {
+				t.Fatalf("got state %q, %v", got.State, err)
+			}
+			if _, held := bkt.objects[rawKey]; held == tc.previewFails {
+				t.Fatalf("source held = %t", held)
+			}
+			if _, held := bkt.objects[key]; held != (tc.preexisting || tc.shared || tc.unknown) {
+				t.Fatalf("replacement held = %t", held)
+			}
+			for _, thumb := range att.holder.Derivatives.Thumbnails {
+				name := rowrefs.DerivativeObjectOf(key, thumb.Name, thumb.Format)
+				if _, held := bkt.objects[name]; held != (tc.preexisting || tc.shared || tc.unknown) {
+					t.Fatalf("%s held = %t", name, held)
+				}
+			}
+		})
 	}
 }
