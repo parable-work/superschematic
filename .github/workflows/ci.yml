@@ -174,7 +174,7 @@ jobs:
         # A database test skips when its variable is unset, and the step that
         # ran it is green all the same.
         run: python3 scripts/ci_database_urls.py
-      - name: The scripts' tests (bump_version.py, cargo_versions.py, ci_database_urls.py, example_lockfiles.py, npm_local_specs.py, prebuilt_deps.py, rules_rust_shards.py)
+      - name: Build and maintenance script tests
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
 
   go:
@@ -790,10 +790,7 @@ jobs:
       - name: tasks runner schemas build and Rust fmt / clippy / test
         run: |
           ./bin/superschematic build-all runtime/tasks-runner/schemas/services
-          cd runtime/tasks-runner/rust
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
+          scripts/rust-checks.sh tasks-runner
 
   typescript:
     # The authoring packages, the schema, rules, rules-handler and http
@@ -976,9 +973,7 @@ jobs:
       - name: Version-graph package (fmt / clippy / the binding's unit tests / every vector and the engine's tests that need no database, also on Python 3.9)
         working-directory: runtime/versiongraph/python
         run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
+          ../../../scripts/rust-checks.sh versiongraph-python
           uv run pytest -q
           uv run --python 3.9 --isolated pytest -q
 
@@ -1066,104 +1061,38 @@ jobs:
       # worker builds it, whose message spans a test reads (D67).
       - name: fmt / clippy / test (the http runtime alone, and with its client, identity, postgres and logging)
         if: matrix.part == 'http'
-        working-directory: runtime/http/rust
         env:
           SUPERSCHEMATIC_TEST_MEMORY_STORE: redis://127.0.0.1:6379/1
           SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
           SUPERSCHEMATIC_IDENTITY_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings
-          cargo test
-          cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
-          cargo clippy --all-targets --features http-client -- -D warnings
-          cargo test --features http-client
-          cargo clippy --all-targets --features identity -- -D warnings
-          cargo clippy --all-targets --features identity-postgres,identity-sqlite -- -D warnings
-          cargo test --features identity-postgres,identity-sqlite
-          cargo clippy --all-targets --features postgres -- -D warnings
-          cargo clippy --all-targets --features postgres,identity-postgres,identity-sqlite -- -D warnings
-          cargo test --features postgres,identity-postgres,identity-sqlite
-          cargo clippy --all-targets --features logging -- -D warnings
-          cargo test --features logging
-          cargo clippy --all-targets --features postgres,logging -- -D warnings
-          cargo test --features postgres,logging
+        run: scripts/rust-checks.sh http
 
       - name: clippy / test (the http runtime with a bucket, a memory store, trace export and sqlite)
         if: matrix.part == 'stores'
-        working-directory: runtime/http/rust
         env:
           SUPERSCHEMATIC_TEST_MEMORY_STORE: redis://127.0.0.1:6379/1
           SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
           SUPERSCHEMATIC_IDENTITY_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
-        run: |
-          cargo clippy --all-targets --features gcs -- -D warnings
-          cargo test --features gcs
-          cargo clippy --all-targets --features gcs,postgres,logging -- -D warnings
-          cargo clippy --all-targets --features bucket-local -- -D warnings
-          cargo test --features bucket-local
-          cargo clippy --all-targets --features bucket-all,postgres,logging -- -D warnings
-          cargo test --features bucket-all
-          cargo clippy --all-targets --features memorystore-redis -- -D warnings
-          cargo test --features memorystore-redis
-          cargo clippy --all-targets --features memorystore-redis,postgres,logging -- -D warnings
-          cargo clippy --all-targets --features memorystore-redis,otel -- -D warnings
-          cargo test --features memorystore-redis,otel --test memorystore_redis
-          cargo clippy --all-targets --features otel -- -D warnings
-          cargo test --features otel
-          cargo clippy --all-targets --features postgres,otel -- -D warnings
-          cargo test --features postgres,otel
-          cargo clippy --all-targets --features sqlite -- -D warnings
-          cargo test --features sqlite
-          cargo clippy --all-targets --features postgres,sqlite,logging -- -D warnings
-          cargo test --features postgres,sqlite,logging
-          cargo clippy --all-targets --features sqlite,logging,otel -- -D warnings
+        run: scripts/rust-checks.sh http-stores
 
       # The runner an embedded environment's binary carries (D116). Its
       # parity tests with the Go runner's binary run under `make rust`,
       # where Go is set up; here they return early.
       - name: migration runner fmt / clippy / test
         if: matrix.part == 'stores'
-        working-directory: runtime/migrate/rust
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
+        run: scripts/rust-checks.sh migrate
 
       - name: schema runtime fmt / clippy / test
         if: matrix.part == 'stores'
-        working-directory: runtime/schema/rust
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo test
-          cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
+        run: scripts/rust-checks.sh schema
 
       - name: tasks runtime fmt / clippy / test
         if: matrix.part == 'stores'
-        working-directory: runtime/tasks/rust
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings
-          cargo test
-          cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
+        run: scripts/rust-checks.sh tasks
 
       - name: dataplane JIT runtime fmt / clippy / test
         if: matrix.part == 'dataplane'
-        working-directory: runtime/dataplane/rust
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo clippy --all-targets --no-default-features -- -D warnings
-          cargo clippy --all-targets --no-default-features --features arrow -- -D warnings
-          cargo clippy --all-targets --no-default-features --features aot -- -D warnings
-          cargo clippy --all-targets --no-default-features --features ffi -- -D warnings
-          cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings
-          cargo test
-          cargo test --no-default-features
-          cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
+        run: scripts/rust-checks.sh dataplane
 
       - name: dataplane C-ABI Python and Go CGO bridges
         if: matrix.part == 'dataplane'
@@ -1342,24 +1271,9 @@ jobs:
       - name: Check out the superscalar sources
         run: scripts/superscalar-dep.sh --checkout
 
-      # The same lints as `make rules-rust`, inline: the Makefile runs the
-      # superscalar and version-graph scripts when it is parsed. Clippy runs
-      # with every feature, with the defaults and with none, with each
-      # database alone (the adapter's sqlite; the adapter's, development
-      # mode's and runtime mode's postgres) and with development mode's
-      # server over no database, so a build that takes one database still
-      # compiles.
+      # Share all six Clippy configurations and the wasm32 JIT check with make rules-rust.
       - name: fmt / clippy (every feature combination)
-        working-directory: runtime/engine/rust
-        run: |
-          cargo fmt --all --check
-          cargo clippy --workspace --all-targets --all-features -- -D warnings
-          cargo clippy --workspace --all-targets -- -D warnings
-          cargo clippy --workspace --all-targets --no-default-features -- -D warnings
-          cargo clippy --workspace --all-targets --features superschematic-rules-adapter/sqlite -- -D warnings
-          cargo clippy --workspace --all-targets --features superschematic-rules-adapter/postgres,superschematic-rules-dev/postgres,superschematic-rules-runtime/postgres -- -D warnings
-          cargo clippy --workspace --all-targets --features superschematic-rules-dev/server -- -D warnings
-          cargo check -p superschematic-rules-behaviors -p superschematic-rules-handler --target wasm32-unknown-unknown --features jit
+        run: scripts/rust-checks.sh rules-lint
 
   rules-go:
     name: rules-go (the behaviors' core's archive, Go binding, adapter, transcript replay and link check; development mode's Go library)
@@ -1524,15 +1438,7 @@ jobs:
         # crate of a build that uses it; the content hash must not change.
         # Without the ffi feature is how the engine's archive links the core
         # (D58): the vg_* symbols stay in the version graph's own archive.
-        working-directory: runtime/versiongraph/rust
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo clippy --all-targets --no-default-features -- -D warnings
-          cargo clippy --target wasm32-unknown-unknown -- -D warnings
-          cargo test
-          cargo test --no-default-features
-          cargo test --features serde_json/preserve_order
+        run: scripts/rust-checks.sh versiongraph
 
       - name: Start Postgres
         # Package canonical checks its vectors' Postgres renderings against
@@ -1572,19 +1478,12 @@ jobs:
         run: make versiongraph-scenarios
 
       - name: Rust engine (fmt / clippy)
-        working-directory: runtime/versiongraph/rust-engine
-        run: |
-          cargo fmt --check
-          cargo clippy --all-targets -- -D warnings
-          cargo clippy --all-targets --all-features -- -D warnings
-          cargo clippy --no-default-features -- -D warnings
-          cargo clippy --no-default-features --features rusqlite -- -D warnings
+        run: scripts/rust-checks.sh versiongraph-lint
 
       - name: Rust engine (its own tests, the SQLite adapter's and the SQLite vectors, and every scenario on SQLite, also inside a host's transaction)
         # The quick tier: no database URL, so the Postgres tests skip; the
         # full tier's step below runs them, and every scenario on Postgres.
-        working-directory: runtime/versiongraph/rust-engine
-        run: cargo test --features rusqlite
+        run: scripts/rust-checks.sh versiongraph-sqlite
 
       - name: Rust engine and its Postgres and SQLite adapters (every scenario on SQLite and on Postgres, the fixed layout's on Postgres inside a host's transaction too, and every canonical vector through the Rust engine, also with serde_json's preserve_order)
         # The SQLite pass of make versiongraph-scenarios-rust needs no
@@ -1596,7 +1495,7 @@ jobs:
           SUPERSCHEMATIC_VERSIONGRAPH_TEST_DATABASE_URL: postgres://postgres:superschematic@localhost:5432/postgres?sslmode=disable
         run: |
           make versiongraph-scenarios-rust
-          (cd runtime/versiongraph/rust-engine && cargo test --tests --features rusqlite,serde_json/preserve_order)
+          scripts/rust-checks.sh versiongraph-ordered
 
       - name: golangci-lint (runtime/versiongraph/go)
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0

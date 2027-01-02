@@ -97,9 +97,9 @@ func TestFindStackService(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Chdir(tc.dir)
-			got, err := findStackService(a, "")
+			project, err := openStackProject(New(Config{}), a, "", "", "")
 			require.NoError(t, err)
-			got, err = filepath.EvalSymlinks(got)
+			got, err := filepath.EvalSymlinks(project.dir)
 			require.NoError(t, err)
 			require.Equal(t, wantDir, got)
 		})
@@ -108,7 +108,7 @@ func TestFindStackService(t *testing.T) {
 	t.Run("schemas root without superschematic.toml", func(t *testing.T) {
 		noTomlStack := demoTree(t)
 		t.Chdir(filepath.Dir(filepath.Dir(noTomlStack)))
-		_, err := findStackService(a, "")
+		_, err := openStackProject(New(Config{}), a, "", "", "")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "the working directory is not a Stack service and has no schemas/services")
 	})
@@ -117,7 +117,7 @@ func TestFindStackService(t *testing.T) {
 		empty := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(empty, "superschematic.toml"), []byte(""), 0o644))
 		t.Chdir(empty)
-		_, err := findStackService(a, "")
+		_, err := openStackProject(New(Config{}), a, "", "", "")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "the working directory is not a Stack service and has no services;")
 	})

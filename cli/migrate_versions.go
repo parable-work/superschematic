@@ -67,6 +67,12 @@ func openSchemaVersion(servicesRoot string, names naming.Naming, reg *registry.R
 		}
 		importCatalog = newImportedCatalog(resolved)
 	}
+	return discoveredSchemaVersion(servicesRoot, services, names, reg, importCatalog)
+}
+
+// serviceLoadOptions resolves references against the entire discovery, even
+// when a command selects only part of it to build.
+func serviceLoadOptions(services []buildplan.Service, names naming.Naming, reg *registry.Registry, importCatalog *importedCatalog) []loader.Option {
 	catalog := make(map[string]registry.SchemaCatalogEntry, len(services))
 	for _, service := range services {
 		catalog[service.Name] = registry.SchemaCatalogEntry{Kind: string(service.Config.Kind), AuthDB: service.Config.AuthDB}
@@ -90,13 +96,17 @@ func openSchemaVersion(servicesRoot string, names naming.Naming, reg *registry.R
 			}
 		}
 	}
+	return []loader.Option{loader.WithSchemaCatalog(catalog), loader.WithNaming(names), loader.WithRegistry(reg)}
+}
+
+func discoveredSchemaVersion(servicesRoot string, services []buildplan.Service, names naming.Naming, reg *registry.Registry, importCatalog *importedCatalog) (*schemaVersion, error) {
 	v := &schemaVersion{
 		servicesRoot: servicesRoot,
 		names:        names,
 		reg:          reg,
 		services:     services,
 		imports:      importCatalog,
-		loadOpts:     []loader.Option{loader.WithSchemaCatalog(catalog), loader.WithNaming(names), loader.WithRegistry(reg)},
+		loadOpts:     serviceLoadOptions(services, names, reg, importCatalog),
 		schemas:      map[string]*ir.Schema{},
 		configs:      map[string]*schemaconfig.SchemaConfig{},
 	}
@@ -146,6 +156,7 @@ func (v *schemaVersion) leaveFormulas() {
 func (v *schemaVersion) close() {
 	if v != nil && v.programs != nil {
 		v.programs.Close()
+		v.programs = nil
 	}
 }
 

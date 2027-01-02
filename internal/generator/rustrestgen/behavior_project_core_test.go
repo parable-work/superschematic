@@ -10,6 +10,7 @@ import (
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rulescore"
+	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -181,7 +182,7 @@ func TestRustServersOfTheProjectsCoreBuild(t *testing.T) {
 				RepositoryRoot: testdata,
 				Paths:          naming.LocalPaths{RulesBehaviorsRust: behaviorsCrate},
 				Dir:            dir,
-				RustVersion:    "1.99.0",
+				RustVersion:    rustutil.RustVersion,
 			})
 			if err != nil || project == nil {
 				t.Fatalf("rulescore.Build = %v, %q, %v", project, why, err)

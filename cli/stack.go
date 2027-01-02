@@ -23,7 +23,6 @@ import (
 	"github.com/parable-work/superschematic/internal/stack"
 	"github.com/parable-work/superschematic/internal/stack/local"
 	ir "github.com/parable-work/superschematic/ir"
-	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
 )
 
@@ -71,6 +70,7 @@ type stackProject struct {
 	schemasRoot  string
 	// outputRoot is where the build writes, --out or <schemas-root>/dist.
 	outputRoot string
+	toolDigest string
 
 	names    naming.Naming
 	reg      *registry.Registry
@@ -138,21 +138,24 @@ func (r *servicesRoot) openNaming(ctx context.Context, a *app, namingPath string
 // services root (./services when the working directory holds
 // superschematic.toml, else ./schemas/services).
 func openStackProject(cmd *cobra.Command, a *app, dir, out, namingPath string) (*stackProject, error) {
+	var err error
+	p := &stackProject{toolDigest: a.toolDigest}
 	if dir == "" {
-		found, err := findStackService(a, namingPath)
+		p.dir, p.servicesRoot, err = defaultStackLocation(a, namingPath)
 		if err != nil {
 			return nil, err
 		}
-		dir = found
+	} else {
+		p.dir, err = filepath.Abs(dir)
+		if err != nil {
+			return nil, err
+		}
+		if info, err := os.Stat(p.dir); err != nil || !info.IsDir() {
+			return nil, fmt.Errorf("stack service directory not found: %s", dir)
+		}
+		p.servicesRoot = filepath.Dir(p.dir)
 	}
-	abs, err := filepath.Abs(dir)
-	if err != nil {
-		return nil, err
-	}
-	if info, err := os.Stat(abs); err != nil || !info.IsDir() {
-		return nil, fmt.Errorf("stack service directory not found: %s", dir)
-	}
-	p := &stackProject{dir: abs, servicesRoot: filepath.Dir(abs), schemasRoot: filepath.Dir(filepath.Dir(abs))}
+	p.schemasRoot = filepath.Dir(p.servicesRoot)
 	var resolvedImports map[string]*imports.ResolvedImport
 	if p.names, p.reg, resolvedImports, err = a.openNamingWithImports(cmd.Context(), namingPath, p.schemasRoot); err != nil {
 		return nil, err
@@ -173,36 +176,35 @@ func openStackProject(cmd *cobra.Command, a *app, dir, out, namingPath string) (
 	if p.services, err = buildplan.DiscoverWith(p.servicesRoot, p.outputRoot, p.reg); err != nil {
 		return nil, err
 	}
+	if p.dir == "" {
+		if p.dir, err = p.findStackService(); err != nil {
+			return nil, err
+		}
+	}
 	for _, service := range p.services {
-		if filepath.Clean(service.Dir) == abs {
+		if filepath.Clean(service.Dir) == p.dir {
 			p.stack = service
 		}
 	}
 	switch {
 	case p.stack.Name == "":
-		return nil, fmt.Errorf("%s is not a schema service under %s", abs, p.servicesRoot)
+		return nil, fmt.Errorf("%s is not a schema service under %s", p.dir, p.servicesRoot)
 	case p.stack.Config.Kind != ir.SchemaKindStack:
 		return nil, fmt.Errorf("%s is a %s service; the stack commands take a %s service", p.stack.Name, p.stack.Config.Kind, ir.SchemaKindStack)
 	}
 	return p, nil
 }
 
-// findStackService finds the stack service a stack command runs on when it
-// names none: the working directory when it is a Stack service, else the
-// one Stack service under ./services when the working directory holds
-// superschematic.toml, else under ./schemas/services.
-func findStackService(a *app, namingPath string) (string, error) {
+// defaultStackLocation checks whether cwd itself names the stack. Otherwise
+// leave the service name open until discovery has read the default root.
+func defaultStackLocation(a *app, namingPath string) (string, string, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	open := func(schemasRoot string) (*registry.Registry, error) {
-		_, reg, err := a.openNaming(namingPath, schemasRoot)
-		return reg, err
-	}
-	if reg, err := open(filepath.Dir(filepath.Dir(cwd))); err == nil {
+	if _, reg, err := a.openNaming(namingPath, filepath.Dir(filepath.Dir(cwd))); err == nil {
 		if cfg, err := buildplan.ReadConfig(cwd, reg); err == nil && cfg.Kind == ir.SchemaKindStack {
-			return cwd, nil
+			return cwd, filepath.Dir(cwd), nil
 		}
 	}
 	servicesRoot := defaultServicesRoot(cwd)
@@ -211,18 +213,14 @@ func findStackService(a *app, namingPath string) (string, error) {
 		if err != nil {
 			rel = servicesRoot
 		}
-		return "", fmt.Errorf("the working directory is not a %s service and has no %s; name the stack service directory", ir.SchemaKindStack, filepath.ToSlash(rel))
+		return "", "", fmt.Errorf("the working directory is not a %s service and has no %s; name the stack service directory", ir.SchemaKindStack, filepath.ToSlash(rel))
 	}
-	reg, err := open(filepath.Dir(servicesRoot))
-	if err != nil {
-		return "", err
-	}
-	services, err := buildplan.DiscoverWith(servicesRoot, filepath.Join(filepath.Dir(servicesRoot), "dist"), reg)
-	if err != nil {
-		return "", err
-	}
+	return "", servicesRoot, nil
+}
+
+func (p *stackProject) findStackService() (string, error) {
 	var stacks []string
-	for _, service := range services {
+	for _, service := range p.services {
 		if service.Config.Kind == ir.SchemaKindStack {
 			stacks = append(stacks, service.Dir)
 		}
@@ -231,9 +229,14 @@ func findStackService(a *app, namingPath string) (string, error) {
 	case 1:
 		return stacks[0], nil
 	case 0:
-		return "", fmt.Errorf("no %s service under %s; name the stack service directory", ir.SchemaKindStack, servicesRoot)
+		return "", fmt.Errorf("no %s service under %s; name the stack service directory", ir.SchemaKindStack, p.servicesRoot)
 	}
-	return "", fmt.Errorf("several %s services under %s (%s); name the one to run", ir.SchemaKindStack, servicesRoot, strings.Join(stacks, ", "))
+	return "", fmt.Errorf("several %s services under %s (%s); name the one to run", ir.SchemaKindStack, p.servicesRoot, strings.Join(stacks, ", "))
+}
+
+// openVersion reuses the discovery, sentinels and imports of this command.
+func (p *stackProject) openVersion() (*schemaVersion, error) {
+	return discoveredSchemaVersion(p.servicesRoot, p.services, p.names, p.reg, p.imports)
 }
 
 // build builds the stack service and every service it reaches, each with
@@ -242,16 +245,8 @@ func findStackService(a *app, namingPath string) (string, error) {
 // services, its settings' handles) and their closures. The stack builds
 // last, after every service whose IR and outputs its environments and
 // server entrypoints read.
-func (p *stackProject) build(cmd *cobra.Command) error {
-	return p.buildWithOptions(cmd, false)
-}
-
-func (p *stackProject) buildWithOptions(cmd *cobra.Command, forceWorkersBundles bool) error {
-	catalog := make(map[string]registry.SchemaCatalogEntry, len(p.services))
-	for _, service := range p.services {
-		catalog[service.Name] = registry.SchemaCatalogEntry{Kind: string(service.Config.Kind), AuthDB: service.Config.AuthDB}
-	}
-	schema, err := loader.LoadService(p.dir, loader.WithSchemaCatalog(catalog), loader.WithNaming(p.names), loader.WithRegistry(p.reg))
+func (p *stackProject) build(cmd *cobra.Command, version *schemaVersion, forceWorkersBundles bool) error {
+	schema, _, err := version.load(p.stack.Name)
 	if err != nil {
 		return err
 	}
@@ -281,6 +276,9 @@ func (p *stackProject) buildWithOptions(cmd *cobra.Command, forceWorkersBundles 
 	return buildClosure(cmd, p.reg, p.names, p.services, closure, p.stack.Name, closureBuild{
 		outputRoot:          p.outputRoot,
 		schemasRoot:         p.schemasRoot,
+		toolDigest:          p.toolDigest,
+		version:             version,
+		importCatalog:       p.imports,
 		forceWorkersBundles: forceWorkersBundles,
 	})
 }
@@ -495,7 +493,7 @@ func (p *stackProject) localEnvironment(name string) (*ir.ResolvedEnvironment, e
 // into the program's models directory, as the local provisioner reads
 // them: what each migration plans to. It returns each such DB schema with
 // its model, by name, which the console describes.
-func (p *stackProject) writeModels(env *ir.ResolvedEnvironment, dir string) (map[string]console.Service, error) {
+func (version *schemaVersion) writeModels(env *ir.ResolvedEnvironment, dir string) (map[string]console.Service, error) {
 	modelsDir := filepath.Join(dir, local.ModelsDir)
 	if err := os.RemoveAll(modelsDir); err != nil {
 		return nil, err
@@ -509,11 +507,6 @@ func (p *stackProject) writeModels(env *ir.ResolvedEnvironment, dir string) (map
 	if len(hosted) == 0 {
 		return nil, nil
 	}
-	version, err := openSchemaVersion(p.servicesRoot, p.names, p.reg)
-	if err != nil {
-		return nil, err
-	}
-	defer version.close()
 	if err := os.MkdirAll(modelsDir, 0o755); err != nil {
 		return nil, err
 	}
@@ -636,7 +629,12 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	if err != nil {
 		return err
 	}
-	if err := p.buildWithOptions(cmd, overrideRuntime == local.RuntimeWorkerd); err != nil {
+	version, err := p.openVersion()
+	if err != nil {
+		return err
+	}
+	defer version.close()
+	if err := p.build(cmd, version, overrideRuntime == local.RuntimeWorkerd); err != nil {
 		return err
 	}
 	env, err := p.devEnvironment(flags.environment)
@@ -650,19 +648,20 @@ func runStackDev(cmd *cobra.Command, a *app, flags *stackDevFlags, dir string) e
 	// An environment that builds as one binary runs as the one process it
 	// is (D116).
 	if env.IsBinary() {
-		return runStackDevBinary(cmd, p, env, flags)
+		return runStackDevBinary(cmd, p, version, env, flags)
 	}
 	// An environment on the self-hosted `workerd` target runs its generated
 	// bundle directly under `workerd serve` with local D1 persistence.
 	if env.Target == workerdTargetName {
-		return runStackDevWorkerd(cmd, p, env, flags)
+		return runStackDevWorkerd(cmd, p, version, env, flags)
 	}
 	spec, ok := p.reg.Provisioner(env.Provisioner)
 	if !ok {
 		return fmt.Errorf("environment %s names provisioner %q, which is not registered", env.Environment, env.Provisioner)
 	}
 	program := programDir(p.outputRoot, env.Stack, env.Environment)
-	hosted, err := p.writeModels(env, program)
+	hosted, err := version.writeModels(env, program)
+	version.close() // Release the checker before serving.
 	if err != nil {
 		return err
 	}

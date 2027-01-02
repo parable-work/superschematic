@@ -137,6 +137,18 @@ class StepTest(unittest.TestCase):
     def test_an_empty_value_is_none(self) -> None:
         self.assertEqual(self.steps["rules"].env, {})
 
+    def test_shared_rust_checks(self) -> None:
+        for group, suite in [
+            ("http", "runtime/http/rust"),
+            ("http-stores", "runtime/http/rust"),
+            ("versiongraph-sqlite", "runtime/versiongraph/rust-engine"),
+            ("versiongraph-ordered", "runtime/versiongraph/rust-engine"),
+            ("versiongraph-lint", None),
+        ]:
+            with self.subTest(group=group):
+                step = cdu.Step("rust", group, f"scripts/rust-checks.sh {group}", {})
+                self.assertEqual([s for s in cdu.RUNNERS if cdu.runs(step, s)], [suite] if suite else [])
+
     def test_what_a_step_runs(self) -> None:
         for name, suite in [
             ("Build, vet, test", cdu.GO),

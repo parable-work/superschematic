@@ -57,7 +57,7 @@ const GoVersion = goutil.GoVersion
 // scripts/versiongraph-archive.sh build them with, since archives two Rust
 // releases built do not link into one binary. A Rust server's image builds
 // the server with it, and its crate states it as its rust-version (D57).
-const RustVersion = "1.99.0"
+const RustVersion = rustutil.RustVersion
 
 // TopcoatCLIVersion is the topcoat-cli release a Topcoat Rust app's
 // Dockerfile installs to bundle static assets beside the release binary:

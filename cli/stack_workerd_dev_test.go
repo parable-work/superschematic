@@ -86,7 +86,7 @@ func TestStackDevWorkerdWithoutABundle(t *testing.T) {
 			{Name: "lock-api", Kind: ir.DeployableServer, Platform: "kubernetes.deployment"},
 		},
 	}
-	err := runStackDevWorkerd(&cobra.Command{}, p, env, &stackDevFlags{})
+	err := runStackDevWorkerd(&cobra.Command{}, p, nil, env, &stackDevFlags{})
 	want := "stack dev has nothing to run: environment Hosts runs nothing on the workerd target, so the build writes no bundle for it. Not on the target: door-api (tailscale.host), lock-api (kubernetes.deployment)"
 	if err == nil || err.Error() != want {
 		t.Errorf("stack dev = %v, want %s", err, want)

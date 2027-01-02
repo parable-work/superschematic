@@ -277,7 +277,7 @@ publish = false
 name = "schemas-desk-app-api-backoffice-app"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.99.0"
+rust-version = "` + servergen.RustVersion + `"
 publish = false
 
 [dependencies]

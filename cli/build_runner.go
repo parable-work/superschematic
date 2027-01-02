@@ -58,8 +58,8 @@ type buildServiceOptions struct {
 	// built after it into a base and a server stage.
 	Stage registry.BuildStage
 
-	// Loaded is what the base stage loaded, which the server stage builds
-	// on instead of loading the service again.
+	// Loaded is the schema and config already read by this command, either
+	// to resolve the stack or to build the base stage.
 	Loaded *buildServiceResult
 
 	// ImplementationRoot is generator.Options.ImplementationRoot: the
@@ -98,7 +98,7 @@ func withAPILanguage(cfg *schemaconfig.SchemaConfig, language string) (*schemaco
 }
 
 func buildService(opts buildServiceOptions) (*buildServiceResult, error) {
-	if opts.Loaded != nil {
+	if opts.Loaded != nil && opts.Stage == registry.StageServer {
 		return generateService(opts, opts.Loaded.Schema, opts.Loaded.Config)
 	}
 	prof := opts.Profile
@@ -107,7 +107,9 @@ func buildService(opts buildServiceOptions) (*buildServiceResult, error) {
 
 	var schema *ir.Schema
 	var cfg *schemaconfig.SchemaConfig
-	if err := prof.Measure("build.load", func() error {
+	if opts.Loaded != nil {
+		schema, cfg = opts.Loaded.Schema, opts.Loaded.Config
+	} else if err := prof.Measure("build.load", func() error {
 		var err error
 		schema, cfg, err = loader.LoadServiceWithConfig(opts.ServicePath, loadOpts...)
 		return err
@@ -220,6 +222,12 @@ func generateService(opts buildServiceOptions, schema *ir.Schema, cfg *schemacon
 	if opts.Stage != registry.StageServer {
 		expectedDirs, err = generator.ExpectedOutputDirs(absOutputRoot, cfg, opts.ServicePath, opts.Registry)
 		if err != nil {
+			return nil, err
+		}
+		// A standalone build or failed stage can replace files without
+		// writing a new stamp. Invalidate any previous one before modifying
+		// the output, even when this command does not use stamps.
+		if err := invalidateBuildStamp(absOutputRoot, cfg.Name); err != nil {
 			return nil, err
 		}
 		if err := pruneServiceOutputs(absOutputRoot, cfg.Name, expectedDirs, opts.Log); err != nil {

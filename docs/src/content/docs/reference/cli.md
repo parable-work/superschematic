@@ -452,9 +452,9 @@ services root. It cannot be combined with `--emit-ir`.
 committed config builds a Go one. It changes the target only, never a
 dependency that `--with-deps` builds, and leaves the config on disk as it
 was. The target must enable `outputs.api` and the types of that language,
-as a committed language must. Pair it with `--out`, so the two servers do
-not share an output root; a build's cache stamps come from `build-all`,
-which has no such flag.
+as a committed language must. Pair it with `--out` to keep both servers.
+A change of language rebuilds the target in the selected output root
+and replaces the previous server there.
 
 A DB service's build records each projection migration stamp it writes in
 the service's `projections.lock`, and fails, writing nothing, when a
@@ -587,9 +587,18 @@ superschematic build-all ./schemas/services --parallel --cache
 | `--deps-copy` | `[deps] copy`, else none | also write the dependency graph to this path |
 | `--scaffold` | false | write the implementation scaffold of each Go, TypeScript or Rust API whose package is missing, as `build --scaffold` does; a cached service whose implementation is missing builds again |
 
-Every service `build-all` builds gets a stamp at
+`build --with-deps`, `stack dev` and binary `stack build` reuse local
+outputs when the input hash matches and the generated files still
+exist. They also check for missing implementation scaffolds, site
+configuration and mirrors. A stack that copies Rust implementations or
+uses a separate TypeScript workspace refreshes those copies on every
+build, so edits to the implementations take effect. Only
+`build-all --cache` reads or writes the shared cache.
+
+Each service built this way or by `build-all` gets a stamp at
 `<output-root>/.build-stamps/<service>`. The output root defaults to
-`<schemas-root>/dist`. A later step can compare the stamp's input hash
+`<schemas-root>/dist`. A companion list in `.build-stamps/.files/`
+records the files to check. A later step can compare the stamp's input hash
 to decide whether the generated output is current. Without `--cache`,
 `build-all` removes `<output-root>/.build-stamps` at the start and writes
 a fresh stamp per service. With `--cache`, it skips a service whose input
@@ -1376,9 +1385,9 @@ local environment needs Docker for its containers, Go, Bun for a
 TypeScript server or site, and cargo for a Rust one.
 
 Dev builds once. A schema edit while it runs reaches the servers only
-through another `stack dev`, which rebuilds the stack's services and
-migrates the databases again; dev does not watch the tree or restart the
-servers an edit affects (D72). Run [`check --watch`](#check---watch) beside
+through another `stack dev`, which rebuilds affected services and
+migrates the databases again. Dev does not watch the tree or restart
+the servers an edit affects (D72). Run [`check --watch`](#check---watch) beside
 it to see each edit's verdict as you make it, and restart dev once the
 schemas check clean.
 
@@ -1908,7 +1917,17 @@ nothing. A Go or TypeScript server, job or worker builds from the Dockerfile
 `<output-root>/server/<stack>/<deployable>/`, with the repository root as its
 context, cut down by the `Dockerfile.dockerignore` beside it; on gcp the
 build runs on Cloud Build and pushes to the stack's Artifact Registry
-repository. Each site builds with its package's build script after a
+repository.
+
+`stack build` and `stack deploy` check up to four image contexts at a time.
+When a local context matches the recorded digest, the CLI skips compression
+and keeps the existing image unless a rebuild was requested. After checking
+the contexts and resolving credentials, the CLI submits up to four builds
+at a time. Cloudflare builds share Docker's credentials, so the CLI
+waits for one image push to finish before logging in for the next.
+Migrations and deployment jobs still run in order.
+
+Each site builds with its package's build script after a
 frozen install of the Bun workspace, and its files go up where the target
 serves sites from, under their digest, when they are new; they serve
 nothing until a deploy takes them. A server, job or worker whose platform

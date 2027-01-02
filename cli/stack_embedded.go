@@ -112,7 +112,7 @@ func (c *deployContext) buildBinary(cmd *cobra.Command, flags *binaryBuildFlags)
 	// lockfile up to date with it. What it prints is not the binary's path.
 	out := cmd.OutOrStdout()
 	cmd.SetOut(log)
-	err := c.project.build(cmd)
+	err := c.project.build(cmd, c.version, false)
 	cmd.SetOut(out)
 	if err != nil {
 		return err

@@ -81,7 +81,7 @@ func (p *stackProject) devEnvironment(name string) (*ir.ResolvedEnvironment, err
 }
 
 // runStackDevBinary runs env, which builds as one binary, until Ctrl-C.
-func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvironment, flags *stackDevFlags) error {
+func runStackDevBinary(cmd *cobra.Command, p *stackProject, version *schemaVersion, env *ir.ResolvedEnvironment, flags *stackDevFlags) error {
 	out := cmd.OutOrStdout()
 	stateDir, err := local.EnsureStateDir(p.schemasRoot, env.Stack, env.Environment)
 	if err != nil {
@@ -101,11 +101,6 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 		binaryOut = output.TeeProcess(binaryOut, console.BinaryProcess)
 		binaryErr = output.TeeProcess(binaryErr, console.BinaryProcess)
 	}
-	version, err := openSchemaVersion(p.servicesRoot, p.names, p.reg)
-	if err != nil {
-		return err
-	}
-	defer version.close()
 	c := &deployContext{project: p, reg: p.reg, version: version, env: env}
 	databases, err := c.binaryDatabases()
 	if err != nil {
@@ -162,6 +157,7 @@ func runStackDevBinary(cmd *cobra.Command, p *stackProject, env *ir.ResolvedEnvi
 	if err != nil {
 		return err
 	}
+	version.close()
 	built, err := embedded.Build(ctx, embedded.BuildOptions{
 		Environment: env,
 		OutputRoot:  p.outputRoot,

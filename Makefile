@@ -15,7 +15,7 @@ export GOTOOLCHAIN := go$(GO_VERSION)
 # Every crate declares RUST_VERSION as its rust-version, so every cargo run
 # here uses that toolchain, whatever rustup's default is, unless
 # RUSTUP_TOOLCHAIN already names one: cargo's own, and maturin's when uv
-# builds the Python binding. The two archive scripts set it to RUST_VERSION
+# builds the Python binding. The archive scripts set it to RUST_VERSION
 # regardless (scripts/lib/archive.sh says why).
 export RUSTUP_TOOLCHAIN ?= $(RUST_VERSION)
 
@@ -26,9 +26,14 @@ export RUSTUP_TOOLCHAIN ?= $(RUST_VERSION)
 # archive, which scripts/versiongraph-archive.sh (make versiongraph) stages,
 # and the behaviors' core's (runtime/rules/go, D103) its own, which
 # scripts/rules-archive.sh (make rules-archive) stages.
-export CGO_LDFLAGS := $(shell scripts/superscalar-dep.sh --print) $(shell scripts/versiongraph-archive.sh --print) $(shell scripts/rules-archive.sh --print)
+# Expand the archive paths only for recipes that need the Go bindings.
+# Save the result on first use, including when several Go targets are run.
+go_link_flags = $(eval go_link_flags := \
+    $(shell scripts/superscalar-dep.sh --print) \
+    $(shell scripts/versiongraph-archive.sh --print) \
+    $(shell scripts/rules-archive.sh --print))$(go_link_flags)
 
-GO_MODULES := $(shell cat scripts/go-modules.txt)
+GO_MODULES = $(shell cat scripts/go-modules.txt)
 
 # Two programs, one CLI (docs/stack-model.md, section 13). BIN is the binary
 # a release ships and a user installs: cmd/superschematic, a Go module of its
@@ -38,6 +43,13 @@ GO_MODULES := $(shell cat scripts/go-modules.txt)
 # alone, and behaviors runs it because it needs only the core.
 BIN := bin/superschematic
 CORE_BIN := bin/superschematic-core
+
+cli $(BIN) $(CORE_BIN) go-build go-vet go-test go-lint go-goldens \
+map-walk-check catalog-check schema-file-types schema-file-types-check \
+behavior-config-types behavior-config-types-check behaviors behaviors-check \
+gcp-schemas gcp-schemas-check cloudflare-schemas cloudflare-schemas-check \
+tailscale-schemas tailscale-schemas-check kubernetes-schemas kubernetes-schemas-check \
+generic-schemas generic-schemas-check versiongraph-scenarios: private export CGO_LDFLAGS = $(go_link_flags)
 
 # build-all keys its cache on a hash of this binary. -trimpath drops the
 # checkout's absolute source paths, and -buildvcs=false drops the revision,
@@ -275,8 +287,8 @@ ts:
 # versiongraph-scenarios-python runs them.
 python:
 	cd runtime/schema/python && uv run pytest -q && uv run --python 3.9 --isolated pytest -q
-	cd runtime/versiongraph/python && cargo fmt --check && cargo clippy --all-targets -- -D warnings \
-		&& cargo test && uv run pytest -q && uv run --python 3.9 --isolated pytest -q
+	scripts/rust-checks.sh versiongraph-python
+	cd runtime/versiongraph/python && uv run pytest -q && uv run --python 3.9 --isolated pytest -q
 
 # The version-graph crates' tests run again with serde_json's preserve_order
 # on, which superscalar turns on and Cargo unifies into every crate of a
@@ -309,70 +321,23 @@ python:
 # runtime/migrate/rust) runs its tests beside the Go runner's binary, which
 # this builds first: each continues a file the other migrated.
 rust:
-	cd runtime/http/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings \
-		&& cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings \
-		&& cargo test && cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order \
-		&& cargo clippy --all-targets --features http-client -- -D warnings && cargo test --features http-client \
-		&& cargo clippy --all-targets --features identity -- -D warnings \
-		&& cargo clippy --all-targets --features identity-postgres,identity-sqlite -- -D warnings \
-		&& cargo test --features identity-postgres,identity-sqlite \
-		&& cargo clippy --all-targets --features postgres -- -D warnings \
-		&& cargo clippy --all-targets --features postgres,identity-postgres,identity-sqlite -- -D warnings \
-		&& cargo test --features postgres,identity-postgres,identity-sqlite \
-		&& cargo clippy --all-targets --features logging -- -D warnings && cargo test --features logging \
-		&& cargo clippy --all-targets --features postgres,logging -- -D warnings \
-		&& cargo test --features postgres,logging \
-		&& cargo clippy --all-targets --features gcs -- -D warnings && cargo test --features gcs \
-		&& cargo clippy --all-targets --features gcs,postgres,logging -- -D warnings \
-		&& cargo clippy --all-targets --features bucket-local -- -D warnings \
-		&& cargo test --features bucket-local \
-		&& cargo clippy --all-targets --features bucket-all,postgres,logging -- -D warnings \
-		&& cargo test --features bucket-all \
-		&& cargo clippy --all-targets --features memorystore-redis -- -D warnings \
-		&& cargo test --features memorystore-redis \
-		&& cargo clippy --all-targets --features memorystore-redis,postgres,logging -- -D warnings \
-		&& cargo clippy --all-targets --features memorystore-redis,otel -- -D warnings \
-		&& cargo test --features memorystore-redis,otel --test memorystore_redis \
-		&& cargo clippy --all-targets --features otel -- -D warnings && cargo test --features otel \
-		&& cargo clippy --all-targets --features postgres,otel -- -D warnings \
-		&& cargo test --features postgres,otel \
-		&& cargo clippy --all-targets --features sqlite -- -D warnings && cargo test --features sqlite \
-		&& cargo clippy --all-targets --features postgres,sqlite,logging -- -D warnings \
-		&& cargo test --features postgres,sqlite,logging \
-		&& cargo clippy --all-targets --features sqlite,logging,otel -- -D warnings
-	cd runtime/schema/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test \
-		&& cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
-	cd runtime/tasks/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings \
-		&& cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings \
-		&& cargo test && cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
+	scripts/rust-checks.sh http
+	scripts/rust-checks.sh http-stores
+	scripts/rust-checks.sh schema
+	scripts/rust-checks.sh tasks
 	$(MAKE) cli
 	./$(BIN) build-all runtime/tasks-runner/schemas/services
-	cd runtime/tasks-runner/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings \
-		&& cargo test
-	cd runtime/dataplane/rust && cargo fmt --check \
-		&& cargo clippy --all-targets -- -D warnings \
-		&& cargo clippy --all-targets --no-default-features -- -D warnings \
-		&& cargo clippy --all-targets --no-default-features --features arrow -- -D warnings \
-		&& cargo clippy --all-targets --no-default-features --features aot -- -D warnings \
-		&& cargo clippy --all-targets --no-default-features --features ffi -- -D warnings \
-		&& cargo clippy --all-targets --features serde_json/arbitrary_precision,serde_json/preserve_order -- -D warnings \
-		&& cargo test && cargo test --no-default-features \
-		&& cargo test --features serde_json/arbitrary_precision,serde_json/preserve_order
+	scripts/rust-checks.sh tasks-runner
+	scripts/rust-checks.sh dataplane
 	scripts/dataplane-archive.sh >/dev/null
 	python3 -m unittest discover -s runtime/dataplane/python -p 'test_*.py' -v
 	go test ./runtime/dataplane/go && go test -tags dataplane_cgo ./runtime/dataplane/go
-	cd runtime/migrate/go && CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) -o $(CURDIR)/bin/superschematic-migrate ./cmd/superschematic-migrate
-	cd runtime/migrate/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings \
-		&& SUPERSCHEMATIC_MIGRATE_BIN=$(CURDIR)/bin/superschematic-migrate cargo test
-	cd runtime/versiongraph/rust && cargo fmt --check && cargo clippy --all-targets -- -D warnings \
-		&& cargo clippy --all-targets --no-default-features -- -D warnings \
-		&& cargo clippy --target wasm32-unknown-unknown -- -D warnings && cargo test \
-		&& cargo test --no-default-features && cargo test --features serde_json/preserve_order
-	cd runtime/versiongraph/rust-engine && cargo fmt --check && cargo clippy --all-targets -- -D warnings \
-		&& cargo clippy --all-targets --all-features -- -D warnings \
-		&& cargo clippy --no-default-features -- -D warnings \
-		&& cargo clippy --no-default-features --features rusqlite -- -D warnings \
-		&& cargo test --features rusqlite && cargo test --features rusqlite,serde_json/preserve_order
+	cd runtime/migrate/go && CGO_ENABLED=0 go build $(GO_BUILD_FLAGS) -o "$(CURDIR)/bin/superschematic-migrate" ./cmd/superschematic-migrate
+	SUPERSCHEMATIC_MIGRATE_BIN="$(CURDIR)/bin/superschematic-migrate" scripts/rust-checks.sh migrate
+	scripts/rust-checks.sh versiongraph
+	scripts/rust-checks.sh versiongraph-lint
+	scripts/rust-checks.sh versiongraph-sqlite
+	scripts/rust-checks.sh versiongraph-ordered
 
 # The behaviors' core's Rust workspace (runtime/engine/rust, D103): every
 # crate's format; its lints with every feature, with the defaults, with
@@ -399,14 +364,8 @@ rust:
 # workspace held beside these as engine-rust, went with the engine (D103,
 # #587).
 rules-rust:
-	cd runtime/engine/rust && cargo fmt --all --check \
-		&& cargo clippy --workspace --all-targets --all-features -- -D warnings \
-		&& cargo clippy --workspace --all-targets -- -D warnings \
-		&& cargo clippy --workspace --all-targets --no-default-features -- -D warnings \
-		&& cargo clippy --workspace --all-targets --features superschematic-rules-adapter/sqlite -- -D warnings \
-		&& cargo clippy --workspace --all-targets --features superschematic-rules-adapter/postgres,superschematic-rules-dev/postgres,superschematic-rules-runtime/postgres -- -D warnings \
-		&& cargo clippy --workspace --all-targets --features superschematic-rules-dev/server -- -D warnings \
-		&& cargo test --workspace --all-features
+	scripts/rust-checks.sh rules-lint
+	cd runtime/engine/rust && cargo test --workspace --all-features
 
 # Opt-in fast Rust dev/test loop using rustc_codegen_cranelift (cg_clif) via
 # scripts/cargo-cranelift.sh across the native crates without catch_unwind
@@ -544,53 +503,7 @@ docs:
 # commerce currency in a Finance.Currency own field (D70). It builds
 # fixture-behaviors-json, a General schema.
 cli-smoke: $(CORE_BIN)
-	@rm -rf /tmp/superschematic-cli-smoke
-	@for s in fixture-db fixture-api fixture-general; do \
-		$(CORE_BIN) build internal/loader/tsreader/testdata/services/$$s --out /tmp/superschematic-cli-smoke || exit 1; done
-	@for s in fixture-db-json fixture-general-yaml fixture-behaviors-json; do \
-		$(CORE_BIN) build loader/testdata/services/$$s --out /tmp/superschematic-cli-smoke || exit 1; done
-	@$(CORE_BIN) build loader/testdata/services/fixture-behaviors-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-cross-instance-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-rollups-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-reactions-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-variants-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-staterules-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-approvals-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-numbering-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-timers-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-workqueue-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-commerce-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-derived-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/tsreader/testdata/services/fixture-seats-db --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/tsreader/testdata/services/fixture-schedules-db --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build internal/loader/tsreader/testdata/services/fixture-pool-db --emit-ir --out /tmp/superschematic-cli-smoke \
-		>>/tmp/superschematic-cli-smoke/behaviors-ir.json
-	@$(CORE_BIN) build loader/testdata/services/fixture-commerce-currency-json --emit-ir --out /tmp/superschematic-cli-smoke \
-		>/tmp/superschematic-cli-smoke/commerce-currency-ir.json
-	@grep -q '"name": "Finance.Currency"' /tmp/superschematic-cli-smoke/commerce-currency-ir.json \
-		|| { echo "cli-smoke: the commerce currency fixture's IR names no Finance.Currency"; exit 1; }
-	@$(CORE_BIN) json-schema >/tmp/superschematic-cli-smoke/schema-file.json
-	@for b in Workflow Comments Revisions Dependencies Rollups Reactions Constants StateRules Approvals Numbering Timers Derived Provenance \
-		Lease Assignment Presence Blueprint Budget Retries Stock Calendar Holds Payments Seats Reconcile Schedules Pool; do \
-		grep -q "\"name\": \"$$b\"" /tmp/superschematic-cli-smoke/behaviors-ir.json && grep -q "\"const\": \"$$b\"" /tmp/superschematic-cli-smoke/schema-file.json \
-			|| { echo "cli-smoke: the core binary does not carry behavior $$b"; exit 1; }; done
-	@for b in Links Search Queue Branches; do \
-		! grep -q "\"const\": \"$$b\"" /tmp/superschematic-cli-smoke/schema-file.json \
-			|| { echo "cli-smoke: json-schema admits $$b, which no registry declares since the engine went"; exit 1; }; done
+	scripts/cli-smoke.sh "$(CORE_BIN)"
 
 # examples/migrations: plans its DB service from v1 to v2 for Postgres and
 # SQLite with the core alone, gates the plans on their hazards, and applies

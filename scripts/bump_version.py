@@ -11,6 +11,8 @@ times than expected.
   bump_version.py current                 print the version (versions.env)
   bump_version.py set <version>           write <version> everywhere
   bump_version.py check [--expect <v>]    every site agrees (and equals <v>)
+  bump_version.py sync-toolchains        copy tools.env Go and Rust pins to the
+                                          CLI, manifests and Dockerfiles
   bump_version.py pep440 <version>        the PEP 440 form of a SemVer version
   bump_version.py go-modules              print the Go module tag prefixes, one
                                           per line ("" for the root module)
@@ -150,6 +152,7 @@ Python 3.9+, standard library only.
 """
 import argparse
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -631,15 +634,83 @@ def sites():
     return out
 
 
+def tracked_manifests():
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z", "*go.mod", "*Cargo.toml"], cwd=ROOT,
+        check=True, capture_output=True, text=True,
+    ).stdout.split("\0")
+    return [Path(name) for name in tracked if name]
+
+
+def toolchain_sites():
+    """Use the release site format, with a tools.env key in place of the form.
+
+    Generated golden files, vendored code and test fixtures are not inputs.
+    Cargo workspace members inherit the pin from their workspace manifest.
+    """
+    pin = r"([0-9]+\.[0-9]+(?:\.[0-9]+)?)"
+    constants = ROOT / "internal/toolsenv/toolsenv.go"
+    for language in ("Go", "Rust"):
+        pattern = rf'(^const {language}Version = "){pin}("$)'
+        yield constants, [(pattern, 1)], language.upper() + "_VERSION"
+
+    # Only these two handwritten image builds pin toolchains. Check the
+    # Go builder actually consumes the ARG, leaving release ARGs alone.
+    go_image = ROOT / "cmd/superschematic-net-tailscale/Dockerfile"
+    go_arg = rf"(^ARG GO_VERSION=){pin}($)"
+    if not re.search(r"^FROM (?:--platform=\S+ )?golang:\$\{GO_VERSION\}(?:-|\s|$)",
+                     go_image.read_text(encoding="utf-8"), re.M):
+        raise VersionError(f"{go_image.relative_to(ROOT)}: expected golang image tagged with GO_VERSION")
+    yield go_image, [(go_arg, 1)], "GO_VERSION"
+    rust_image = ROOT / "runtime/tasks-runner/rust/Dockerfile"
+    rust_from = rf"(^FROM (?:--platform=\S+ )?rust:){pin}((?:-\S+)?(?:[ \t]+.*)?$)"
+    yield rust_image, [(rust_from, 1)], "RUST_VERSION"
+
+    workspaces = set()
+    inherited = []
+    for rel in tracked_manifests():
+        if {"testdata", "patches", "third_party"} & set(rel.parts):
+            continue
+        path = ROOT / rel
+        if rel.name == "go.mod":
+            yield path, [(rf"(^[ \t]*go[ \t]+){pin}([ \t]*(?://.*)?$)", 1)], "GO_VERSION"
+        elif rel.name == "Cargo.toml":
+            # Only a package field is a site, never a dependency or metadata.
+            section = ""
+            declarations = []
+            for line in path.read_text(encoding="utf-8").splitlines():
+                line = line.partition("#")[0].strip()
+                if line.startswith("["):
+                    section = line
+                if re.match(r"^rust-version\b", line):
+                    declarations.append((section, line))
+            # Some examples intentionally omit a minimum Rust version.
+            if rel.parts[0] == "examples" and not declarations:
+                continue
+            if len(declarations) != 1 or declarations[0][0] not in ("[package]", "[workspace.package]"):
+                raise VersionError(f"{rel}: expected one package rust-version")
+            section, line = declarations[0]
+            if section == "[workspace.package]":
+                workspaces.add(rel.parent)
+            elif re.fullmatch(r"rust-version\.workspace\s*=\s*true", line):
+                inherited.append(rel)
+                continue
+            yield path, [(rf'(^[ \t]*rust-version[ \t]*=[ \t]*"){pin}("[ \t]*(?:#.*)?$)', 1)], "RUST_VERSION"
+
+    for rel in inherited:
+        if not workspaces.intersection(rel.parents):
+            raise VersionError(f"{rel}: no workspace rust-version to inherit")
+
+
 def format_version(version: str, form: str) -> str:
     if form == "pep440":
         return pep440(version)
     return version
 
 
-def read_sites():
+def read_sites(table):
     """Yield (path, form, found_version) for every version occurrence."""
-    for path, patterns, form in sites():
+    for path, patterns, form in table:
         text = path.read_text(encoding="utf-8")
         for pattern, expected in patterns:
             found = re.findall(pattern, text, flags=re.M)
@@ -665,7 +736,7 @@ def check(expect=None) -> str:
     if expect is not None and version != validate(expect):
         raise VersionError(f"versions.env is {version}, expected {expect}")
     problems = []
-    for path, form, found in read_sites():
+    for path, form, found in read_sites(sites()):
         want = format_version(version, form)
         if found != want:
             problems.append(f"{path.relative_to(ROOT)}: {found} (want {want})")
@@ -674,10 +745,11 @@ def check(expect=None) -> str:
     return version
 
 
-def write_sites(version: str) -> None:
-    for path, patterns, form in sites():
-        text = path.read_text(encoding="utf-8")
-        want = format_version(version, form)
+def write_sites(table, version_for) -> None:
+    for path, patterns, form in table:
+        original = path.read_text(encoding="utf-8")
+        text = original
+        want = version_for(form)
         for pattern, expected in patterns:
             text, n = re.subn(pattern, lambda m: m.group(1) + want + m.group(3), text, flags=re.M)
             if n != expected:
@@ -685,7 +757,29 @@ def write_sites(version: str) -> None:
                     f"{path.relative_to(ROOT)}: expected {expected} match(es) for "
                     f"{pattern!r}, found {n}"
                 )
-        path.write_text(text, encoding="utf-8")
+        if text != original:
+            path.write_text(text, encoding="utf-8")
+
+
+def check_toolchains(*, sync=False) -> None:
+    env = (ROOT / "tools.env").read_text(encoding="utf-8")
+    pins = {}
+    for key in ("GO_VERSION", "RUST_VERSION"):
+        values = re.findall(rf"^{key}=(.*)$", env, flags=re.M)
+        if len(values) != 1 or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", values[0]):
+            raise VersionError(f"tools.env: expected one {key}=major.minor.patch")
+        pins[key] = values[0]
+
+    # Validate every site before writing any, even on a toolchain bump.
+    table = list(toolchain_sites())
+    problems = [
+        f"{path.relative_to(ROOT)}: {found} (want {key}={pins[key]})"
+        for path, key, found in read_sites(table) if found != pins[key]
+    ]
+    if sync:
+        write_sites(table, pins.__getitem__)
+    elif problems:
+        raise VersionError("toolchain pins disagree (run sync-toolchains):\n  " + "\n  ".join(problems))
 
 
 # --- commands ----------------------------------------------------------------
@@ -700,14 +794,21 @@ def cmd_set(args) -> int:
     version = validate(args.version)
     before = current_version()
     check()
-    write_sites(version)
+    write_sites(sites(), lambda form: format_version(version, form))
     check(expect=version)
     print(f"version {before} -> {version} (PyPI {pep440(version)})")
     return 0
 
 
+def cmd_sync_toolchains(_args) -> int:
+    check_toolchains(sync=True)
+    print("Go and Rust toolchain pins synced from tools.env")
+    return 0
+
+
 def cmd_check(args) -> int:
     version = check(expect=args.expect)
+    check_toolchains()
     print(f"version sites agree: {version} (PyPI {pep440(version)})")
     return 0
 
@@ -730,6 +831,7 @@ def main(argv) -> int:
     p = sub.add_parser("set")
     p.add_argument("version")
     p.set_defaults(func=cmd_set)
+    sub.add_parser("sync-toolchains").set_defaults(func=cmd_sync_toolchains)
     p = sub.add_parser("check")
     p.add_argument("--expect")
     p.set_defaults(func=cmd_check)

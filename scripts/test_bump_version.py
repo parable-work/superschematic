@@ -140,5 +140,77 @@ class BumpVersionTest(unittest.TestCase):
                 )
 
 
+class ToolchainTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.files = {
+            "tools.env": "GO_VERSION=1.25.1\nRUST_VERSION=1.93.2\n",
+            "internal/toolsenv/toolsenv.go": 'const GoVersion = "1.24.0"\nconst RustVersion = "1.92.0"\n',
+            "cmd/superschematic-net-tailscale/Dockerfile": (
+                "ARG GO_VERSION=1.24.0\nFROM golang:${GO_VERSION}-bookworm AS build\nARG VERSION=1.24.0\n"
+            ),
+            "runtime/tasks-runner/rust/Dockerfile": "FROM rust:1.92.0-bookworm AS builder\n",
+            "go.mod": "go 1.24.0 // minimum\nrequire example.org/lib v1.24.0\n",
+            "examples/tool/go.mod": "go 1.24.0\n",
+            "runtime/Cargo.toml": '[workspace.package]\nversion = "1.92.0"\nrust-version = "1.92.0" # pinned\n',
+            "runtime/member/Cargo.toml": "[package]\nrust-version.workspace = true\n",
+            "examples/demo/Cargo.toml": '[package]\nname = "demo"\n',
+            "runtime/patches/vendor/Cargo.toml": '[package]\nrust-version = "1.92.0"\n',
+            "testdata/golden/go.mod": "go 1.24.0\n",
+        }
+        for name, text in self.files.items():
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        manifests = [Path(name) for name in self.files if Path(name).name in ("Cargo.toml", "go.mod")]
+        for patcher in (mock.patch.object(bump_version, "ROOT", self.root),
+                        mock.patch.object(bump_version, "tracked_manifests", return_value=manifests)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_check_and_sync_only_toolchain_sites(self):
+        with self.assertRaises(bump_version.VersionError) as caught:
+            bump_version.check_toolchains()
+        changes = {
+            "internal/toolsenv/toolsenv.go": 'const GoVersion = "1.25.1"\nconst RustVersion = "1.93.2"\n',
+            "cmd/superschematic-net-tailscale/Dockerfile": (
+                "ARG GO_VERSION=1.25.1\nFROM golang:${GO_VERSION}-bookworm AS build\nARG VERSION=1.24.0\n"
+            ),
+            "runtime/tasks-runner/rust/Dockerfile": "FROM rust:1.93.2-bookworm AS builder\n",
+            "go.mod": "go 1.25.1 // minimum\nrequire example.org/lib v1.24.0\n",
+            "examples/tool/go.mod": "go 1.25.1\n",
+            "runtime/Cargo.toml": '[workspace.package]\nversion = "1.92.0"\nrust-version = "1.93.2" # pinned\n',
+        }
+        for name in changes:
+            self.assertIn(f"{name}:", str(caught.exception))
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(bump_version.main(["sync-toolchains"]), 0)
+        bump_version.check_toolchains()
+        for name, expected in (self.files | changes).items():
+            self.assertEqual((self.root / name).read_text(encoding="utf-8"), expected, name)
+
+    def test_unknown_sites_stop_sync_before_any_write(self):
+        cases = {
+            "tools.env": "GO_VERSION=1.25.1\nRUST_VERSION=nightly\n",
+            "go.mod": "module example.org/demo\n",
+            "runtime/Cargo.toml": '[dependencies]\nrust-version = "1.92.0"\n',
+            "runtime/member/Cargo.toml": "[package]\nrust-version.workspace = false\n",
+            "cmd/superschematic-net-tailscale/Dockerfile": "ARG GO_VERSION=1.24.0\nFROM golang:1.24.0\n",
+            "runtime/tasks-runner/rust/Dockerfile": "FROM rust:latest\n",
+        }
+        for name, text in cases.items():
+            with self.subTest(name=name):
+                path = self.root / name
+                path.write_text(text, encoding="utf-8")
+                with self.assertRaises(bump_version.VersionError) as caught:
+                    bump_version.check_toolchains(sync=True)
+                self.assertIn(name, str(caught.exception))
+                path.write_text(self.files[name], encoding="utf-8")
+                for site, expected in self.files.items():
+                    self.assertEqual((self.root / site).read_text(encoding="utf-8"), expected, site)
+
+
 if __name__ == "__main__":
     unittest.main()

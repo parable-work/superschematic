@@ -7,8 +7,8 @@
 // generator tree's internals, and internal/generator imports the registry
 // package. The registry therefore cannot hold these entry points without an
 // import cycle, and the generator tree is not public, so every identifier
-// here is a one-line forward to, or an alias of, internal/generator and
-// internal/generator/rustrestgen (docs/extension-model.md section 3.1).
+// here forwards to an implementation under internal/generator
+// (docs/extension-model.md section 3.1).
 //
 // Design: docs/extension-model.md sections 3.2, 7.1 and 10.
 package generator
@@ -16,9 +16,14 @@ package generator
 import (
 	"github.com/parable-work/superschematic/internal/generator"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
+	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
+
+// RustVersion is the rust-version an extension can use to match the
+// generated Rust API crate.
+const RustVersion = rustutil.RustVersion
 
 // RustAPI is the Rust REST API crate the api generator writes for a
 // service whose API language is Rust (D39): its crate names, and each

@@ -133,8 +133,38 @@ func (b containerBuilder) Build(ctx context.Context, req registry.BuildRequest) 
 		}
 	}
 
-	// 3. Obtain short-lived registry credentials and push to registry.cloudflare.com.
-	creds, err := cloud.ContainerRegistryCredentials(ctx, v.accountID)
+	digest, err := b.push(ctx, cloud, v.accountID, fullRef, log)
+	if err != nil {
+		return "", err
+	}
+	pinnedRef := repo + "@" + digest
+
+	// Sync the Container Application record with Cloudflare Containers API.
+	appSpec := containerAppSpec(env, d, pinnedRef)
+	if _, err := cloud.EnsureContainerApplication(ctx, v.accountID, appSpec); err != nil {
+		return "", fmt.Errorf("cloudflare: ensure container application %s: %w", appSpec.Name, err)
+	}
+	logf("pushed %s", pinnedRef)
+	return pinnedRef, nil
+}
+
+// Docker stores a single login per registry in the user's configured
+// credential store. Builds can run together, but a login for another
+// account must not replace this one's credentials before the push finishes.
+// Obtain short-lived credentials only after taking the slot.
+var dockerPush = make(chan struct{}, 1)
+
+func (b containerBuilder) push(ctx context.Context, cloud Cloud, accountID, fullRef string, log io.Writer) (string, error) {
+	select {
+	case dockerPush <- struct{}{}:
+		defer func() { <-dockerPush }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	creds, err := cloud.ContainerRegistryCredentials(ctx, accountID)
 	if err != nil {
 		return "", fmt.Errorf("cloudflare: registry credentials: %w", err)
 	}
@@ -146,7 +176,7 @@ func (b containerBuilder) Build(ctx context.Context, req registry.BuildRequest) 
 		return "", fmt.Errorf("cloudflare: docker login %s: %w", registryHost, err)
 	}
 
-	logf("push container image %s", fullRef)
+	_, _ = fmt.Fprintf(log, "  push container image %s\n", fullRef)
 	var pushOut bytes.Buffer
 	if err := b.runDocker(ctx, io.MultiWriter(log, &pushOut), nil, "push", fullRef); err != nil {
 		return "", fmt.Errorf("cloudflare: docker push %s: %w", fullRef, err)
@@ -162,15 +192,7 @@ func (b containerBuilder) Build(ctx context.Context, req registry.BuildRequest) 
 	if digest == "" {
 		return "", fmt.Errorf("cloudflare: docker push %s did not report an image digest", fullRef)
 	}
-	pinnedRef := repo + "@" + digest
-
-	// 4. Sync the Container Application record with Cloudflare Containers API.
-	appSpec := containerAppSpec(env, d, pinnedRef)
-	if _, err := cloud.EnsureContainerApplication(ctx, v.accountID, appSpec); err != nil {
-		return "", fmt.Errorf("cloudflare: ensure container application %s: %w", appSpec.Name, err)
-	}
-	logf("pushed %s", pinnedRef)
-	return pinnedRef, nil
+	return digest, nil
 }
 
 func (b containerBuilder) runDocker(ctx context.Context, out io.Writer, stdin io.Reader, args ...string) error {

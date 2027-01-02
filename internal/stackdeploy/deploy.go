@@ -147,7 +147,7 @@ func Deploy(ctx context.Context, o DeployOptions) (m *Manifest, err error) {
 	if _, err := checkImages(s.env, o.Images); err != nil {
 		return nil, err
 	}
-	images, err := s.planImages(prev, o.Images, o.Sources, nil, false)
+	images, err := s.planImages(ctx, prev, o.Images, o.Sources, nil, false)
 	defer images.cleanup()
 	if err != nil {
 		return nil, err

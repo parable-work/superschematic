@@ -175,7 +175,10 @@ func TestBuildCommand_WithDepsBuildsClosureInOrder(t *testing.T) {
 	assert.DirExists(t, filepath.Join(outDir, "api", "fixture-api"))
 	assert.NoDirExists(t, filepath.Join(outDir, "types", "typescript", "fixture-general"))
 	assert.NoDirExists(t, filepath.Join(outDir, "types", "python", "fixture-general"))
-	// Stamps belong to build-all; --with-deps computes no input hashes.
+	// The selected output root alone owns the closure's stamps.
+	assert.FileExists(t, filepath.Join(outDir, ".build-stamps", "fixture-db"))
+	assert.FileExists(t, filepath.Join(outDir, ".build-stamps", "fixture-api"))
+	assert.NoFileExists(t, filepath.Join(outDir, ".build-stamps", "fixture-general"))
 	assert.NoDirExists(t, filepath.Join(filepath.Dir(servicesRoot), "dist", ".build-stamps"))
 }
 

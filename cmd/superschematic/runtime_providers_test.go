@@ -88,7 +88,6 @@ func runtimeProvidersProject(t *testing.T, edit func(stack string) string) (stri
 func TestAProviderSourceEditRebuildsItsAPI(t *testing.T) {
 	project, schemasRoot := runtimeProvidersProject(t, nil)
 	t.Chdir(project)
-	outputRoot := t.TempDir()
 	cacheRoot := t.TempDir()
 	run := func() string {
 		t.Helper()
@@ -97,7 +96,9 @@ func TestAProviderSourceEditRebuildsItsAPI(t *testing.T) {
 		root.SetOut(buf)
 		root.SetErr(buf)
 		root.SetIn(strings.NewReader(""))
-		root.SetArgs([]string{"build-all", filepath.Join(schemasRoot, "services"), "--out", outputRoot, "--cache", "--cache-root", cacheRoot})
+		// Use the default workspace. A separate output root rebuilds the
+		// stack every time to refresh its TypeScript implementation mirror.
+		root.SetArgs([]string{"build-all", filepath.Join(schemasRoot, "services"), "--cache", "--cache-root", cacheRoot})
 		if err := root.Execute(); err != nil {
 			t.Fatalf("build-all: %v\n%s", err, buf)
 		}

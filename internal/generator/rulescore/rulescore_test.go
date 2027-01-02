@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/parable-work/superschematic/internal/generator/naming"
+	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -74,7 +75,7 @@ func options(t *testing.T, reg *registry.Registry, dir string) Options {
 		RepositoryRoot: testdata,
 		Paths:          naming.LocalPaths{RulesBehaviorsRust: filepath.Join(repoRoot(t), "runtime", "engine", "rust", "rules-behaviors")},
 		Dir:            dir,
-		RustVersion:    "1.99.0",
+		RustVersion:    rustutil.RustVersion,
 	}
 }
 

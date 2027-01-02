@@ -588,6 +588,10 @@ func (r BuildRequest) Check() error {
 // returns the image by digest, `<repository>@sha256:<digest>`, which the
 // deploy pins in the deployable's nodes; one whose repository no node
 // holds is refused there.
+//
+// A stack may call Build concurrently for independent images. Treat the
+// resolved environment as read-only, synchronize any shared builder state
+// and stop work promptly when ctx is canceled.
 type ImageBuilder interface {
 	Build(ctx context.Context, req BuildRequest) (image string, err error)
 }
