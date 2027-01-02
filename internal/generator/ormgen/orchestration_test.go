@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 )
 
 // TestWriteORMGoldenOrchestration pins orchestration.go (D157, D158,
@@ -43,6 +45,9 @@ func TestWriteORMGoldenOrchestration(t *testing.T) {
 					t.Errorf("%s: no part %s", svc, part)
 				}
 			}
+			if output.Orchestration.DirectRunUpdates {
+				t.Fatal("a run composing behaviors must update through its repository")
+			}
 			runs := defs.Tables["AgentRun"]
 			if runs.Uses["lease"] != "Lease" || runs.Uses["retries"] != "Retries" || runs.Uses["status"] != "status" {
 				t.Errorf("the runs' uses: %+v", runs.Uses)
@@ -77,5 +82,24 @@ func TestWriteORMGoldenOrchestration(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "orchestration.go")); !os.IsNotExist(err) {
 		t.Errorf("fixture-notifications-db wrote orchestration.go: %v", err)
+	}
+}
+
+func TestDirectRunUpdates(t *testing.T) {
+	columns := []sqlutil.ColumnModel{{Field: "transcript", Type: "JSONB"}, {Field: "credentialUses", Type: "JSONB"}, {Field: "untrustedCalls", Type: "JSONB"}}
+	if !directRunUpdates(Repository{}, columns) {
+		t.Fatal("plain runs should support direct updates")
+	}
+	for _, repo := range []Repository{
+		{HasBehaviors: true}, {Versioned: true}, {HasVersion: true}, {HasAudience: true}, {HasSoftDelete: true}, {TenantScoped: true},
+		{SearchQueue: "index"}, {ChangeQueue: "watch"}, {EventQueue: "emit"},
+	} {
+		if directRunUpdates(repo, columns) {
+			t.Errorf("guarded runs should update through the repository: %+v", repo)
+		}
+	}
+	columns[0].Type = "TEXT"
+	if directRunUpdates(Repository{}, columns) {
+		t.Fatal("cannot append JSONB to a text field")
 	}
 }

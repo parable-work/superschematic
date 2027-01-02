@@ -72,3 +72,72 @@ func TestFindWithOffset(t *testing.T) {
 		t.Fatalf("unexpected sqlite sql: %s", sqBoth.sql)
 	}
 }
+
+func TestScopedStoreRefusesMissingTenant(t *testing.T) {
+	ctx := context.Background()
+	tbl := Table{Part: notifications.Part{Type: "Message", Table: "messages", Tenant: `"tenant_id"`}}
+	h := &spyStatements{}
+	values := map[string]any{"state": "new"}
+	for _, resolve := range []func(context.Context) (string, bool){
+		nil, func(context.Context) (string, bool) { return "", false },
+	} {
+		tbl.ResolveTenant = resolve
+		w := tbl.Where().Eq("id", "1")
+		if _, err := Find(ctx, h, w, "", 1); err == nil {
+			t.Error("read without a tenant")
+		}
+		if _, err := Insert(ctx, h, tbl, values); err == nil {
+			t.Error("insert without a tenant")
+		}
+		if _, err := Update(ctx, h, w, values); err == nil {
+			t.Error("update without a tenant")
+		}
+		if _, err := UpdateReturning(ctx, h, w, values); err == nil {
+			t.Error("update returning without a tenant")
+		}
+	}
+	tbl.ResolveTenant = func(context.Context) (string, bool) { return "home", false }
+	spoof := map[string]any{"tenant_id": "away"}
+	if _, err := Insert(ctx, h, tbl, spoof); err == nil {
+		t.Error("insert let values set a tenant")
+	}
+	if _, err := Update(ctx, h, tbl.Where(), map[string]any{"TENANT_ID": "away"}); err == nil {
+		t.Error("update let values set a tenant")
+	}
+	tbl.Columns = map[string]notifications.Column{"owner": {Name: "tenant_id"}}
+	if _, err := UpdateReturning(ctx, h, tbl.Where(), map[string]any{"owner": "away"}); err == nil {
+		t.Error("update returning allowed an unquoted tenant alias")
+	}
+	if h.sql != "" {
+		t.Errorf("refused statement reached the host: %s", h.sql)
+	}
+}
+
+func TestScopedProjection(t *testing.T) {
+	ctx := context.Background()
+	tbl := Table{
+		Part: notifications.Part{Type: "Message", Table: "messages", Tenant: `"tenant_id"`, Columns: map[string]notifications.Column{
+			"id": {Name: `"id"`}, "unread": {Name: `"is_unread"`},
+		}},
+		ResolveTenant: func(context.Context) (string, bool) { return "home", false },
+	}
+	w := tbl.Where().Eq("unread", true)
+	for _, dialect := range []string{"postgres", "sqlite"} {
+		h := &spyStatements{dialect: dialect}
+		if _, err := find(ctx, h, w, "", 0, 0, []string{"missing"}, false); err == nil || h.sql != "" {
+			t.Fatal("unknown projected field was not rejected")
+		}
+		if _, err := find(ctx, h, w, "id", 1, 2, []string{"id"}, true); err != nil {
+			t.Fatal(err)
+		}
+		want := `SELECT "id" AS "id" FROM messages WHERE "is_unread" = $1 AND "tenant_id" = $2 ORDER BY id LIMIT 1 OFFSET 2`
+		if dialect == "postgres" {
+			want += " FOR UPDATE"
+		} else {
+			want = strings.ReplaceAll(want, "$", "?")
+		}
+		if h.sql != want || len(h.args) != 2 || h.args[1] != "home" {
+			t.Errorf("%s: %s %v, want %s scoped to home", dialect, h.sql, h.args, want)
+		}
+	}
+}

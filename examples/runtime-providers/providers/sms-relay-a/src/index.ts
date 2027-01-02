@@ -7,6 +7,11 @@
 // opt-in (D157).
 import {
   defineProvider,
+  checkHTTPStatus,
+  httpHealth,
+  parseRFC3339,
+  providerClient,
+  verifyHmacSha256Hex,
   type ChannelAdapter,
   type DeliveryState,
   type WebhookRequest,
@@ -23,13 +28,6 @@ const OPT_IN = new Set(['START', 'UNSTOP']);
 
 /** The relay's states, as the adapter's DeliveryState. */
 const STATES: Readonly<Record<string, DeliveryState>> = { accepted: 'queued', sent: 'sent', delivered: 'delivered', undelivered: 'failed', failed: 'failed' };
-
-async function hmacHex(key: string, body: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const cryptoKey = await crypto.subtle.importKey('raw', encoder.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', cryptoKey, encoder.encode(body)));
-  return [...mac].map(byte => byte.toString(16).padStart(2, '0')).join('');
-}
 
 /** The definition, over options.fetch. */
 export function smsRelayA(options: SmsRelayAOptions = {}) {
@@ -53,11 +51,11 @@ export function smsRelayA(options: SmsRelayAOptions = {}) {
       const base = settings.text('URL').replace(/\/+$/u, '');
       const token = settings.secret('TOKEN');
       const sender = settings.optionalText('SENDER');
-      const call = options.fetch ?? globalThis.fetch;
+      const call = providerClient(context, options.fetch);
 
       const verified = async (request: WebhookRequest): Promise<unknown> => {
         const signature = request.headers['x-relay-signature'] ?? '';
-        if (signature !== (await hmacHex(token.reveal(), request.body))) throw new Error('sms-relay-a: the callback is not signed with the relay token');
+        if (!(await verifyHmacSha256Hex(token.reveal(), request.body, signature))) throw new Error('sms-relay-a: the callback is not signed with the relay token');
         return JSON.parse(request.body);
       };
 
@@ -73,21 +71,21 @@ export function smsRelayA(options: SmsRelayAOptions = {}) {
             },
             body: JSON.stringify({ to: message.to, text: message.body, ...(sender ? { from: sender } : {}), ...(message.reference ? { reference: message.reference } : {}) }),
           });
-          if (!response.ok) throw new Error(`sms-relay-a: the relay answered ${response.status}`);
+          checkHTTPStatus('sms-relay-a: the relay', response);
           const sent = (await response.json()) as { id: string; status: string };
           context.log.info('sms sent', { messageId: sent.id });
           return { providerMessageId: sent.id, state: STATES[sent.status] ?? 'queued' };
         },
         async health() {
           const response = await call(`${base}/v1/health`, { headers: { authorization: `Bearer ${token.reveal()}` } });
-          return response.ok ? { ok: true } : { ok: false, detail: `the relay answered ${response.status}` };
+          return httpHealth('the relay', response);
         },
         async status(request) {
           const body = (await verified(request)) as { events?: { id: string; status: string; at: string; error?: string }[] };
           return (body.events ?? []).map(event => ({
             providerMessageId: event.id,
             state: STATES[event.status] ?? 'queued',
-            at: new Date(event.at),
+            at: parseRFC3339(event.at),
             ...(event.error ? { detail: event.error } : {}),
           }));
         },
@@ -103,7 +101,7 @@ export function smsRelayA(options: SmsRelayAOptions = {}) {
             const attachments = [];
             for (const [i, media] of (message.media ?? []).entries()) {
               const response = await call(media.url, { headers: { authorization: `Bearer ${token.reveal()}` } });
-              if (!response.ok) throw new Error(`sms-relay-a: the relay's media answered ${response.status}`);
+              checkHTTPStatus("sms-relay-a: the relay's media", response);
               attachments.push({ name: media.name ?? `media-${i + 1}`, mediaType: media.type, bytes: new Uint8Array(await response.arrayBuffer()) });
             }
             const keyword = message.text.trim().toUpperCase();
@@ -111,7 +109,7 @@ export function smsRelayA(options: SmsRelayAOptions = {}) {
               providerMessageId: message.id,
               from: message.from,
               body: message.text,
-              receivedAt: new Date(message.at),
+              receivedAt: parseRFC3339(message.at),
               ...(message.replyTo ? { inReplyTo: message.replyTo } : {}),
               ...(attachments.length > 0 ? { attachments } : {}),
               // The opt-out and opt-in keywords of SMS are the adapter's to

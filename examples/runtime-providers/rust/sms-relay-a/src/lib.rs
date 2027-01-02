@@ -12,68 +12,41 @@
 //! this is an example; [`definition_with`] takes any other.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use superschematic_http_runtime::providers::{
-    ChannelAdapter, ChannelHealth, DeliveryState, DeliveryStatus, InboundMessage, OptOut,
-    OutboundMessage, ProviderDefinition, ProviderInstance, ProviderSettingSpec, RuntimeInterface,
-    SecretValue, SendResult, WebhookRequest, CALLER_KEY,
+    callback_time, verify_hmac_sha256_hex, ChannelAdapter, ChannelHealth, DeliveryState,
+    DeliveryStatus, InboundMessage, OptOut, OutboundMessage, ProviderDefinition, ProviderInstance,
+    ProviderSettingSpec, RuntimeInterface, SecretValue, SendResult, WebhookRequest, CALLER_KEY,
 };
+pub use superschematic_http_runtime::providers::{HttpRequest as Request, HttpTransport as Relay};
+use superschematic_http_runtime::providers::{HttpResponder, RecordingHttp};
 use superschematic_http_runtime::BoxError;
 
-/// A request to the relay: its method, URL, headers and body.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Request {
-    pub method: String,
-    pub url: String,
-    pub headers: BTreeMap<String, String>,
-    pub body: String,
-}
+/// The local service used by [`definition`] unless the host supplies HTTP.
+pub type Outbox = RecordingHttp<Replies>;
 
-/// What reaches the relay.
-#[async_trait]
-pub trait Relay: Send + Sync {
-    /// The relay's answer to `request`: its status and its JSON body.
-    async fn call(&self, request: Request) -> Result<(u16, Value), BoxError>;
-}
-
-/// The relay as a stub in the process: it answers a send `accepted`, with
-/// the id `a-<n>`, and keeps every request it was sent.
 #[derive(Default)]
-pub struct Outbox {
-    sent: Mutex<Vec<Request>>,
-}
+pub struct Replies;
 
-impl Outbox {
-    /// The requests the relay was sent, oldest first.
-    pub fn sent(&self) -> Vec<Request> {
-        self.sent.lock().unwrap().clone()
-    }
-}
-
-#[async_trait]
-impl Relay for Outbox {
-    async fn call(&self, request: Request) -> Result<(u16, Value), BoxError> {
-        let mut sent = self.sent.lock().unwrap();
-        let health = request.method == "GET";
-        sent.push(request);
-        if health {
-            return Ok((200, json!({ "ok": true })));
+impl HttpResponder for Replies {
+    fn reply(&self, request: &Request, sequence: usize) -> (u16, Value) {
+        if request.method == "GET" {
+            return (200, json!({ "ok": true }));
         }
-        Ok((
+        (
             200,
-            json!({ "id": format!("a-{}", sent.len()), "status": "accepted" }),
-        ))
+            json!({ "id": format!("a-{sequence}"), "status": "accepted" }),
+        )
     }
 }
 
-/// The process's relay stub, which [`definition`] sends through.
+/// The process's recording stub, used by default.
 pub fn outbox() -> Arc<Outbox> {
-    static OUTBOX: OnceLock<Arc<Outbox>> = OnceLock::new();
-    OUTBOX.get_or_init(|| Arc::new(Outbox::default())).clone()
+    static OUTBOX: LazyLock<Arc<Outbox>> = LazyLock::new(Arc::default);
+    OUTBOX.clone()
 }
 
 /// The keywords SMS carriers treat as opting out of, and back into, a
@@ -102,11 +75,6 @@ pub fn signature(token: &str, body: &str) -> String {
         .collect()
 }
 
-/// A time the relay writes, in epoch seconds.
-fn at(value: &Value) -> SystemTime {
-    UNIX_EPOCH + Duration::from_secs(value.as_u64().unwrap_or(0))
-}
-
 struct Adapter {
     base: String,
     token: SecretValue,
@@ -120,7 +88,7 @@ impl Adapter {
             .headers
             .get("x-relay-signature")
             .map_or("", String::as_str);
-        if signed != signature(self.token.reveal(), &request.body) {
+        if !verify_hmac_sha256_hex(self.token.reveal(), &request.body, signed) {
             return Err("sms-relay-a: the callback is not signed with the relay token".into());
         }
         Ok(serde_json::from_str(&request.body)?)
@@ -165,10 +133,7 @@ impl ChannelAdapter for Adapter {
             headers,
             body: body.to_string(),
         };
-        let (status, sent) = self.relay.call(request).await?;
-        if status != 200 {
-            return Err(format!("sms-relay-a: the relay answered {status}").into());
-        }
+        let sent = self.relay.send(request, "sms-relay-a: the relay").await?;
         Ok(SendResult {
             provider_message_id: text(&sent["id"]),
             state: state(&text(&sent["status"])),
@@ -182,38 +147,29 @@ impl ChannelAdapter for Adapter {
             headers: BTreeMap::from([self.bearer()]),
             body: String::new(),
         };
-        let (status, _) = self.relay.call(request).await?;
-        Ok(if status == 200 {
-            ChannelHealth {
-                ok: true,
-                detail: None,
-            }
-        } else {
-            ChannelHealth {
-                ok: false,
-                detail: Some(format!("the relay answered {status}")),
-            }
-        })
+        self.relay.health(request, "the relay").await
     }
 
     async fn status(&self, request: &WebhookRequest) -> Result<Vec<DeliveryStatus>, BoxError> {
         let body = self.verified(request)?;
-        Ok(body["events"]
+        body["events"]
             .as_array()
             .into_iter()
             .flatten()
-            .map(|event| DeliveryStatus {
-                provider_message_id: text(&event["id"]),
-                state: state(&text(&event["status"])),
-                at: at(&event["at"]),
-                detail: event["error"].as_str().map(str::to_owned),
+            .map(|event| {
+                Ok(DeliveryStatus {
+                    provider_message_id: text(&event["id"]),
+                    state: state(&text(&event["status"])),
+                    at: callback_time(&event["at"])?,
+                    detail: event["error"].as_str().map(str::to_owned),
+                })
             })
-            .collect())
+            .collect()
     }
 
     async fn inbound(&self, request: &WebhookRequest) -> Result<Vec<InboundMessage>, BoxError> {
         let body = self.verified(request)?;
-        Ok(body["messages"]
+        body["messages"]
             .as_array()
             .into_iter()
             .flatten()
@@ -229,10 +185,10 @@ impl ChannelAdapter for Adapter {
                 } else {
                     None
                 };
-                InboundMessage {
+                Ok(InboundMessage {
                     from: text(&message["from"]),
                     body: said,
-                    received_at: at(&message["at"]),
+                    received_at: callback_time(&message["at"])?,
                     provider_message_id: text(&message["id"]),
                     in_reply_to: message["replyTo"].as_str().map(str::to_owned),
                     message_id: None,
@@ -244,23 +200,36 @@ impl ChannelAdapter for Adapter {
                     opt_out,
                     thread_id: message["threadId"].as_str().map(str::to_owned),
                     is_group: message["isGroup"].as_bool().unwrap_or(false),
-                }
+                })
             })
-            .collect())
+            .collect()
     }
 }
 
-/// The definition, over `relay`.
+/// Use an explicit relay, independent of the registry default.
 pub fn definition_with(relay: Arc<dyn Relay>) -> ProviderDefinition {
+    make_definition(Some(relay))
+}
+
+/// The definition a server links. An explicit host transport opts in to
+/// that service. Unconfigured examples keep using [`outbox`].
+pub fn definition() -> ProviderDefinition {
+    make_definition(None)
+}
+
+fn make_definition(relay: Option<Arc<dyn Relay>>) -> ProviderDefinition {
     ProviderDefinition::new(
         "sms-relay-a",
         RuntimeInterface::Channel,
-        move |settings, _| {
+        move |settings, context| {
             Ok(ProviderInstance::Channel(Arc::new(Adapter {
                 base: settings.text("URL")?.trim_end_matches('/').to_owned(),
                 token: settings.secret("TOKEN")?,
                 sender: settings.optional_text("SENDER")?.map(str::to_owned),
-                relay: relay.clone(),
+                relay: relay
+                    .clone()
+                    .or_else(|| context.http_override.clone())
+                    .unwrap_or_else(|| outbox()),
             })))
         },
     )
@@ -273,7 +242,84 @@ pub fn definition_with(relay: Arc<dyn Relay>) -> ProviderDefinition {
     .with_operations(["status", "inbound"])
 }
 
-/// The definition a server links, over the process's [`outbox`].
-pub fn definition() -> ProviderDefinition {
-    definition_with(outbox())
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+    use superschematic_http_runtime::providers::{
+        providers_from, ConfigValue, HttpStatusError, Providers, ProvidersOptions,
+    };
+
+    fn providers() -> Providers {
+        providers_from(ProvidersOptions {
+            slots: BTreeMap::from([("SMS".into(), "channel".into())]),
+            config: BTreeMap::from([
+                ("SMS".into(), ConfigValue::Text("sms-relay-a".into())),
+                (
+                    "SMS_TOKEN".into(),
+                    ConfigValue::Secret(SecretValue::new("relay-token")),
+                ),
+                (
+                    "SMS_URL".into(),
+                    ConfigValue::Text("https://relay.test/".into()),
+                ),
+            ]),
+            definitions: vec![definition()],
+            ..Default::default()
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn explicit_transport_handles_success_and_failure_without_touching_default_outbox() {
+        let http = Arc::new(RecordingHttp::new(|_, n| match n {
+            1 => (202, json!({"id":"scheduled", "status":"accepted"})),
+            2 => (204, Value::Null),
+            _ => (429, Value::Null),
+        }));
+        let registry = providers();
+        let default = registry.channel("SMS").unwrap();
+        assert!(default.health().await.unwrap().ok);
+        let before = outbox().sent();
+        let message = OutboundMessage {
+            to: "+15550100".into(),
+            body: "hello".into(),
+            idempotency_key: Some("one".into()),
+            ..Default::default()
+        };
+        let channel = registry.with_http(http.clone()).channel("SMS").unwrap();
+        let sent = channel.send(&message).await.unwrap();
+        assert_eq!(sent.provider_message_id, "scheduled");
+        assert_eq!(sent.state, DeliveryState::Queued);
+        assert!(channel.health().await.unwrap().ok);
+        let error = channel.send(&message).await.unwrap_err();
+        assert_eq!(error.downcast_ref::<HttpStatusError>().unwrap().status, 429);
+        assert_eq!(error.to_string(), "sms-relay-a: the relay answered 429");
+        assert!(!channel.health().await.unwrap().ok);
+        let requests = http.sent();
+        assert_eq!(requests[0].url, "https://relay.test/v1/messages");
+        assert_eq!(requests[0].headers["idempotency-key"], "one");
+        assert_eq!(requests[1].url, "https://relay.test/v1/health");
+        assert_eq!(outbox().sent(), before);
+    }
+
+    #[tokio::test]
+    async fn signed_callbacks_read_replies_and_statuses_at_the_reported_times() {
+        let channel = providers().channel("SMS").unwrap();
+        let body = r#"{"messages":[{"id":"in-1","from":"+15550100","text":"done 142","at":"2026-11-25T12:00:00Z","replyTo":"a-msg-1"}],"events":[{"id":"a-msg-1","status":"delivered","at":"2026-11-25T13:00:00.123456+01:00"}]}"#;
+        let mut callback = WebhookRequest {
+            headers: BTreeMap::from([("x-relay-signature".into(), signature("relay-token", body))]),
+            body: body.to_owned(),
+        };
+        let noon = UNIX_EPOCH + Duration::from_secs(1_795_608_000);
+        let messages = channel.inbound(&callback).await.unwrap();
+        assert_eq!(messages[0].received_at, noon);
+        assert_eq!(messages[0].in_reply_to.as_deref(), Some("a-msg-1"));
+        let events = channel.status(&callback).await.unwrap();
+        assert_eq!(events[0].at, noon + Duration::from_micros(123456));
+        assert_eq!(events[0].state, DeliveryState::Delivered);
+        callback.body.push(' ');
+        assert!(channel.status(&callback).await.is_err());
+        assert!(channel.inbound(&callback).await.is_err());
+    }
 }

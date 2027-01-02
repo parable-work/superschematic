@@ -205,43 +205,11 @@ func (a *Agents) record(ctx context.Context, runID, name string, args any, outco
 // to the run's untrustedCalls, so the completion that takes the call's
 // result in marks it untrusted and counts it no second time (#1150).
 func (a *Agents) recordCall(ctx context.Context, runID, name string, args any, outcome, callID string, counts map[string]int64, untrustedCall bool) error {
-	untrustedCall = untrustedCall && callID != ""
-	if len(counts) > 0 || untrustedCall {
-		if err := a.inTransaction(ctx, func(h orchestration.Host) error {
-			current, err := a.run(ctx, h, runID)
-			if err != nil || current == nil {
-				return err
-			}
-			update := map[string]any{}
-			for field, by := range counts {
-				update[field] = current.Int(field) + by
-			}
-			if untrustedCall {
-				calls := current.Strings("untrustedCalls")
-				if !slices.Contains(calls, callID) {
-					update["untrustedCalls"] = append(append([]string(nil), calls...), callID)
-				}
-			}
-			if len(update) == 0 {
-				return nil
-			}
-			return a.write(a.self(ctx), h, a.runs, runID, update)
-		}); err != nil {
-			return err
-		}
+	delta := orchestration.Delta{Increment: counts}
+	if untrustedCall && callID != "" {
+		delta.AddUnique = map[string]string{"untrustedCalls": callID}
 	}
-	if outcome == "approval_required" {
-		if row, err := a.run(ctx, a.host, runID); err == nil && row != nil {
-			existing := entriesOf(row["transcript"])
-			if len(existing) > 0 {
-				last := existing[len(existing)-1]
-				if last.Kind == "call" && last.Tool == name && last.Outcome == "approval_required" && CanonicalJSON(last.Args) == CanonicalJSON(args) {
-					return nil
-				}
-			}
-		}
-	}
-	return a.appendEntries(ctx, runID, TranscriptEntry{Kind: "call", Tool: name, Args: args, Outcome: outcome, Ref: callID})
+	return a.appendRun(ctx, runID, delta, TranscriptEntry{Kind: "call", Tool: name, Args: args, Outcome: outcome, Ref: callID})
 }
 
 // runChannel returns the channel kind recorded on an inbound run's input,
@@ -372,7 +340,10 @@ func (a *Agents) MCPTools(ctx context.Context, principal RunPrincipal) (*ToolSet
 			var result any
 			runErr := a.acting(ctx, principal, run, func(ctx context.Context, h orchestration.Host) error {
 				var err error
-				result, err = tool.Run(ToolContext{Ctx: ctx, Tx: h.Tx(), Host: h, Principal: principal, Run: run, Args: args})
+				result, err = tool.Run(ToolContext{
+					Ctx: ctx, Tx: h.Tx(), Host: h, Principal: principal, Run: run, Args: args,
+					ReadTranscript: func() ([]TranscriptEntry, error) { return a.transcript(ctx, h, runID) },
+				})
 				return err
 			})
 			if runErr != nil {
@@ -563,7 +534,7 @@ func (a *Agents) MCPTools(ctx context.Context, principal RunPrincipal) (*ToolSet
 			return
 		}
 		_ = a.inTransaction(callCtx, func(h orchestration.Host) error {
-			cur, err := a.run(callCtx, h, runID)
+			cur, err := orchestration.ByIDForUpdate(callCtx, h, a.runs, runID, "input")
 			if err != nil || cur == nil {
 				return err
 			}

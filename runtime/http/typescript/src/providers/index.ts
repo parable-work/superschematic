@@ -7,6 +7,18 @@ definition (defineProvider) and declares the same in its package.json; a
 server reads the providers its environment configures with providersFrom.
 */
 
+export {
+  checkHTTPStatus,
+  httpHealth,
+  parseRFC3339,
+  providerClient,
+  providerHTTP,
+  ProviderHTTPStatusError,
+  recordingHTTP,
+  verifyHmacSha256Hex,
+  type ProviderFetch,
+  type ProviderHTTPOptions,
+} from './http.js';
 export { SECRET_MASK, SecretValue, type Revealable } from '../secret.js';
 export { CALLER_KEY, contractOf, extensionSubject, providerConfigField, RUNTIME_CONTRACTS, type RuntimeContract, type RuntimeInterface } from './contracts.js';
 export {

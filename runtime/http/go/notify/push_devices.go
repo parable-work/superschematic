@@ -98,7 +98,7 @@ func (n *Notifier) validateWakeChannelTrust(ctx context.Context, c channel) erro
 	if n.trust == nil {
 		return nil
 	}
-	found, err := n.findOne(ctx, n.host, n.trust.where().eq("channelKind", c.kind), "")
+	found, err := n.findOne(ctx, n.host, n.trust.Where().Eq("channelKind", c.kind), "")
 	if err != nil {
 		return err
 	}
@@ -146,7 +146,7 @@ func (n *Notifier) pushDeviceFailureCap() int64 {
 // Encrypted<string> tokens are decrypted when outputs.sql.encryption is set,
 // falling back to the raw column value when no repository record is present.
 func (n *Notifier) deviceTokenOf(ctx context.Context, h notifications.Host, t table, device row) string {
-	id := device.str("id")
+	id := device.Str("id")
 	if id != "" {
 		if rec, ok, err := h.Record(n.system(ctx), t.Type, id); err == nil && ok {
 			if tok, ok := rec["deviceToken"].(string); ok && tok != "" {
@@ -154,7 +154,7 @@ func (n *Notifier) deviceTokenOf(ctx context.Context, h notifications.Host, t ta
 			}
 		}
 	}
-	return device.str("deviceToken")
+	return device.Str("deviceToken")
 }
 
 // sealDeviceToken writes token through the table's repository so
@@ -204,11 +204,11 @@ func (n *Notifier) deliverWake(ctx context.Context, id string, delivery row, not
 		}
 	}
 	t := *n.pushDevices
-	if !t.holds("principal", recipient.ID) {
+	if !t.Holds("principal", recipient.ID) {
 		delivery["slot"] = c.slot
 		return n.fallThroughAlone(ctx, delivery, "the recipient has no active push devices")
 	}
-	devices, err := n.find(ctx, n.host, t.where().eq("principal", recipient.ID).null("revokedAt"), t.c("lastSeenAt")+" DESC", n.pushDeviceCap())
+	devices, err := n.find(ctx, n.host, t.Where().Eq("principal", recipient.ID).Null("revokedAt"), t.C("lastSeenAt")+" DESC", n.pushDeviceCap())
 	if err != nil {
 		return err
 	}
@@ -221,8 +221,8 @@ func (n *Notifier) deliverWake(ctx context.Context, id string, delivery row, not
 		priority = providers.WakePriorityUrgent
 	}
 	var badge *int
-	if !n.opts.ZeroMetadataWake && n.inbox.holds("recipient", recipient.ID) {
-		unread, err := n.find(ctx, n.host, n.inbox.where().eq("recipient", recipient.ID).eq("state", "unread"), "", 1000)
+	if !n.opts.ZeroMetadataWake && n.inbox.Holds("recipient", recipient.ID) {
+		unread, err := n.find(ctx, n.host, n.inbox.Where().Eq("recipient", recipient.ID).Eq("state", "unread"), "", 1000)
 		if err != nil {
 			return err
 		}
@@ -235,7 +235,7 @@ func (n *Notifier) deliverWake(ctx context.Context, id string, delivery row, not
 	lastDetail := "all push device wakes failed"
 	failureCap := n.pushDeviceFailureCap()
 	for _, device := range devices {
-		devID := device.str("id")
+		devID := device.Str("id")
 		handle := n.deviceTokenOf(ctx, n.host, t, device)
 		if handle == "" {
 			lastDetail = "push device has no token"
@@ -244,7 +244,7 @@ func (n *Notifier) deliverWake(ctx context.Context, id string, delivery row, not
 		// Structurally zero-plaintext OutboundWake (#932).
 		wake := providers.OutboundWake{
 			DeviceHandle:   handle,
-			Platform:       providers.PushPlatform(device.str("platform")),
+			Platform:       providers.PushPlatform(device.Str("platform")),
 			WakeID:         uuid.NewString(),
 			Priority:       priority,
 			Badge:          badge,
@@ -254,7 +254,7 @@ func (n *Notifier) deliverWake(ctx context.Context, id string, delivery row, not
 		if sendErr != nil {
 			lastDetail = sendErr.Error()
 			n.log.Warn("sendWake failed", zap.String("slot", c.slot), zap.String("delivery", id), zap.String("device", devID), zap.String("detail", lastDetail))
-			failures := device.int("failedDeliveries") + 1
+			failures := device.Int("failedDeliveries") + 1
 			upd := map[string]any{"failedDeliveries": failures}
 			if failures >= failureCap {
 				upd["revokedAt"] = n.now()
@@ -274,7 +274,7 @@ func (n *Notifier) deliverWake(ctx context.Context, id string, delivery row, not
 		}
 		if res.State == providers.DeliveryFailed {
 			lastDetail = "push service reported failure"
-			failures := device.int("failedDeliveries") + 1
+			failures := device.Int("failedDeliveries") + 1
 			upd := map[string]any{"failedDeliveries": failures}
 			if failures >= failureCap {
 				upd["revokedAt"] = n.now()
@@ -285,7 +285,7 @@ func (n *Notifier) deliverWake(ctx context.Context, id string, delivery row, not
 			}
 			continue
 		}
-		if device.int("failedDeliveries") > 0 {
+		if device.Int("failedDeliveries") > 0 {
 			if err := n.update(ctx, n.host, t, devID, map[string]any{"failedDeliveries": 0}); err != nil {
 				return err
 			}
@@ -338,19 +338,19 @@ func (n *Notifier) RegisterPushDevice(ctx context.Context, recipient RecipientRe
 		// 1. Rotate an existing device in place when its wakeCapability is presented.
 		if capToken := strings.TrimSpace(input.WakeCapability); capToken != "" {
 			capHash := sha256HexString(capToken)
-			existing, err := n.findOne(ctx, h, t.where().eq("principal", recipient.ID).eq("wakeCapabilityHash", capHash).null("revokedAt"), "")
+			existing, err := n.findOne(ctx, h, t.Where().Eq("principal", recipient.ID).Eq("wakeCapabilityHash", capHash).Null("revokedAt"), "")
 			if err != nil {
 				return err
 			}
 			if existing != nil {
-				existingID := existing.str("id")
-				clash, err := n.find(ctx, h, t.where().eq("deviceTokenHash", tokenHash).null("revokedAt"), "", 20)
+				existingID := existing.Str("id")
+				clash, err := n.find(ctx, h, t.Where().Eq("deviceTokenHash", tokenHash).Null("revokedAt"), "", 20)
 				if err != nil {
 					return err
 				}
 				for _, r := range clash {
-					if SameID(r.str("id")) != SameID(existingID) {
-						if err := n.update(ctx, h, t, r.str("id"), map[string]any{"revokedAt": at, "revokedReason": "reassigned"}); err != nil {
+					if SameID(r.Str("id")) != SameID(existingID) {
+						if err := n.update(ctx, h, t, r.Str("id"), map[string]any{"revokedAt": at, "revokedReason": "reassigned"}); err != nil {
 							return err
 						}
 					}
@@ -374,7 +374,7 @@ func (n *Notifier) RegisterPushDevice(ctx context.Context, recipient RecipientRe
 					return err
 				}
 				createdAt := at
-				if ts := existing.time("createdAt"); ts != nil {
+				if ts := existing.Time("createdAt"); ts != nil {
 					createdAt = *ts
 				}
 				reg = PushDeviceRegistration{
@@ -387,22 +387,22 @@ func (n *Notifier) RegisterPushDevice(ctx context.Context, recipient RecipientRe
 			}
 		}
 		// 2. Check if this device token is already registered and active.
-		matching, err := n.find(ctx, h, t.where().eq("deviceTokenHash", tokenHash).null("revokedAt"), "", 20)
+		matching, err := n.find(ctx, h, t.Where().Eq("deviceTokenHash", tokenHash).Null("revokedAt"), "", 20)
 		if err != nil {
 			return err
 		}
 		var ownExisting row
 		for _, r := range matching {
-			if SameID(r.str("principal")) == SameID(recipient.ID) && ownExisting == nil {
+			if SameID(r.Str("principal")) == SameID(recipient.ID) && ownExisting == nil {
 				ownExisting = r
 			} else {
-				if err := n.update(ctx, h, t, r.str("id"), map[string]any{"revokedAt": at, "revokedReason": "reassigned"}); err != nil {
+				if err := n.update(ctx, h, t, r.Str("id"), map[string]any{"revokedAt": at, "revokedReason": "reassigned"}); err != nil {
 					return err
 				}
 			}
 		}
 		if ownExisting != nil {
-			existingID := ownExisting.str("id")
+			existingID := ownExisting.Str("id")
 			upd := map[string]any{
 				"platform":         string(input.Platform),
 				"lastSeenAt":       at,
@@ -421,7 +421,7 @@ func (n *Notifier) RegisterPushDevice(ctx context.Context, recipient RecipientRe
 				return err
 			}
 			createdAt := at
-			if ts := ownExisting.time("createdAt"); ts != nil {
+			if ts := ownExisting.Time("createdAt"); ts != nil {
 				createdAt = *ts
 			}
 			reg = PushDeviceRegistration{
@@ -452,22 +452,22 @@ func (n *Notifier) RegisterPushDevice(ctx context.Context, recipient RecipientRe
 		if err != nil {
 			return err
 		}
-		createdID := created.str("id")
+		createdID := created.Str("id")
 		if err := n.sealDeviceToken(ctx, h, t, createdID, token); err != nil {
 			return err
 		}
 		// 4. Enforce per-principal active device cap by LRU-evicting oldest unseen devices.
 		capLimit := n.pushDeviceCap()
-		active, err := n.find(ctx, h, t.where().eq("principal", recipient.ID).null("revokedAt"), t.c("lastSeenAt")+" DESC, "+t.c("createdAt")+" DESC", capLimit+50)
+		active, err := n.find(ctx, h, t.Where().Eq("principal", recipient.ID).Null("revokedAt"), t.C("lastSeenAt")+" DESC, "+t.C("createdAt")+" DESC", capLimit+50)
 		if err != nil {
 			return err
 		}
 		if len(active) > capLimit {
 			for _, excess := range active[capLimit:] {
-				if SameID(excess.str("id")) == SameID(createdID) {
+				if SameID(excess.Str("id")) == SameID(createdID) {
 					continue
 				}
-				if err := n.update(ctx, h, t, excess.str("id"), map[string]any{"revokedAt": at, "revokedReason": "evicted"}); err != nil {
+				if err := n.update(ctx, h, t, excess.Str("id"), map[string]any{"revokedAt": at, "revokedReason": "evicted"}); err != nil {
 					return err
 				}
 			}
@@ -497,11 +497,11 @@ func (n *Notifier) RevokePushDevice(ctx context.Context, recipient RecipientRef,
 	if err != nil {
 		return err
 	}
-	if found == nil || SameID(found.str("principal")) != SameID(recipient.ID) {
+	if found == nil || SameID(found.Str("principal")) != SameID(recipient.ID) {
 		return refused("no such push device of the caller")
 	}
-	if found.isNull("revokedAt") {
-		return n.update(ctx, n.host, t, found.str("id"), map[string]any{"revokedAt": n.now(), "revokedReason": reason})
+	if found.IsNull("revokedAt") {
+		return n.update(ctx, n.host, t, found.Str("id"), map[string]any{"revokedAt": n.now(), "revokedReason": reason})
 	}
 	return nil
 }
@@ -512,7 +512,7 @@ func (n *Notifier) RevokeSessionPushDevices(ctx context.Context, sessionID strin
 		return 0, nil
 	}
 	t := *n.pushDevices
-	active, err := n.find(ctx, n.host, t.where().eq("session", sessionID).null("revokedAt"), "", 1000)
+	active, err := n.find(ctx, n.host, t.Where().Eq("session", sessionID).Null("revokedAt"), "", 1000)
 	if err != nil {
 		return 0, err
 	}
@@ -521,7 +521,7 @@ func (n *Notifier) RevokeSessionPushDevices(ctx context.Context, sessionID strin
 	}
 	at := n.now()
 	for _, r := range active {
-		if err := n.update(ctx, n.host, t, r.str("id"), map[string]any{"revokedAt": at, "revokedReason": "signout"}); err != nil {
+		if err := n.update(ctx, n.host, t, r.Str("id"), map[string]any{"revokedAt": at, "revokedReason": "signout"}); err != nil {
 			return 0, err
 		}
 	}
@@ -535,20 +535,20 @@ func (n *Notifier) RevokePrincipalPushDevices(ctx context.Context, principalID, 
 		return 0, nil
 	}
 	t := *n.pushDevices
-	if !t.holds("principal", principalID) {
+	if !t.Holds("principal", principalID) {
 		return 0, nil
 	}
-	active, err := n.find(ctx, n.host, t.where().eq("principal", principalID).null("revokedAt"), "", 1000)
+	active, err := n.find(ctx, n.host, t.Where().Eq("principal", principalID).Null("revokedAt"), "", 1000)
 	if err != nil {
 		return 0, err
 	}
 	at := n.now()
 	revoked := 0
 	for _, r := range active {
-		if keepSessionID != "" && r.str("session") == keepSessionID {
+		if keepSessionID != "" && r.Str("session") == keepSessionID {
 			continue
 		}
-		if err := n.update(ctx, n.host, t, r.str("id"), map[string]any{"revokedAt": at, "revokedReason": "signout"}); err != nil {
+		if err := n.update(ctx, n.host, t, r.Str("id"), map[string]any{"revokedAt": at, "revokedReason": "signout"}); err != nil {
 			return revoked, err
 		}
 		revoked++
@@ -575,7 +575,7 @@ func (n *Notifier) PullInboxSince(ctx context.Context, recipient RecipientRef, o
 	if limit > 200 {
 		limit = 200
 	}
-	if !n.inbox.holds("recipient", recipient.ID) {
+	if !n.inbox.Holds("recipient", recipient.ID) {
 		return PullInboxSinceResult{Notices: []Notice{}, Cursor: strconv.FormatInt(cursorRef, 10)}, nil
 	}
 	var principal access.Principal
@@ -596,7 +596,7 @@ func (n *Notifier) PullInboxSince(ctx context.Context, recipient RecipientRef, o
 		batchSize = 200
 	}
 	for len(notices) < limit {
-		batch, err := n.find(ctx, n.host, n.inbox.where().eq("recipient", recipient.ID).cmp("reference", ">", lastRef), n.inbox.c("reference")+" ASC", batchSize)
+		batch, err := n.find(ctx, n.host, n.inbox.Where().Eq("recipient", recipient.ID).Cmp("reference", ">", lastRef), n.inbox.C("reference")+" ASC", batchSize)
 		if err != nil {
 			return PullInboxSinceResult{}, err
 		}

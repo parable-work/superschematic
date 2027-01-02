@@ -53,6 +53,20 @@ func (h notifierHost) Orchestration() *orchestration.Definitions {
 	return orchestrationDefinitions
 }
 
+{{- if .Orchestration.DirectRunUpdates }}
+
+// DirectRunUpdates opts a plain runs table into atomic dispatcher updates
+// in a transaction. Application callers still write through the repository.
+func (h notifierHost) DirectRunUpdates(ctx context.Context) bool {
+	{{- if .Access }}
+	if _, held := PrincipalOf(ctx); held {
+		return false
+	}
+	{{- end }}
+	return h.tx != nil && HasUserID(ctx) && GetUserID(ctx) == SystemActorID
+}
+{{- end }}
+
 // orchestrationRepositories are the repositories a row is created through,
 // of the database or of a transaction.
 type orchestrationRepositories interface {

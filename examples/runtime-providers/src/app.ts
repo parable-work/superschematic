@@ -41,11 +41,11 @@ export interface NotesProvidersOptions {
 
 /** The providers config, the API's loaded config, configures, over the packages notes-api lists. */
 export function notesProviders(config: Readonly<Record<string, unknown>>, options: NotesProvidersOptions = {}): Providers {
-  const fetch = options.fetch;
   return providersFrom({
     slots: NOTES_API_SLOTS,
     config,
-    definitions: [smsRelayA({ fetch }), smsRelayB({ fetch }), vaultBroker({ fetch }), localSandbox, stubModel, textPreviewProcessor],
+    http: { fetch: options.fetch },
+    definitions: [smsRelayA(), smsRelayB(), vaultBroker(), localSandbox, stubModel, textPreviewProcessor],
     log: options.log ?? createLogger({ service: 'notes-api' }),
   });
 }

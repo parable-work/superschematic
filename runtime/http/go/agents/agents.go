@@ -73,6 +73,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -236,8 +237,11 @@ type ToolContext struct {
 	Tx        any
 	Host      orchestration.Host
 	Principal RunPrincipal
-	Run       orchestration.Row
-	Args      map[string]any
+	Run       orchestration.Row // Run metadata, excluding the transcript.
+	// ReadTranscript reads this run's redacted transcript in the tool's
+	// transaction. Call it only during Run and only when needed.
+	ReadTranscript func() ([]TranscriptEntry, error)
+	Args           map[string]any
 }
 
 // Tool is a tool of the app an agent may call through the run's MCP
@@ -404,6 +408,7 @@ type Agents struct {
 	base     string
 
 	definitions, runs, policies, approvals, controls orchestration.Table
+	runHeadFields                                    []string
 	// total is the relation of the controls to the table of every agent's
 	// budget, its Budget meter's scope; nil for none.
 	total        *orchestration.Relation
@@ -443,6 +448,12 @@ func New(host orchestration.Host, opts Options) (*Agents, error) {
 		}
 		*into = orchestration.Table{Part: p}
 	}
+	for field := range a.runs.Columns {
+		if field != "transcript" {
+			a.runHeadFields = append(a.runHeadFields, field)
+		}
+	}
+	slices.Sort(a.runHeadFields)
 	if defs.Requests == "" || host.QueueOf(orchestration.Requests) == nil {
 		return nil, errors.New(`agents: the database has no @agents("requests") queue`)
 	}
@@ -458,7 +469,7 @@ func New(host orchestration.Host, opts Options) (*Agents, error) {
 	}
 	if notifDefs := host.Definitions(); notifDefs != nil {
 		if part, ok := notifDefs.Parts["channelTrust"]; ok {
-			t := orchestration.Table{Part: part}
+			t := notify.TableOf(part)
 			a.channelTrust = &t
 		}
 	}
@@ -675,8 +686,8 @@ func (a *Agents) create(ctx context.Context, h orchestration.Host, t orchestrati
 	return row, nil
 }
 
-func (a *Agents) run(ctx context.Context, h orchestration.Statements, id string) (orchestration.Row, error) {
-	return orchestration.ByID(ctx, h, a.runs, id)
+func (a *Agents) run(ctx context.Context, h orchestration.Statements, id string, fields ...string) (orchestration.Row, error) {
+	return orchestration.ByIDFields(ctx, h, a.runs, id, fields...)
 }
 
 func (a *Agents) definitionByID(ctx context.Context, id string) (orchestration.Row, error) {
@@ -781,12 +792,18 @@ func (a *Agents) redactEntries(entries []TranscriptEntry) []TranscriptEntry {
 }
 
 func entriesOf(v any) []TranscriptEntry {
-	if v == nil {
+	var data []byte
+	switch entries := v.(type) {
+	case nil:
 		return nil
-	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		return nil
+	case []TranscriptEntry:
+		return entries
+	case json.RawMessage:
+		data = entries
+	case []byte:
+		data = entries
+	default:
+		data, _ = json.Marshal(entries)
 	}
 	var out []TranscriptEntry
 	_ = json.Unmarshal(data, &out)
@@ -796,30 +813,23 @@ func entriesOf(v any) []TranscriptEntry {
 // appendEntries writes entries at the end of the run's transcript, every
 // member redacted but a completion's providerState.
 func (a *Agents) appendEntries(ctx context.Context, runID string, entries ...TranscriptEntry) error {
-	return a.host.Transaction(ctx, func(nh notifications.Host) error {
-		h, err := orchestration.Of(nh)
-		if err != nil {
-			return err
+	return a.appendRun(ctx, runID, orchestration.Delta{}, entries...)
+}
+
+func (a *Agents) withEntries(next []TranscriptEntry, entries ...TranscriptEntry) []TranscriptEntry {
+	at := a.now().UTC().Format("2006-01-02T15:04:05.000Z")
+	for _, entry := range entries {
+		state := entry.ProviderState
+		entry.ProviderState = nil
+		entry.At = at
+		var redacted TranscriptEntry
+		if err := json.Unmarshal(a.redactJSON(entry), &redacted); err != nil {
+			redacted = entry
 		}
-		row, err := a.run(ctx, h, runID)
-		if err != nil || row == nil {
-			return err
-		}
-		at := a.now().UTC().Format("2006-01-02T15:04:05.000Z")
-		next := entriesOf(row["transcript"])
-		for _, entry := range entries {
-			state := entry.ProviderState
-			entry.ProviderState = nil
-			entry.At = at
-			var redacted TranscriptEntry
-			if err := json.Unmarshal(a.redactJSON(entry), &redacted); err != nil {
-				redacted = entry
-			}
-			redacted.ProviderState = state
-			next = append(next, redacted)
-		}
-		return a.write(a.self(ctx), h, a.runs, runID, map[string]any{"transcript": next})
-	})
+		redacted.ProviderState = state
+		next = append(next, redacted)
+	}
+	return next
 }
 
 // ---- definitions, controls and budgets ----
@@ -1074,7 +1084,7 @@ func (a *Agents) leaseCall(ctx context.Context, runID, operation string) {
 	}
 	call := a.self(ctx)
 	if operation != "acquire" {
-		row, err := a.run(ctx, a.host, runID)
+		row, err := a.run(ctx, a.host, runID, "leaseToken")
 		if err != nil || row == nil || row.IsNull("leaseToken") {
 			return
 		}
@@ -1105,7 +1115,7 @@ func (a *Agents) moveRun(ctx context.Context, runID, status string, extra map[st
 			return err
 		}
 	}
-	current, err := a.run(ctx, a.host, runID)
+	current, err := a.run(ctx, a.host, runID, "status")
 	if err != nil {
 		return err
 	}
@@ -1238,7 +1248,7 @@ func (a *Agents) Cancel(ctx context.Context, runID, outcome, detail string) erro
 	if outcome == "" {
 		outcome = "cancelled"
 	}
-	run, err := a.run(ctx, a.host, runID)
+	run, err := a.run(ctx, a.host, runID, a.runHeadFields...)
 	if err != nil || run == nil || ended(run.Str("status")) {
 		return err
 	}
@@ -1989,7 +1999,7 @@ func taskOf(run, definition orchestration.Row) string {
 }
 
 func (a *Agents) watch(ctx context.Context, runID string) error {
-	run, err := a.run(ctx, a.host, runID)
+	run, err := a.run(ctx, a.host, runID, a.runHeadFields...)
 	if err != nil || run == nil {
 		return err
 	}
@@ -2038,6 +2048,7 @@ func (a *Agents) followUp(ctx context.Context, request Request) error {
 	if request.Ask == nil || request.Run == "" {
 		return nil
 	}
+	// The FollowUp callback receives the whole run.
 	run, err := a.run(ctx, a.host, request.Run)
 	if err != nil || run == nil {
 		return err
@@ -2134,7 +2145,7 @@ func (a *Agents) readCheckpoint(ctx context.Context, row orchestration.Row) *Run
 	return cp
 }
 
-func (a *Agents) writeCheckpoint(ctx context.Context, runID string, row orchestration.Row, cp RunCheckpoint) (RunCheckpoint, error) {
+func (a *Agents) writeCheckpoint(ctx context.Context, runID string, cp RunCheckpoint) (RunCheckpoint, error) {
 	cp.Version = 1
 	stored := cp
 	if a.opts.Transcripts != nil && len(cp.SessionEntries) > 0 {
@@ -2157,12 +2168,7 @@ func (a *Agents) writeCheckpoint(ctx context.Context, runID string, row orchestr
 			stored.PendingToolCalls = redacted
 		}
 	}
-	input := map[string]any{}
-	for k, v := range row.Object("input") {
-		input[k] = v
-	}
-	input["_checkpoint"] = stored
-	if err := a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"input": input}); err != nil {
+	if err := a.setCheckpoint(ctx, runID, &stored); err != nil {
 		return RunCheckpoint{}, err
 	}
 	return stored, nil
@@ -2176,13 +2182,26 @@ func (a *Agents) clearCheckpoint(ctx context.Context, runID string, row orchestr
 	if cp.Object != "" && a.opts.Transcripts != nil {
 		_ = a.opts.Transcripts.Delete(ctx, cp.Object)
 	}
-	input := map[string]any{}
-	for k, v := range row.Object("input") {
-		if k != "_checkpoint" {
-			input[k] = v
+	return a.setCheckpoint(ctx, runID, nil)
+}
+
+func (a *Agents) setCheckpoint(ctx context.Context, runID string, cp *RunCheckpoint) error {
+	return a.inTransaction(ctx, func(h orchestration.Host) error {
+		row, err := orchestration.ByIDForUpdate(ctx, h, a.runs, runID, "input")
+		if err != nil || row == nil {
+			return err
 		}
-	}
-	return a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"input": input})
+		input := row.Object("input")
+		if cp == nil {
+			delete(input, "_checkpoint")
+		} else {
+			if input == nil {
+				input = make(map[string]any)
+			}
+			input["_checkpoint"] = cp
+		}
+		return a.write(a.self(ctx), h, a.runs, runID, map[string]any{"input": input})
+	})
 }
 
 func steeringOf(row orchestration.Row) []SteeringMessage {
@@ -2206,7 +2225,7 @@ func steeringOf(row orchestration.Row) []SteeringMessage {
 func (a *Agents) appendSteering(ctx context.Context, runID string, msg SteeringMessage) (SteeringMessage, error) {
 	var saved SteeringMessage
 	err := a.inTransaction(ctx, func(h orchestration.Host) error {
-		row, err := a.run(ctx, h, runID)
+		row, err := orchestration.ByIDForUpdate(ctx, h, a.runs, runID, "input")
 		if err != nil || row == nil {
 			return err
 		}
@@ -2253,7 +2272,7 @@ func (a *Agents) Steer(ctx context.Context, as orchestration.Principal, runID, m
 	if strings.TrimSpace(message) == "" {
 		return SteeringMessage{}, refuse(400, "invalid_message", "steering message must not be empty")
 	}
-	run, err := a.run(ctx, a.host, runID)
+	run, err := a.run(ctx, a.host, runID, "status")
 	if err != nil {
 		return SteeringMessage{}, err
 	}
@@ -2278,21 +2297,23 @@ func (a *Agents) Steer(ctx context.Context, as orchestration.Principal, runID, m
 // FindActiveRunByThread returns the most recent active (running/waiting/queued) run
 // bound to a group/chat threadId, or nil when none is active.
 func (a *Agents) FindActiveRunByThread(ctx context.Context, threadID string) (orchestration.Row, error) {
+	return a.activeRunByThread(ctx, threadID)
+}
+
+func (a *Agents) activeRunByThread(ctx context.Context, threadID string, fields ...string) (orchestration.Row, error) {
 	if strings.TrimSpace(threadID) == "" {
 		return nil, nil
 	}
-	active, err := orchestration.Find(ctx, a.host, a.runs.Where().In("status", "running", "waiting", "queued"), "", 200)
-	if err != nil {
+	where := a.runs.Where().In("status", "running", "waiting", "queued").JSONTextEqual("input", "threadId", threadID)
+	order := a.runs.C("id") + " DESC"
+	if a.runs.Has("createdAt") {
+		order = a.runs.C("createdAt") + " DESC, " + order
+	}
+	rows, err := orchestration.FindFields(ctx, a.host, where, order, 1, fields...)
+	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	for i := len(active) - 1; i >= 0; i-- {
-		row := active[i]
-		input := row.Object("input")
-		if orchestration.TextOf(input["threadId"]) == threadID {
-			return row, nil
-		}
-	}
-	return nil, nil
+	return rows[0], nil
 }
 
 // SteerFromInbound verifies the inbound sender's DB RBAC permissions (agents.steer)
@@ -2301,7 +2322,7 @@ func (a *Agents) SteerFromInbound(ctx context.Context, input inbound.SteerRunInp
 	if strings.TrimSpace(input.ThreadID) == "" || strings.TrimSpace(input.Body) == "" {
 		return nil, nil
 	}
-	run, err := a.FindActiveRunByThread(ctx, input.ThreadID)
+	run, err := a.activeRunByThread(ctx, input.ThreadID, "id")
 	if err != nil || run == nil {
 		return nil, err
 	}
@@ -2496,7 +2517,7 @@ func (a *Agents) setPaused(ctx context.Context, agent string, paused bool, reaso
 	if agent != "" {
 		w.Eq("agent", agent)
 	}
-	inFlight, err := orchestration.Find(ctx, a.host, w, "", 10000)
+	inFlight, err := orchestration.FindFields(ctx, a.host, w, "", 0, "id")
 	if err != nil {
 		return err
 	}
@@ -2716,7 +2737,11 @@ func (a *Agents) Define(ctx context.Context, as orchestration.Principal, definit
 
 // Transcript is a run's redacted transcript.
 func (a *Agents) Transcript(ctx context.Context, runID string) ([]TranscriptEntry, error) {
-	run, err := a.run(ctx, a.host, runID)
+	return a.transcript(ctx, a.host, runID)
+}
+
+func (a *Agents) transcript(ctx context.Context, h orchestration.Statements, runID string) ([]TranscriptEntry, error) {
+	run, err := a.run(ctx, h, runID, "transcriptObject", "transcriptPrunedAt", "transcript")
 	if err != nil || run == nil {
 		return nil, err
 	}
@@ -2743,7 +2768,7 @@ func (a *Agents) Prune(ctx context.Context, limit int) (int, error) {
 		return 0, nil
 	}
 	before := a.now().Add(-time.Duration(a.opts.TranscriptRetentionDays) * 24 * time.Hour)
-	old, err := orchestration.Find(ctx, a.host, a.runs.Where().Cmp("endedAt", "<", before).NotNull("transcriptObject").Null("transcriptPrunedAt"), "", limit)
+	old, err := orchestration.FindFields(ctx, a.host, a.runs.Where().Cmp("endedAt", "<", before).NotNull("transcriptObject").Null("transcriptPrunedAt"), "", limit, "id", "transcriptObject")
 	if err != nil {
 		return 0, err
 	}

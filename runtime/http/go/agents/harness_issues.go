@@ -119,7 +119,7 @@ func (a *Agents) reportHarnessIssue(ctx context.Context, run, definition orchest
 	var created *HarnessIssueReport
 	var count int
 	if err := a.inTransaction(ctx, func(h orchestration.Host) error {
-		latest, err := a.run(ctx, h, runID)
+		latest, err := orchestration.ByIDForUpdate(ctx, h, a.runs, runID, "input")
 		if err != nil || latest == nil {
 			return err
 		}
@@ -201,7 +201,7 @@ func decodeHarnessIssues(raw any) []HarnessIssueReport {
 
 // HarnessIssues returns the redacted harness issues recorded for runID.
 func (a *Agents) HarnessIssues(ctx context.Context, runID string) ([]HarnessIssueReport, error) {
-	run, err := a.run(ctx, a.host, runID)
+	run, err := a.run(ctx, a.host, runID, "input")
 	if err != nil || run == nil {
 		return []HarnessIssueReport{}, err
 	}
@@ -228,7 +228,7 @@ func (a *Agents) HarnessIssuesForViewer(ctx context.Context, viewer orchestratio
 	if viewer.Kind == access.KindAgent {
 		return nil, &Error{Status: 403, Code: "forbidden", Message: "an agent run may not read harness issues"}
 	}
-	run, err := a.run(ctx, a.host, runID)
+	run, err := a.run(ctx, a.host, runID, "requestedBy")
 	if err != nil {
 		return nil, err
 	}

@@ -271,7 +271,7 @@ func (a *Agents) resolveRowLabel(ctx context.Context, universe, table string, ro
 
 // FlowStateOf returns the persisted IFC FlowState snapshot of runID.
 func (a *Agents) FlowStateOf(ctx context.Context, runID string) (ifc.FlowStateSnapshot, error) {
-	run, err := a.run(ctx, a.host, runID)
+	run, err := a.run(ctx, a.host, runID, a.runHeadFields...)
 	if err != nil {
 		return ifc.FlowStateSnapshot{}, err
 	}
@@ -295,7 +295,7 @@ func (a *Agents) ObserveRead(ctx context.Context, principal RunPrincipal, label 
 	runID := run.Str("id")
 	var snap ifc.FlowStateSnapshot
 	err = a.inTransaction(ctx, func(h orchestration.Host) error {
-		current, err := a.run(ctx, h, runID)
+		current, err := orchestration.ByIDForUpdate(ctx, h, a.runs, runID, a.runHeadFields...)
 		if err != nil {
 			return err
 		}
@@ -412,7 +412,7 @@ func (a *Agents) CheckEgress(ctx context.Context, principal RunPrincipal, input 
 	}
 	if mode == ifc.ModeEnforce {
 		if a.runs.Has("ifcEgressBlocks") {
-			_ = a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"ifcEgressBlocks": run.Int("ifcEgressBlocks") + 1})
+			_ = a.appendRun(ctx, runID, orchestration.Delta{Increment: map[string]int64{"ifcEgressBlocks": 1}})
 		}
 		a.logIFCAccess(ctx, "ifcEgressBlock", run, input.Operation, input.DestinationTable, "")
 		return EgressOutcome{
@@ -460,7 +460,7 @@ func (a *Agents) CheckEgress(ctx context.Context, principal RunPrincipal, input 
 			return EgressOutcome{}, err
 		}
 		if a.runs.Has("ifcDeclassifications") {
-			_ = a.write(a.self(ctx), a.host, a.runs, runID, map[string]any{"ifcDeclassifications": run.Int("ifcDeclassifications") + 1})
+			_ = a.appendRun(ctx, runID, orchestration.Delta{Increment: map[string]int64{"ifcDeclassifications": 1}})
 		}
 		if run.Str("status") == "waiting" {
 			if err := a.moveRun(ctx, runID, "running", nil); err != nil {
@@ -586,11 +586,7 @@ func (a *Agents) askDeclassificationApproval(
 				return err
 			}
 		}
-		current, err := a.run(ctx, h, run.Str("id"))
-		if err != nil || current == nil {
-			return err
-		}
-		return a.write(a.self(ctx), h, a.runs, run.Str("id"), map[string]any{"approvals": current.Int("approvals") + 1})
+		return a.applyRunDelta(ctx, h, run.Str("id"), orchestration.Delta{Increment: map[string]int64{"approvals": 1}})
 	})
 	return created, err
 }

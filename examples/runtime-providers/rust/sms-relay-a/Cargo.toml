@@ -28,5 +28,8 @@ aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-
 serde_json = "1.0.149"
 superschematic-http-runtime = { path = "../../../../runtime/http/rust" }
 
+[dev-dependencies]
+tokio = { version = "1.52.2", features = ["macros", "rt"] }
+
 # Its own workspace, so no Cargo.toml above this directory claims it.
 [workspace]

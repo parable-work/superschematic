@@ -20,7 +20,11 @@ TOKEN = { secret = true, description = "The account's auth token." }
 [dependencies]
 async-trait = "0.1.89"
 base64 = "0.22.1"
+serde_json = "1.0.149"
 superschematic-http-runtime = { path = "../../../../runtime/http/rust" }
+
+[dev-dependencies]
+tokio = { version = "1.52.2", features = ["macros", "rt"] }
 
 # Its own workspace, so no Cargo.toml above this directory claims it.
 [workspace]

@@ -102,12 +102,23 @@ func TestGrantedRepositoriesCompile(t *testing.T) {
 		t.Skip("skipping compile check in -short mode")
 	}
 	paths := testpaths.Local(t)
-	for _, fixture := range []string{"fixture-parties-db", "fixture-agent-runs-db"} {
-		t.Run(fixture, func(t *testing.T) {
+	for _, name := range []string{"fixture-parties-db", "fixture-agent-runs-db", "fixture-agent-runs-db-plain"} {
+		t.Run(name, func(t *testing.T) {
+			fixture, plainRuns := strings.CutSuffix(name, "-plain")
 			reg := registry.New(naming.Default())
 			schema, err := loader.LoadService(filepath.Join(fixturesDir, fixture), loader.WithRegistry(reg))
 			if err != nil {
 				t.Fatalf("load %s: %v", fixture, err)
+			}
+			if plainRuns {
+				// Exercise the generated opt-in for a run without behavior hooks,
+				// too. Keep the same JSON columns, grants and access model.
+				run := schema.Types["AgentRun"]
+				run.Behaviors = nil
+				run.Optimistic = false
+				for _, field := range run.Fields {
+					field.Behavior = nil
+				}
 			}
 			clock := codegen.FixedClock(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 			typesModule := "example.com/schemas/types/go/" + fixture
@@ -127,6 +138,9 @@ func TestGrantedRepositoriesCompile(t *testing.T) {
 			output, err := Generate(schema, Options{SchemaName: fixture, ModulePath: "example.com/schemas/orm/" + fixture, TypesModule: typesModule, Registry: reg, Clock: clock})
 			if err != nil {
 				t.Fatal(err)
+			}
+			if plainRuns && !output.Orchestration.DirectRunUpdates {
+				t.Fatal("plain runs should support direct updates")
 			}
 			if output.Access == nil || output.Access.Grants == "" {
 				t.Fatalf("%s has no access grants model", fixture)

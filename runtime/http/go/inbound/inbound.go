@@ -314,7 +314,7 @@ func New(host orchestration.Host, opts Options) (*Inbound, error) {
 	if !ok {
 		return nil, errors.New("inbound: the database has no @channelIdentities table")
 	}
-	in := &Inbound{host: host, opts: opts, log: opts.Logger, conversations: orchestration.Table{Part: conversations}, messages: orchestration.Table{Part: messages}, identities: orchestration.Table{Part: identities}, messageType: messages.Type, approve: opts.Approve, steerRun: opts.SteerRun}
+	in := &Inbound{host: host, opts: opts, log: opts.Logger, conversations: orchestration.Table{Part: conversations}, messages: orchestration.Table{Part: messages}, identities: notify.TableOf(identities), messageType: messages.Type, approve: opts.Approve, steerRun: opts.SteerRun}
 	if in.log == nil {
 		in.log = zap.NewNop()
 	}

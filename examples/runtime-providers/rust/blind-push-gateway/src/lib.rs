@@ -8,29 +8,23 @@
 //!
 //! [`definition`] records requests through an in-process [`GatewayTransport`]
 //! (mirroring the other Rust example providers without requiring outbound
-//! network calls in unit tests); production deployments supply a transport
-//! backed by `reqwest::Client`.
+//! network calls in unit tests). A host can opt in to real HTTP with
+//! `Providers::with_http`.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use superschematic_http_runtime::providers::{
-    ChannelAdapter, ChannelDeliveryMode, ChannelHealth, DeliveryState, OutboundWake,
-    ProviderDefinition, ProviderInstance, ProviderSettingSpec, RuntimeInterface, SecretValue,
-    WakeSendResult,
+    ChannelAdapter, ChannelDeliveryMode, ChannelHealth, DeliveryState, HttpRequest, HttpResponder,
+    HttpStatusError, HttpTransport, OutboundWake, ProviderDefinition, ProviderInstance,
+    ProviderSettingSpec, RecordingHttp, RuntimeInterface, SecretValue, WakeSendResult,
 };
 use superschematic_http_runtime::BoxError;
 
-/// An outbound HTTP request sent to the blind push gateway.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GatewayRequest {
-    pub method: String,
-    pub url: String,
-    pub headers: BTreeMap<String, String>,
-    pub body: Option<Value>,
-}
+/// The gateway-specific JSON form of a provider request.
+pub type GatewayRequest = HttpRequest<Option<Value>>;
 
 /// Minimal response from the blind push gateway transport.
 #[derive(Clone, Debug)]
@@ -46,45 +40,73 @@ pub trait GatewayTransport: Send + Sync {
     async fn send(&self, request: GatewayRequest) -> Result<GatewayResponse, BoxError>;
 }
 
-/// In-process stub gateway transport for examples and unit tests.
+/// Keep the typed gateway interface over either an injected HTTP
+/// transport or the local recorder.
 #[derive(Default)]
-pub struct StubGateway {
-    requests: Mutex<Vec<GatewayRequest>>,
+pub struct HttpGateway<T: ?Sized>(Arc<T>);
+
+#[async_trait]
+impl<T: HttpTransport + ?Sized> GatewayTransport for HttpGateway<T> {
+    async fn send(&self, request: GatewayRequest) -> Result<GatewayResponse, BoxError> {
+        let request = HttpRequest {
+            method: request.method,
+            url: request.url,
+            headers: request.headers,
+            body: request
+                .body
+                .map(|body| body.to_string())
+                .unwrap_or_default(),
+        };
+        let (status, body) = if request.method == "GET" {
+            (self.0.status(request).await?, Value::Null)
+        } else {
+            self.0.call(request).await?
+        };
+        Ok(GatewayResponse { status, body })
+    }
+}
+
+/// In-process stub gateway transport for examples and unit tests.
+pub type StubGateway = HttpGateway<RecordingHttp<GatewayReplies>>;
+
+#[derive(Default)]
+pub struct GatewayReplies {
     gone_handles: Mutex<Vec<String>>,
 }
 
 impl StubGateway {
     /// Marks a device handle to answer `410 Gone`.
     pub fn mark_gone(&self, handle: impl Into<String>) {
-        self.gone_handles.lock().unwrap().push(handle.into());
+        self.0
+            .responder
+            .gone_handles
+            .lock()
+            .unwrap()
+            .push(handle.into());
     }
 
     /// Returns all requests sent to the gateway, oldest first.
     pub fn requests(&self) -> Vec<GatewayRequest> {
-        self.requests.lock().unwrap().clone()
+        self.0
+            .sent()
+            .into_iter()
+            .map(|request| GatewayRequest {
+                method: request.method,
+                url: request.url,
+                headers: request.headers,
+                body: serde_json::from_str(&request.body).ok(),
+            })
+            .collect()
     }
 }
 
-#[async_trait]
-impl GatewayTransport for StubGateway {
-    async fn send(&self, request: GatewayRequest) -> Result<GatewayResponse, BoxError> {
-        let mut requests = self.requests.lock().unwrap();
-        let seq = requests.len() + 1;
-        requests.push(request.clone());
-        drop(requests);
-
-        if request.url.ends_with("/v1/health") {
-            return Ok(GatewayResponse {
-                status: 200,
-                body: json!({ "ok": true }),
-            });
+impl HttpResponder for GatewayReplies {
+    fn reply(&self, request: &HttpRequest, sequence: usize) -> (u16, Value) {
+        if request.method == "GET" {
+            return (200, json!({ "ok": true }));
         }
-        if let Some(handle) = request
-            .body
-            .as_ref()
-            .and_then(|b| b.get("deviceHandle"))
-            .and_then(Value::as_str)
-        {
+        let body: Value = serde_json::from_str(&request.body).unwrap_or_default();
+        if let Some(handle) = body["deviceHandle"].as_str() {
             if self
                 .gone_handles
                 .lock()
@@ -92,25 +114,17 @@ impl GatewayTransport for StubGateway {
                 .iter()
                 .any(|h| h == handle)
             {
-                return Ok(GatewayResponse {
-                    status: 410,
-                    body: json!({ "tokenInvalid": true }),
-                });
+                return (410, json!({ "tokenInvalid": true }));
             }
         }
-        Ok(GatewayResponse {
-            status: 200,
-            body: json!({ "id": format!("gw-wake-{seq}") }),
-        })
+        (200, json!({ "id": format!("gw-wake-{sequence}") }))
     }
 }
 
 /// Process-wide stub gateway transport used by [`definition`].
 pub fn stub_gateway() -> Arc<StubGateway> {
-    static GATEWAY: OnceLock<Arc<StubGateway>> = OnceLock::new();
-    GATEWAY
-        .get_or_init(|| Arc::new(StubGateway::default()))
-        .clone()
+    static GATEWAY: LazyLock<Arc<StubGateway>> = LazyLock::new(Arc::default);
+    GATEWAY.clone()
 }
 
 struct Adapter {
@@ -173,9 +187,7 @@ impl ChannelAdapter for Adapter {
                 token_invalid: true,
             });
         }
-        if !(200..300).contains(&response.status) {
-            return Err(format!("blind-push-gateway: gateway answered {}", response.status).into());
-        }
+        HttpStatusError::check("blind-push-gateway: gateway", response.status)?;
         let id = response
             .body
             .get("id")
@@ -211,30 +223,35 @@ impl ChannelAdapter for Adapter {
                 body: None,
             })
             .await?;
-        if (200..300).contains(&response.status) {
-            Ok(ChannelHealth {
-                ok: true,
-                detail: None,
-            })
-        } else {
-            Ok(ChannelHealth {
-                ok: false,
-                detail: Some(format!("gateway answered {}", response.status)),
-            })
-        }
+        let detail = HttpStatusError::check("gateway", response.status)
+            .err()
+            .map(|err| err.to_string());
+        Ok(ChannelHealth {
+            ok: detail.is_none(),
+            detail,
+        })
     }
 }
 
 /// Provider definition over `transport`.
 pub fn definition_with(transport: Arc<dyn GatewayTransport>) -> ProviderDefinition {
+    make_definition(Some(transport))
+}
+
+fn make_definition(transport: Option<Arc<dyn GatewayTransport>>) -> ProviderDefinition {
     ProviderDefinition::new(
         "blind-push-gateway",
         RuntimeInterface::Channel,
-        move |settings, _| {
+        move |settings, context| {
             Ok(ProviderInstance::Channel(Arc::new(Adapter {
                 base: settings.text("URL")?.trim_end_matches('/').to_owned(),
                 token: settings.secret("TOKEN")?,
-                transport: transport.clone(),
+                transport: transport
+                    .clone()
+                    .unwrap_or_else(|| match &context.http_override {
+                        Some(http) => Arc::new(HttpGateway(http.clone())),
+                        None => stub_gateway(),
+                    }),
             })))
         },
     )
@@ -246,7 +263,7 @@ pub fn definition_with(transport: Arc<dyn GatewayTransport>) -> ProviderDefiniti
 
 /// Default definition a server links, over [`stub_gateway`].
 pub fn definition() -> ProviderDefinition {
-    definition_with(stub_gateway())
+    make_definition(None)
 }
 
 #[cfg(test)]

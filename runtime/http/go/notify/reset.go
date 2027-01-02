@@ -52,7 +52,7 @@ func (p PasswordReset) identityOf(ctx context.Context, login string) (row, bool,
 		return nil, false, err
 	}
 	address := NormaliseAddress("email", login)
-	existing, err := n.findOne(ctx, n.host, t.where().eq("kind", "email").eq("address", address).eq("principal", user).null("revokedAt"), "")
+	existing, err := n.findOne(ctx, n.host, t.Where().Eq("kind", "email").Eq("address", address).Eq("principal", user).Null("revokedAt"), "")
 	if err != nil {
 		return nil, false, err
 	}
@@ -75,7 +75,7 @@ func (p PasswordReset) Request(ctx context.Context, login string) error {
 	if err != nil || !ok {
 		return err
 	}
-	return p.Notifier.StartVerification(ctx, identity.str("id"), "reset")
+	return p.Notifier.StartVerification(ctx, identity.Str("id"), "reset")
 }
 
 // Complete checks code for login and sets password, and reports whether
@@ -93,20 +93,20 @@ func (p PasswordReset) Complete(ctx context.Context, login, code, password strin
 	if err != nil {
 		return false, err
 	}
-	expires := identity.time("codeExpiresAt")
-	if identity.str("codePurpose") != "reset" || identity.str("codeHash") == "" || expires == nil || expires.Before(n.now()) {
+	expires := identity.Time("codeExpiresAt")
+	if identity.Str("codePurpose") != "reset" || identity.Str("codeHash") == "" || expires == nil || expires.Before(n.now()) {
 		return false, nil
 	}
-	id := identity.str("id")
-	if identity.str("codeHash") != CodeHash(code) {
-		attempts := identity.int("codeAttempts") + 1
+	id := identity.Str("id")
+	if identity.Str("codeHash") != CodeHash(code) {
+		attempts := identity.Int("codeAttempts") + 1
 		values := map[string]any{"codeAttempts": attempts}
 		if attempts >= CodeAttempts {
 			values = map[string]any{"codeHash": nil, "codePurpose": nil, "codeExpiresAt": nil, "codeAttempts": attempts}
 		}
 		return false, n.update(ctx, n.host, t, id, values)
 	}
-	if err := p.Identity.ResetPassword(ctx, identity.str("principal"), password); err != nil {
+	if err := p.Identity.ResetPassword(ctx, identity.Str("principal"), password); err != nil {
 		return false, err
 	}
 	return true, n.update(ctx, n.host, t, id, map[string]any{"codeHash": nil, "codePurpose": nil, "codeExpiresAt": nil, "codeAttempts": 0, "trust": "verified", "verifiedAt": n.now()})

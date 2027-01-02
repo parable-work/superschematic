@@ -38,6 +38,7 @@ mod registry;
 mod sandbox;
 mod search;
 mod secret;
+mod transport;
 
 pub use acp::{
     kill_process_group, run_acp_session, AcpCancelHandle, AcpRunnerConfig, AcpRunnerError,
@@ -93,6 +94,28 @@ pub use sandbox::{
 };
 pub use search::{PlaceResult, PlacesQuery, SearchProvider, SearchQuery, SearchResult};
 pub use secret::{SecretValue, SECRET_MASK};
+pub use transport::{
+    verify_hmac_sha256_hex, HttpRequest, HttpResponder, HttpStatusError, HttpTransport,
+    ProviderHttpClient, RecordingHttp, PROVIDER_HTTP_TIMEOUT,
+};
+
+/// Parse a callback time at or after the epoch, including RFC 3339 offsets and
+/// fractional seconds. The stricter UTC spelling of stored records is
+/// unchanged.
+pub fn parse_rfc3339(text: &str) -> Option<std::time::SystemTime> {
+    crate::civil::parse_rfc3339(text)
+}
+
+/// Read a signed callback's RFC 3339 timestamp or the integer Unix seconds
+/// used by older Rust relay fixtures. Malformed times are not epoch zero.
+pub fn callback_time(value: &serde_json::Value) -> Result<std::time::SystemTime, crate::BoxError> {
+    use std::time::{Duration, UNIX_EPOCH};
+    value
+        .as_str()
+        .and_then(parse_rfc3339)
+        .or_else(|| UNIX_EPOCH.checked_add(Duration::from_secs(value.as_u64()?)))
+        .ok_or_else(|| "provider callback: invalid timestamp".into())
+}
 
 /// An optional operation a provider does not implement: what the default
 /// of each optional method of an interface answers, a channel adapter's

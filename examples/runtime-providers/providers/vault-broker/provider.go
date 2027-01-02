@@ -56,13 +56,8 @@ func usableOn(urls []string, site string) bool {
 	return slices.ContainsFunc(urls, func(u string) bool { return host(u) == host(site) })
 }
 
-// Definition is the provider a Go server links, over client, or
-// http.DefaultClient when none is given.
+// Definition uses the registry's provider client unless the package supplies an override.
 func Definition(client ...*http.Client) providers.Definition {
-	httpClient := http.DefaultClient
-	if len(client) > 0 && client[0] != nil {
-		httpClient = client[0]
-	}
 	return providers.MustDefine(providers.Definition{
 		Name:       "vault-broker",
 		Implements: providers.Credentials,
@@ -90,7 +85,7 @@ func Definition(client ...*http.Client) providers.Definition {
 					vaults = append(vaults, v)
 				}
 			}
-			return &broker{base: strings.TrimRight(base, "/"), token: token, vaults: vaults, client: httpClient, log: pc.Logger}, nil
+			return &broker{base: strings.TrimRight(base, "/"), token: token, vaults: vaults, client: pc.HTTPClient(client...), log: pc.Logger}, nil
 		},
 	})
 }
@@ -114,18 +109,13 @@ type item struct {
 }
 
 func (b *broker) get(ctx context.Context, path string, into any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.base+path, nil)
+	res, err := providers.DoJSON(ctx, b.client, http.MethodGet, b.base+path, nil, map[string]string{"Authorization": "Bearer " + b.token.Reveal()})
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+b.token.Reveal())
-	res, err := b.client.Do(req)
-	if err != nil {
+	defer func() { _ = res.Body.Close() }()
+	if err := providers.CheckHTTPStatus("vault-broker: the service", res.StatusCode); err != nil {
 		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return fmt.Errorf("vault-broker: the service answered %d for %s", res.StatusCode, path)
 	}
 	return json.NewDecoder(res.Body).Decode(into)
 }

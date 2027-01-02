@@ -1216,7 +1216,7 @@ func (a *Agents) resumeAfterAction(ctx context.Context, rec ActionRecord, outcom
 		Channel: "action",
 		Message: msg,
 	})
-	run, err := a.run(ctx, a.host, rec.RunID)
+	run, err := a.run(ctx, a.host, rec.RunID, "input")
 	if err != nil || run == nil {
 		return err
 	}
