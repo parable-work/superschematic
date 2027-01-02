@@ -1,11 +1,11 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -21,10 +21,7 @@ const (
 // statusMove is a move of the status a work-queue behavior's config makes
 // (D16): to transition, from one of from (Lease's onExpiry and escalate,
 // Retries' then, Presence's onMissed and onBeat, Budget's escalate).
-type statusMove struct {
-	Transition string   `json:"transition"`
-	From       []string `json:"from"`
-}
+type statusMove = behaviorconfig.BudgetEscalate
 
 // flowFor is the Workflow of td a config's moves read (D104), as the
 // core's moves::flow_for reads it: the one named names, or the table's one
@@ -129,11 +126,11 @@ func fieldProblem(fields *tableFields, rule fieldRule, name string) string {
 
 // implementedConfig is the config of td's implements use of behavior, and
 // whether it has one.
-func implementedConfig(td *ir.TypeDef, behavior string) (json.RawMessage, bool) {
+func implementedConfig(td *ir.TypeDef, behavior string) (ir.BehaviorRef, bool) {
 	for _, ref := range td.ImplementsBehaviors() {
 		if ref.Name == behavior {
-			return ref.Config, true
+			return ref, true
 		}
 	}
-	return nil, false
+	return ir.BehaviorRef{}, false
 }

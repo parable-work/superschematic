@@ -65,6 +65,8 @@ on:
       - runtime/engine/rust/rules-document/src/**
       - runtime/engine/rust/rules-wasm/Cargo.toml
       - runtime/engine/rust/rules-wasm/src/**
+      - runtime/schema/rust/Cargo.toml
+      - runtime/schema/rust/src/**
       - scripts/prebuilt_deps.py
       - scripts/superscalar-dep.sh
       - scripts/versiongraph-archive.sh

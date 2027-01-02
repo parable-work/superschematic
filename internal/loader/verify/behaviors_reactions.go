@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -26,44 +27,15 @@ const workflowEnteredAt = "enteredAt"
 
 // reactionsChanges is a changes rule's trigger, keeping to and from as raw
 // JSON so non-string values are caught when field anchors a Workflow.
-type reactionsChanges struct {
-	Field string          `json:"field"`
-	To    json.RawMessage `json:"to"`
-	From  json.RawMessage `json:"from"`
-}
+type reactionsChanges = behaviorconfig.ReactionsRulesItemWhenChanges
 
 // reactionsRule is one rule of a Reactions config as the build reads it.
-type reactionsRule struct {
-	When struct {
-		Enters      *string            `json:"enters"`
-		Changes     *reactionsChanges  `json:"changes"`
-		AllTerminal *reactionsTerminal `json:"allTerminal"`
-		AnyTerminal *reactionsTerminal `json:"anyTerminal"`
-		Holds       *string            `json:"holds"`
-		Revised     *struct {
-			Link string `json:"link"`
-		} `json:"revised"`
-	} `json:"when"`
-	Then struct {
-		Transition string  `json:"transition"`
-		Link       *string `json:"link"`
-		// Set holds each field a then sets (#818), its value raw: a
-		// string, a number, a boolean, null, { field } or { next }. Nil for
-		// a then that moves.
-		Set map[string]json.RawMessage `json:"set"`
-		// Each names the rows of another table a set writes (#818).
-		Each *reactionsEach `json:"each"`
-	} `json:"then"`
-}
+type reactionsRule = behaviorconfig.ReactionsRulesItem
 
 // reactionsEach is a then's each (#818): the table whose rows a set writes,
 // its relation to the table, and whether only the rows whose status has no
 // outcome.
-type reactionsEach struct {
-	Schema     string `json:"schema"`
-	Link       string `json:"link"`
-	Unfinished bool   `json:"unfinished"`
-}
+type reactionsEach = behaviorconfig.ReactionsRulesItemThenEach
 
 // reactionsNext is a set's { next } (#818): the fields of the relation's
 // table the rows are ordered by and share.
@@ -72,23 +44,9 @@ type reactionsNext struct {
 	Within string `json:"within"`
 }
 
-// reactionsFlow is a Workflow config as Reactions' checks read it.
-type reactionsFlow struct {
-	States      []string
-	Transitions []reactionsTransition
-}
-
-type reactionsTransition struct {
-	From *string
-	To   *string
-}
-
 // reactionsTerminal is an allTerminal or anyTerminal rule's linking table
 // and its relation to the table.
-type reactionsTerminal struct {
-	Schema string `json:"schema"`
-	Link   string `json:"link"`
-}
+type reactionsTerminal = behaviorconfig.ReactionsRulesItemWhenAllTerminal
 
 // checkReactionsConfig holds the config of a Reactions use a table
 // implements to the table and the tables of its database (D103, D107), in
@@ -108,11 +66,8 @@ type reactionsTerminal struct {
 // here.
 func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.BehaviorRef, reg *registry.Registry, r *Result) {
 	schema := checks.schema
-	var config struct {
-		Status *string         `json:"status"`
-		Rules  []reactionsRule `json:"rules"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Reactions](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	fail := func(format string, args ...any) {
@@ -167,11 +122,11 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 		}
 	}
 	statusUse := reactionsStatusUse(td, config.Status)
-	var flow *reactionsFlow
+	var flow *behaviorconfig.Workflow
 	if statusUse != nil {
-		flow = reactionsFlowOf(statusUse.Config)
+		flow = reactionsFlowOf(*statusUse)
 	}
-	notState := func(f *reactionsFlow, state string) string {
+	notState := func(f *behaviorconfig.Workflow, state string) string {
 		return `"` + state + `" is not a state of the type's Workflow (` + strings.Join(f.States, ", ") + ")"
 	}
 	var moves [][2]string
@@ -189,7 +144,7 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 			onStatus = reactionsStatusField(td, rule.When.Changes.Field)
 		}
 		if onStatus != nil {
-			if own := reactionsFlowOf(onStatus.Config); own != nil {
+			if own := reactionsFlowOf(*onStatus); own != nil {
 				for _, pair := range []struct {
 					key string
 					raw json.RawMessage
@@ -262,7 +217,7 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 				return
 			}
 		} else if rule.Then.Link != nil {
-			if why := reactionsThenLink(schema, td, *rule.Then.Link, rule.Then.Transition); why != "" {
+			if why := reactionsThenLink(schema, td, *rule.Then.Link, behaviorconfig.OrZero(rule.Then.Transition)); why != "" {
 				fail("rule %d: %s", n, why)
 				return
 			}
@@ -275,7 +230,7 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 		if rule.Then.Set != nil || flow == nil {
 			continue
 		}
-		to := rule.Then.Transition
+		to := behaviorconfig.OrZero(rule.Then.Transition)
 		if !slices.Contains(flow.States, to) {
 			fail("rule %d: then.transition %s", n, notState(flow, to))
 			return
@@ -290,10 +245,10 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 		}
 		leads := func(from *string, into string) bool {
 			for _, edge := range flow.Transitions {
-				if edge.To == nil || *edge.To != into {
+				if edge.To != into {
 					continue
 				}
-				if from == nil || (edge.From != nil && *edge.From == *from) {
+				if from == nil || edge.From == *from {
 					return true
 				}
 			}
@@ -312,12 +267,8 @@ func (checks *behaviorChecks) checkReactionsConfig(td *ir.TypeDef, ref ir.Behavi
 			// Without to it hears every move of the status, so it moves the
 			// row on from each state a transition to its state leaves.
 			for _, edge := range flow.Transitions {
-				if edge.To != nil && *edge.To == to {
-					source := ""
-					if edge.From != nil {
-						source = *edge.From
-					}
-					moves = append(moves, [2]string{source, to})
+				if edge.To == to {
+					moves = append(moves, [2]string{edge.From, to})
 				}
 			}
 		}
@@ -372,10 +323,8 @@ func (checks *behaviorChecks) reactionsOwnFields(td *ir.TypeDef) []reactionsOwn 
 // "".
 func reactionsNamedState(td *ir.TypeDef, name string) string {
 	for _, use := range td.TableBehaviors() {
-		var config struct {
-			Named *workflowNamed `json:"named"`
-		}
-		if use.Name == workflowBehavior && json.Unmarshal(use.Config, &config) == nil && config.Named != nil && config.Named.Field == name {
+		config, read := behaviorconfig.Read[behaviorconfig.Workflow](use)
+		if use.Name == workflowBehavior && read && config.Named != nil && config.Named.Field == name {
 			return use.UseID()
 		}
 	}
@@ -617,7 +566,7 @@ func reactionsEachOf(schema *ir.Schema, td *ir.TypeDef, each *reactionsEach) str
 	case link == nil || link.Owned() || !sqlutil.IsTableRelation(schema, link) || link.TypeRef.Name != td.Name:
 		return fmt.Sprintf("then.each names link %s of %s, which has no such link to %s", each.Link, each.Schema, td.Name)
 	}
-	if !each.Unfinished {
+	if !behaviorconfig.OrZero(each.Unfinished) {
 		return ""
 	}
 	switch workflows := workflowUses(rows); len(workflows) {
@@ -794,7 +743,7 @@ func (checks *behaviorChecks) reactionsChangesOwn(td *ir.TypeDef, changes *react
 // when it is a changes rule on the status the config reads, own the own
 // field a changes rule hears.
 func reactionsSelfOf(n int, rule reactionsRule, onStatus bool, own string) reactionsSelf {
-	self := reactionsSelf{n: n, transition: rule.Then.Transition, set: rule.Then.Set}
+	self := reactionsSelf{n: n, transition: behaviorconfig.OrZero(rule.Then.Transition), set: rule.Then.Set}
 	switch {
 	case rule.When.Enters != nil:
 		self.status = true
@@ -941,40 +890,12 @@ func reactionsStatusField(td *ir.TypeDef, field string) *ir.BehaviorRef {
 // reactionsFlowOf reads a Workflow config's states and transitions as
 // superschematic_rules_behaviors::reactions::flow_of does, returning nil when
 // the config lacks a states or transitions array (left to Workflow's check).
-func reactionsFlowOf(raw json.RawMessage) *reactionsFlow {
-	if len(raw) == 0 {
+func reactionsFlowOf(ref ir.BehaviorRef) *behaviorconfig.Workflow {
+	config, ok := behaviorconfig.Read[behaviorconfig.Workflow](ref)
+	if !ok || config.States == nil || config.Transitions == nil {
 		return nil
 	}
-	var config struct {
-		States      *[]json.RawMessage `json:"states"`
-		Transitions *[]struct {
-			From json.RawMessage `json:"from"`
-			To   json.RawMessage `json:"to"`
-		} `json:"transitions"`
-	}
-	if json.Unmarshal(raw, &config) != nil || config.States == nil || config.Transitions == nil {
-		return nil
-	}
-	flow := &reactionsFlow{
-		States:      make([]string, 0, len(*config.States)),
-		Transitions: make([]reactionsTransition, 0, len(*config.Transitions)),
-	}
-	for _, item := range *config.States {
-		if s, ok := jsonStringValue(item); ok {
-			flow.States = append(flow.States, s)
-		}
-	}
-	for _, edge := range *config.Transitions {
-		var tr reactionsTransition
-		if s, ok := jsonStringValue(edge.From); ok {
-			tr.From = &s
-		}
-		if s, ok := jsonStringValue(edge.To); ok {
-			tr.To = &s
-		}
-		flow.Transitions = append(flow.Transitions, tr)
-	}
-	return flow
+	return &config
 }
 
 // jsonStringValue reports whether raw is a JSON string and returns its value.
@@ -1196,10 +1117,8 @@ func reactionsThenLink(schema *ir.Schema, td *ir.TypeDef, link, transition strin
 	default:
 		return fmt.Sprintf("then.link %s points at %s, which has several Workflows (%s): a rule moves a table's one Workflow", link, target.Name, strings.Join(workflowUses(target), ", "))
 	}
-	var flow struct {
-		States []string `json:"states"`
-	}
-	if json.Unmarshal(uses[0].Config, &flow) != nil || len(flow.States) == 0 || slices.Contains(flow.States, transition) {
+	flow, read := behaviorconfig.Read[behaviorconfig.Workflow](uses[0])
+	if !read || len(flow.States) == 0 || slices.Contains(flow.States, transition) {
 		return ""
 	}
 	return fmt.Sprintf("then.transition %q is not a state of %s's Workflow (%s)", transition, target.Name, strings.Join(flow.States, ", "))

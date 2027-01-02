@@ -1,8 +1,7 @@
 package verify
 
 import (
-	"encoding/json"
-
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -19,8 +18,8 @@ const commentsBehavior = "Comments"
 // configSchema, which the declaration's own check holds a config to first,
 // has held each member's shape.
 func checkCommentsConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var members map[string]json.RawMessage
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &members) != nil {
+	members := behaviorconfig.Object(ref)
+	if len(members) == 0 {
 		return
 	}
 	for _, refused := range registry.TableRefusesMembers(ref.Name) {

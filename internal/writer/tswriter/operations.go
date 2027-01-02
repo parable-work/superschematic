@@ -1,6 +1,7 @@
 package tswriter
 
 import (
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
@@ -1040,6 +1041,8 @@ func valueLiteral(value any) string {
 		return "[" + strings.Join(parts, ", ") + "]"
 	case string:
 		return quote(v)
+	case json.Number:
+		return v.String()
 	case float64:
 		return formatFloat(v)
 	case bool:

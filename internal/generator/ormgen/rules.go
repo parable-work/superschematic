@@ -984,7 +984,7 @@ func attachTableRules(schema *ir.Schema, repo *Repository, layout *behaviorlayou
 			return fmt.Errorf("ormgen: table %s: use %s: behavior %s is not registered", repo.TypeName, use.ID, use.Behavior)
 		}
 		base := repo.TypeName + goName
-		narrowed, err := behaviortypes.Narrow(declaration, ref.Config, behaviortypes.Target{
+		narrowed, err := behaviortypes.NarrowFor(declaration, ref, behaviortypes.Target{
 			Schema:     schema.Name,
 			Base:       base,
 			Document:   schema,

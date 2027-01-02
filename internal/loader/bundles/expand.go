@@ -104,7 +104,7 @@ func expandType(schema *ir.Schema, td *ir.TypeDef, reg *registry.Registry) error
 			if !ok {
 				return fmt.Errorf("%s: part %s: behavior %s is not registered", where, label(part), part.Name)
 			}
-			if err := behavior.ValidateConfig(part.Config); err != nil {
+			if err := behavior.ValidateUse(&part); err != nil {
 				return fmt.Errorf("%s: part %s: %w", where, label(part), err)
 			}
 			parts[i] = part

@@ -32,14 +32,6 @@ const (
 	TooLarge       = "too_large"
 )
 
-// The deepest a block may be, the most nodes a document may have, and the
-// most columns a table.
-const (
-	MaxDepth   = 32
-	MaxNodes   = 20000
-	MaxColumns = 64
-)
-
 // maxSafeInteger bounds an integer attribute to what every language reads
 // exactly.
 const maxSafeInteger = 1<<53 - 1
@@ -366,13 +358,8 @@ func AllowedURL(s string, link bool) bool {
 	if !found || rest == "" {
 		return false
 	}
-	switch lowerASCII(scheme) {
-	case "http", "https":
-		return true
-	case "mailto":
-		return link
-	}
-	return false
+	scheme = lowerASCII(scheme)
+	return slices.Contains(urlSchemes, scheme) || (link && slices.Contains(linkOnlySchemes, scheme))
 }
 
 // lowerASCII leaves every other letter alone: strings.ToLower makes a k of
@@ -385,69 +372,6 @@ func lowerASCII(s string) string {
 		return r
 	}, s)
 }
-
-var (
-	idRule   = attrRule{check: text(1, 64)}
-	rowAttrs = map[string]attrRule{
-		"table": {required: true, check: text(1, 255)},
-		"key":   {required: true, check: text(1, 255)},
-	}
-	blockRules = map[string]nodeRule{
-		"paragraph":      {content: holdsInline},
-		"heading":        {content: holdsInline, attrs: map[string]attrRule{"level": {check: integer(1, 6)}}},
-		"codeBlock":      {content: holdsCode, attrs: map[string]attrRule{"language": {check: text(0, 64)}}},
-		"blockquote":     {content: holdsBlocks},
-		"callout":        {content: holdsBlocks, attrs: map[string]attrRule{"icon": {check: text(0, 64)}}},
-		"toggle":         {content: holdsBlocks, attrs: map[string]attrRule{"open": {check: boolean}}},
-		"bulletList":     {content: holdsListItem},
-		"orderedList":    {content: holdsListItem, attrs: map[string]attrRule{"start": {check: integer(-maxSafeInteger, maxSafeInteger)}}},
-		"taskList":       {content: holdsTaskItem},
-		"listItem":       {content: holdsBlocks},
-		"taskItem":       {content: holdsBlocks, attrs: map[string]attrRule{"checked": {check: boolean}}},
-		"horizontalRule": {},
-		"image": {attrs: map[string]attrRule{
-			"src":        {check: url(false)},
-			"attachment": {check: text(1, 255)},
-			"alt":        {check: text(0, 1000)},
-			"title":      {check: text(0, 1000)},
-		}},
-		"file": {attrs: map[string]attrRule{
-			"attachment": {required: true, check: text(1, 255)},
-			"name":       {check: text(0, 255)},
-		}},
-		"columns":     {content: holdsColumn},
-		"column":      {content: holdsBlocks, attrs: map[string]attrRule{"width": {check: integer(1, 100)}}},
-		"table":       {content: holdsTable, attrs: map[string]attrRule{"headerRow": {check: boolean}, "headerColumn": {check: boolean}}},
-		"tableColumn": {attrs: map[string]attrRule{"align": {check: oneOf("left", "center", "right")}, "width": {check: integer(1, 10000)}}},
-		"tableRow":    {content: holdsTableCell},
-		"tableCell":   {content: holdsInline},
-	}
-	// partOf are the blocks that stand only in a parent of their own, each
-	// by the content that holds it.
-	partOf = map[string]holds{
-		"listItem":    holdsListItem,
-		"taskItem":    holdsTaskItem,
-		"column":      holdsColumn,
-		"tableColumn": holdsTable,
-		"tableRow":    holdsTable,
-		"tableCell":   holdsTableCell,
-	}
-	inlineRules = map[string]nodeRule{
-		"text":      {},
-		"hardBreak": {},
-		"mention":   {attrs: rowAttrs},
-	}
-	markRules = map[string]map[string]attrRule{
-		"bold":      nil,
-		"italic":    nil,
-		"underline": nil,
-		"strike":    nil,
-		"code":      nil,
-		"link":      {"href": {required: true, check: url(true)}, "title": {check: text(0, 1000)}},
-		"rowLink":   rowAttrs,
-		"comment":   {"thread": {required: true, check: text(1, 64)}},
-	}
-)
 
 type checker struct {
 	custom   map[string]nodeRule
@@ -531,7 +455,7 @@ func CheckValue(value any, spec *Spec) []Problem {
 	case nil:
 	case map[string]any:
 		c.members(attrs, "/attrs", "version")
-		if version := attrs["version"]; version != nil && version != float64(1) {
+		if version := attrs["version"]; version != nil && version != float64(documentVersion) {
 			c.report("/attrs/version", UnknownVersion)
 		}
 	default:

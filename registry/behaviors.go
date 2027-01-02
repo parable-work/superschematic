@@ -13,6 +13,7 @@ import (
 
 	validator "github.com/santhosh-tekuri/jsonschema/v6"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -1293,29 +1294,21 @@ func (b Behavior) ValidateConfig(config json.RawMessage) error {
 	return validateOptionalObject(b.config, config, "behavior "+b.Name, "config")
 }
 
+// ValidateUse checks ref against this declaration and prepares a read-only
+// view for verification and generation. The config bytes stay authoritative.
+func (b Behavior) ValidateUse(ref *ir.BehaviorRef) error {
+	if b.Name != ref.Name {
+		return b.ValidateConfig(ref.Config)
+	}
+	return behaviorconfig.Prepare(ref, b.config)
+}
+
 // validateOptionalObject checks raw, the config of a behavior or the
 // settings of a bundle (what, owner's), against schema. Absent, raw is
 // checked as {}; with no schema, only {} passes. owner and what name the
 // value in each error.
 func validateOptionalObject(schema *validator.Schema, raw json.RawMessage, owner, what string) error {
-	instance := any(map[string]any{})
-	if len(raw) > 0 {
-		decoded, err := validator.UnmarshalJSON(bytes.NewReader(raw))
-		if err != nil {
-			return fmt.Errorf("%s %s: %w", owner, what, err)
-		}
-		instance = decoded
-	}
-	if schema == nil {
-		if m, ok := instance.(map[string]any); ok && len(m) == 0 {
-			return nil
-		}
-		return fmt.Errorf("%s takes no %s", owner, what)
-	}
-	if err := schema.Validate(instance); err != nil {
-		return fmt.Errorf("%s %s: %w", owner, what, err)
-	}
-	return nil
+	return behaviorconfig.Validate(schema, raw, owner, what)
 }
 
 // behaviorDecorator is @behavior(name, config?) from @superschematic/schema,
@@ -1360,7 +1353,7 @@ func behaviorDecorator(lookup func(string) (Behavior, bool), names func() []stri
 			if err := ir.CanonicalizeBehaviors(refs); err != nil {
 				return err
 			}
-			if err := behavior.ValidateConfig(refs[0].Config); err != nil {
+			if err := behavior.ValidateUse(&refs[0]); err != nil {
 				if len(args) == 2 {
 					return ArgErrorf(1, "type %s: %s", n.Type.Name, err)
 				}

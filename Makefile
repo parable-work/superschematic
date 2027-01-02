@@ -152,6 +152,7 @@ go-goldens: schema-file-types behavior-config-types
 # catalog differs.
 catalog-check:
 	go run ./internal/tools/scalarcatalog -check
+	go run ./internal/tools/richtextvocab -check
 
 # The schema-file JSON Schema and TypeScript types in ir/typescript are
 # written from the IR structs. CI fails when a committed file differs.

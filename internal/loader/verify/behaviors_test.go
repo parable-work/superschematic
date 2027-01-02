@@ -57,6 +57,42 @@ func stock(config string) ir.BehaviorRef {
 	return ir.BehaviorRef{Name: "Pallet", Config: json.RawMessage(config)}
 }
 
+// The loader checks before expanding owned fields and again in Run.
+// Both passes, as well as a by-value reference, share the prepared use.
+func TestBehaviorConfigAcrossVerificationPasses(t *testing.T) {
+	reg := behaviorRegistry(t)
+	in := Input{Registry: reg}
+	schema := behaviorSchema(stock(`{"aisles":2}`))
+	if err := CheckBehaviors(schema, in).Err(); err != nil {
+		t.Fatal(err)
+	}
+	td := schema.Types["Item"]
+	view := td.TypeBehaviors()[0].CachedConfig()
+	if view == nil {
+		t.Fatal("missing prepared config")
+	}
+	if err := Run(schema, in).Err(); err != nil {
+		t.Fatal(err)
+	}
+	ref := &td.Behaviors[0]
+	if ref.CachedConfig() != view {
+		t.Fatal("Run replaced a previously checked config")
+	}
+
+	ref.Config[len(ref.Config)-2] = '0'
+	behavior, _ := reg.Behavior(ref.Name)
+	want := behavior.ValidateConfig(ref.Config)
+	if want == nil {
+		t.Fatal("invalid config accepted")
+	}
+	for range 2 {
+		errs := CheckBehaviors(schema, in).Errors
+		if len(errs) != 1 || errs[0].Msg != "type Item: "+want.Error() {
+			t.Fatalf("diagnostics: %v; want one error with %q", errs, want)
+		}
+	}
+}
+
 func TestBehaviorsVerify(t *testing.T) {
 	reg := behaviorRegistry(t)
 	for _, test := range []struct {

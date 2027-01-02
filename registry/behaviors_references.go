@@ -8,6 +8,9 @@ import (
 	"slices"
 	"sort"
 	"strings"
+
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // BehaviorReference is a member of a behavior's config that names
@@ -223,11 +226,16 @@ func (d BehaviorDeclaration) StatesPermissions() bool {
 // managePermission|permission, its config's permission when it names no
 // managePermission).
 func OperationPermissions(op BehaviorOperation, config json.RawMessage) []string {
-	if len(op.Permissions) == 0 || len(config) == 0 {
+	return OperationPermissionsFor(op, ir.BehaviorRef{Config: config})
+}
+
+// OperationPermissionsFor is OperationPermissions for a use in the IR.
+func OperationPermissionsFor(op BehaviorOperation, ref ir.BehaviorRef) []string {
+	if len(op.Permissions) == 0 || len(ref.Config) == 0 {
 		return nil
 	}
-	var decoded any
-	if json.Unmarshal(config, &decoded) != nil {
+	decoded, err := behaviorconfig.Value(ref)
+	if err != nil {
 		return nil
 	}
 	var out []string

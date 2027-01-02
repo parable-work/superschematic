@@ -7,7 +7,7 @@
 import { DOMParser, DOMSerializer, Fragment, type Node as ProseNode, type Schema } from 'prosemirror-model';
 
 import { blankCell, columnCount, inlineOf, joinLines } from './grid.js';
-import { ID_ATTRIBUTE, MOST_COLUMNS } from './spec.js';
+import { ID_ATTRIBUTE, MOST_COLUMNS, validId } from './spec.js';
 
 /** The attributes of a table's element that say it is one of ours. */
 export const HEADER_ROW = 'data-header-row';
@@ -56,7 +56,7 @@ function alignOf(cell: HTMLElement): string | undefined {
 
 const idIn = (dom: Element | null | undefined): { id?: string } => {
   const id = dom?.getAttribute(ID_ATTRIBUTE);
-  return id && id.length <= 64 ? { id } : {};
+  return id && validId(id) ? { id } : {};
 };
 
 const idOf = (node: ProseNode): Record<string, string> => (typeof node.attrs['id'] === 'string' ? { [ID_ATTRIBUTE]: node.attrs['id'] } : {});

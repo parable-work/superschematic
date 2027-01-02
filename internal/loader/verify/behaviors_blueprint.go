@@ -1,31 +1,17 @@
 package verify
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
 // blueprintBehavior is the name of the core's Blueprint (D149).
 const blueprintBehavior = "Blueprint"
-
-// blueprintStep is one step of a Blueprint template as the build reads it.
-type blueprintStep struct {
-	After []string                   `json:"after"`
-	When  *blueprintWhen             `json:"when"`
-	Data  map[string]json.RawMessage `json:"data"`
-}
-
-// blueprintWhen is a step's when as the build reads it.
-type blueprintWhen struct {
-	Field    string          `json:"field"`
-	Includes json.RawMessage `json:"includes"`
-}
 
 // checkBlueprintConfig holds the config of a Blueprint use the table td
 // implements to the tables of its database (D149), in the engine's words
@@ -45,29 +31,18 @@ type blueprintWhen struct {
 // checkTypeBehaviors and left alone here.
 func (checks *behaviorChecks) checkBlueprintConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 	schema := checks.schema
-	var config struct {
-		Schema     string          `json:"schema"`
-		ParentLink string          `json:"parentLink"`
-		KeyField   string          `json:"keyField"`
-		Steps      json.RawMessage `json:"steps"`
-		From       json.RawMessage `json:"from"`
-		CopyFields []string        `json:"copyFields"`
-		CopyLinks  []string        `json:"copyLinks"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Blueprint](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	fail := func(format string, args ...any) {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
-	if len(config.From) > 0 {
+	if config.From != nil {
 		fail("from reads its steps from the revision a pinned link records, and a table's relation pins none: a table's Blueprint takes inline steps (D149)")
 		return
 	}
-	keys, steps, err := orderedSteps(config.Steps)
-	if err != nil {
-		return
-	}
+	keys := sortedKeys(config.Steps)
 	at := "schema " + config.Schema
 	child := schema.Types[config.Schema]
 	if child == nil || child.Role != ir.RoleDBTable || child.JsonField {
@@ -113,7 +88,7 @@ func (checks *behaviorChecks) checkBlueprintConfig(td *ir.TypeDef, ref ir.Behavi
 		fail("%s's Constants does not list %s, which each stamp sets and nothing may change after", at, strings.Join(loose, ", "))
 		return
 	}
-	if slices.ContainsFunc(steps, func(step blueprintStep) bool { return len(step.After) > 0 }) {
+	if slices.ContainsFunc(keys, func(key string) bool { return len(config.Steps[key].After) > 0 }) {
 		blockers, composes := dependenciesSchemas(child)
 		if !composes {
 			fail("%s does not compose Dependencies, so a step's after cannot block its child", at)
@@ -130,8 +105,8 @@ func (checks *behaviorChecks) checkBlueprintConfig(td *ir.TypeDef, ref ir.Behavi
 			return
 		}
 	}
-	for i, key := range keys {
-		step := steps[i]
+	for _, key := range keys {
+		step := config.Steps[key]
 		for _, field := range sortedTypeNames(step.Data) {
 			if _, ok := childFields[field]; !ok {
 				fail("step %s: data sets %s, which is not a field of %s", key, field, config.Schema)
@@ -159,30 +134,6 @@ func (checks *behaviorChecks) checkBlueprintConfig(td *ir.TypeDef, ref ir.Behavi
 			return
 		}
 	}
-}
-
-// orderedSteps reads a template's steps in the order it writes them.
-func orderedSteps(raw json.RawMessage) ([]string, []blueprintStep, error) {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if _, err := dec.Token(); err != nil {
-		return nil, nil, err
-	}
-	var keys []string
-	var steps []blueprintStep
-	for dec.More() {
-		token, err := dec.Token()
-		if err != nil {
-			return nil, nil, err
-		}
-		key, _ := token.(string)
-		var step blueprintStep
-		if err := dec.Decode(&step); err != nil {
-			return nil, nil, err
-		}
-		keys = append(keys, key)
-		steps = append(steps, step)
-	}
-	return keys, steps, nil
 }
 
 // blueprintKey is why the child table's key is not one a stamp draws, or
@@ -221,10 +172,7 @@ func childConstants(td *ir.TypeDef) ([]string, bool) {
 		if use.Name != constantsBehavior {
 			continue
 		}
-		var config struct {
-			Fields []string `json:"fields"`
-		}
-		_ = json.Unmarshal(use.Config, &config)
+		config, _ := behaviorconfig.Read[behaviorconfig.Constants](use)
 		return config.Fields, true
 	}
 	return nil, false
@@ -238,12 +186,7 @@ func dependenciesSchemas(td *ir.TypeDef) ([]string, bool) {
 		if use.Name != dependenciesBehavior {
 			continue
 		}
-		var config struct {
-			Schemas []string `json:"schemas"`
-		}
-		if len(use.Config) > 0 {
-			_ = json.Unmarshal(use.Config, &config)
-		}
+		config, _ := behaviorconfig.Read[behaviorconfig.Dependencies](use)
 		if len(config.Schemas) == 0 {
 			return []string{td.Name}, true
 		}

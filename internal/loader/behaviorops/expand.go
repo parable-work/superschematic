@@ -40,6 +40,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/behaviortypes"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
@@ -133,10 +134,11 @@ func words(name string) string {
 // declaration says (registry.BehaviorDeclaration.StatesPermissions, D103's
 // step 5) lists its own (registry.OperationPermissions).
 func ConfigPermissions(config []byte) []string {
-	if len(config) == 0 {
-		return nil
-	}
-	decoded, err := behaviortypes.DecodeSchema(config)
+	return configPermissions(ir.BehaviorRef{Config: config})
+}
+
+func configPermissions(ref ir.BehaviorRef) []string {
+	decoded, err := behaviorconfig.Value(ref)
 	if err != nil {
 		return nil
 	}
@@ -303,7 +305,7 @@ func (planner *Planner) PlanSet(set *ir.OperationSet) (*Plan, error) {
 		}
 		use := behaviorlayout.UseMember(ref)
 		base := Base(td.Name, use)
-		narrowed, err := behaviortypes.Narrow(declaration, ref.Config, behaviortypes.Target{
+		narrowed, err := behaviortypes.NarrowFor(declaration, ref, behaviortypes.Target{
 			Schema: db.Name, Base: base, Document: db, Instance: td, SpecFields: planner.models.SpecFields,
 		})
 		if err != nil {
@@ -325,7 +327,7 @@ func (planner *Planner) PlanSet(set *ir.OperationSet) (*Plan, error) {
 		}
 		// The permissions the config names, under members that say so and
 		// those its narrowing reads (Seats' take and assign, D104).
-		permissions := ConfigPermissions(ref.Config)
+		permissions := configPermissions(ref)
 		for _, permission := range narrowed.Permissions {
 			if !slices.Contains(permissions, permission) {
 				permissions = append(permissions, permission)
@@ -343,7 +345,7 @@ func (planner *Planner) PlanSet(set *ir.OperationSet) (*Plan, error) {
 			}
 			checks := permissions
 			if states {
-				checks = registry.OperationPermissions(op, ref.Config)
+				checks = registry.OperationPermissionsFor(op, ref)
 			}
 			b.Use, b.Operation = use, op.Name
 			p.Operations = append(p.Operations, b.operationOf(set, db, td, key, ref, op, narrowed, checks, policy))

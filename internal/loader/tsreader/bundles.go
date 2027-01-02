@@ -241,7 +241,7 @@ func (w *walker) bundlePart(class, bundle string, base ir.BehaviorRef, node *ast
 		return ir.BehaviorRef{}, errorAtNode(node, "%s: %v", where, err)
 	}
 	behavior, _ := w.reg.Behavior(base.Name)
-	if err := behavior.ValidateConfig(refs[0].Config); err != nil {
+	if err := behavior.ValidateUse(&refs[0]); err != nil {
 		return ir.BehaviorRef{}, errorAtNode(node, "type %s: bundle %s part %s: %s", class, bundle, what, err)
 	}
 	return refs[0], nil

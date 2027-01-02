@@ -18,6 +18,9 @@ publish.workspace = true
 # pure-Rust one, takes no block of a caller's. It is the tests' oracle for
 # the Markdown the two share.
 [dependencies]
+# Shared document validation and derived values. The schema runtime
+# remains standalone for generated types that do not use the engine.
+superschematic-schema-runtime = { path = "../../../schema/rust" }
 loro = { version = "1.20.0", default-features = false }
 # The engine's JSON features (D58): a number keeps its text, an object its
 # members' order.

@@ -1,11 +1,11 @@
 package sqlgen
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -79,15 +79,6 @@ type TargetChangeTrigger struct {
 // select.
 const hearerRow = "h"
 
-// relativeConfig is the part of a Recurrence config the trigger reads.
-type relativeConfig struct {
-	Relative *struct {
-		Via   string `json:"via"`
-		Type  string `json:"type"`
-		Field string `json:"field"`
-	} `json:"relative"`
-}
-
 // buildTargetChangeTriggers builds the target trigger of each table that
 // implements Recurrence with a relative config whose target is a table of
 // the schema and that has a change queue, sorted by target and recurring
@@ -110,8 +101,8 @@ func buildTargetChangeTriggers(tableTypes []*ir.TypeDef, tables []Table, changes
 			if ref.Name != "Recurrence" || len(ref.Config) == 0 {
 				continue
 			}
-			var config relativeConfig
-			if json.Unmarshal(ref.Config, &config) != nil || config.Relative == nil {
+			config, read := behaviorconfig.Read[behaviorconfig.Recurrence](ref)
+			if !read || config.Relative == nil {
 				continue
 			}
 			rel := config.Relative

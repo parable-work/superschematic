@@ -1,27 +1,15 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
 // paymentsBehavior is the core's Payments on a table (D70, D103's step 4).
 const paymentsBehavior = "Payments"
-
-// paymentsRefundOf is the part of a Payments config the build reads of a
-// refund table: the relation to what it refunds and the adapter's
-// permission.
-type paymentsRefundOf struct {
-	RefundOf *struct {
-		Link string `json:"link"`
-	} `json:"refundOf"`
-	Record *struct {
-		Permission string `json:"permission"`
-	} `json:"record"`
-}
 
 // checkPaymentsConfig holds the config of a Payments use the table td
 // implements to the tables of its database (D70, D103's step 4), the
@@ -37,19 +25,21 @@ type paymentsRefundOf struct {
 // states, the fields). A config the configSchema refuses is reported by
 // checkTypeBehaviors and left alone here.
 func checkPaymentsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	if why := holdsPlace(td, ref); why != "" {
-		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+	config, ok := behaviorconfig.Read[behaviorconfig.Payments](ref)
+	if !ok {
 		return
 	}
-	var config paymentsRefundOf
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil || config.RefundOf == nil {
+	if behaviorconfig.OrZero(config.Amount.Holds) {
+		if why := holdsPlace(td, ref); why != "" {
+			r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
+			return
+		}
+	}
+	if config.RefundOf == nil {
 		return
 	}
 	link := config.RefundOf.Link
-	record := ""
-	if config.Record != nil {
-		record = config.Record.Permission
-	}
+	record := config.Record.Permission
 	if why := refundOfProblem(schema, td, link, record); why != "" {
 		r.errorf(td.Owner, "type %s: behavior %s config: refundOf.link %s%s", td.Name, ref.Name, link, why)
 	}
@@ -61,14 +51,6 @@ func checkPaymentsConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, 
 // refuses it too, at the first command on the table; the build says so
 // before.
 func holdsPlace(td *ir.TypeDef, ref ir.BehaviorRef) string {
-	var config struct {
-		Amount struct {
-			Holds bool `json:"holds"`
-		} `json:"amount"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil || !config.Amount.Holds {
-		return ""
-	}
 	holds, payments := -1, -1
 	for i, use := range td.Behaviors {
 		switch {
@@ -113,14 +95,14 @@ func refundOfProblem(schema *ir.Schema, td *ir.TypeDef, link, record string) str
 	if theirs == nil {
 		return fmt.Sprintf(": %s, which the link points at, does not implement Payments", target.Name)
 	}
-	var config paymentsRefundOf
-	if len(theirs.Config) > 0 && json.Unmarshal(theirs.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Payments](*theirs)
+	if len(theirs.Config) > 0 && !read {
 		return ""
 	}
 	if config.RefundOf != nil {
 		return fmt.Sprintf(": %s, which the link points at, is a refund itself", target.Name)
 	}
-	if config.Record != nil && config.Record.Permission != record {
+	if behaviorconfig.Object(*theirs)["record"] != nil && config.Record.Permission != record {
 		return fmt.Sprintf(": record.permission is %s, and %s's Payments, whose adapter settles this refund's outcome here, records with %s; give both the same", record, target.Name, config.Record.Permission)
 	}
 	return ""

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
-use crate::vocab::{self, AttrRule, Holds, Rule, Spec, MAX_COLUMNS, MAX_DEPTH, MAX_ID, MAX_NODES};
+use super::vocab::{self, AttrRule, Holds, Rule, Spec, MAX_COLUMNS, MAX_DEPTH, MAX_ID, MAX_NODES};
 
 /// What is wrong at a place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,6 +103,7 @@ impl From<Holds> for Place {
 
 struct Checker<'s> {
     spec: &'s Spec,
+    custom: &'s dyn Fn(&str, &str, &Value, &Value) -> bool,
     found: Vec<Problem>,
     ids: BTreeSet<String>,
     nodes: usize,
@@ -114,8 +115,21 @@ struct Checker<'s> {
 /// for each language answer the same, held to it by
 /// `runtime/schema/testdata/richtext/validate.json`.
 pub fn check(value: &Value, spec: &Spec) -> Vec<Problem> {
+    check_with(value, spec, &|_, _, schema, value| {
+        spec.accepts_custom(schema, value)
+    })
+}
+
+// Generated validators precompile attribute patterns. The rules engine
+// instead uses its full JSON Schema validator. Both walk the same nodes.
+pub(crate) fn check_with(
+    value: &Value,
+    spec: &Spec,
+    custom: &dyn Fn(&str, &str, &Value, &Value) -> bool,
+) -> Vec<Problem> {
     let mut checker = Checker {
         spec,
+        custom,
         found: Vec::new(),
         ids: BTreeSet::new(),
         nodes: 0,
@@ -349,9 +363,15 @@ impl Checker<'_> {
             }
             match rule {
                 None => self.add(path, Code::UnknownAttr),
-                Some(rule) if spec.accepts(&rule, value) => {}
-                Some(AttrRule::Standard(attr)) => self.add(path, refused(attr.rule, value)),
-                Some(_) => self.add(path, Code::BadAttr),
+                Some(AttrRule::Standard(attr)) if !attr.rule.accepts(value) => {
+                    self.add(path, refused(attr.rule, value));
+                }
+                Some(AttrRule::Custom { schema, .. })
+                    if !(self.custom)(kind, name, schema, value) =>
+                {
+                    self.add(path, Code::BadAttr);
+                }
+                Some(_) => {}
             }
         }
     }
@@ -432,11 +452,7 @@ fn refused(rule: Rule, value: &Value) -> Code {
 
 /// The attributes of a block as a reader shows them: each one it takes that
 /// keeps its rule; one that breaks it takes its default, or is left out.
-pub(crate) fn shown_attrs(
-    kind: &str,
-    stored: &Map<String, Value>,
-    spec: &Spec,
-) -> Map<String, Value> {
+pub fn shown_attrs(kind: &str, stored: &Map<String, Value>, spec: &Spec) -> Map<String, Value> {
     let mut shown = Map::new();
     for name in spec.attr_names(kind) {
         let (Some(rule), Some(value)) = (spec.attr(kind, name), stored.get(name)) else {

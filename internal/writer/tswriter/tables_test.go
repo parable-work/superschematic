@@ -241,6 +241,26 @@ func TestTablesLowersExtensionBehaviorWithValueField(t *testing.T) {
 		t.Errorf("expected field form rather than implements:\n%s", text)
 	}
 
+	// Open config members and integer literals survive both a hand-built
+	// document and the same document after a check by the registry.
+	ref := &doc.Types["Review"].Behaviors[0]
+	ref.Config = json.RawMessage(`{"max":5,"extra":{"items":[1.25,9007199254740993]}}`)
+	behavior, _ := reg.Behavior(ref.Name)
+	uncached, err := WriteContext(doc, &Context{Registry: reg, Tables: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := behavior.ValidateUse(ref); err != nil {
+		t.Fatal(err)
+	}
+	cached, err := WriteContext(doc, &Context{Registry: reg, Tables: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(cached) != string(uncached) || !strings.Contains(string(cached), "extra: { items: [1.25, 9007199254740993] }") {
+		t.Fatalf("unprepared:\n%s\nprepared:\n%s", uncached, cached)
+	}
+
 	// Without ctx.Registry, CoreValues knows no value field for Rating and
 	// falls back to implements form.
 	withoutReg, err := WriteContext(doc, &Context{Tables: true})

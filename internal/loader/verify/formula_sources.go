@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -131,7 +132,7 @@ func (t sourceTypes) input(td *ir.TypeDef, config formulasConfig, input string) 
 		return out
 	}
 	out.Type, out.Optional = t.field(td, input)
-	if given, ok := config.given[input]; ok && given.Source != nil && !given.Overridable {
+	if given, ok := config.given[input]; ok && given.Source != nil && !behaviorconfig.OrZero(given.Overridable) {
 		out.Optional, out.Formula = false, input
 	}
 	return out
