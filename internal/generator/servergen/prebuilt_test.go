@@ -219,7 +219,8 @@ func TestPinnedRulesPrebuilt(t *testing.T) {
 		t.Errorf("a stale key pins %+v", got)
 	}
 	pin(t, "superscalar_key=\nrules_key="+key+"\nrules_manifest_sha256="+digest+"\n")
-	got := pinnedRulesPrebuilt(checkout)
+	var workspace TypeScriptWorkspace
+	got := workspace.rulesPrebuilt(checkout)
 	if got == nil || got.Key != key || got.ManifestSHA256 != digest {
 		t.Fatalf("pinnedRulesPrebuilt = %+v, want key %s and digest %s", got, key, digest)
 	}
@@ -231,7 +232,11 @@ func TestPinnedRulesPrebuilt(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(checkout, "runtime/engine/rust/rules/src/a/b.rs"), []byte("pub fn edited() {}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := pinnedRulesPrebuilt(checkout); got != nil {
+	if workspace.rulesPrebuilt(checkout) != got {
+		t.Error("recomputed pin within a build")
+	}
+	var next TypeScriptWorkspace
+	if got := next.rulesPrebuilt(checkout); got != nil {
 		t.Errorf("a pin its sources moved past pins %+v", got)
 	}
 	// A file outside every member keys nothing.

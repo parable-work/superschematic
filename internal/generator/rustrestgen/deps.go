@@ -12,6 +12,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/parable-work/superschematic/internal/generator/apideps"
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/naming"
@@ -113,6 +114,22 @@ type DepsInfo struct {
 	Erasure *sqlutil.Erasure
 }
 
+// Core returns the dependencies shared by all server targets. DepsInfo
+// keeps direct fields for callers using keyed struct literals.
+func (d DepsInfo) Core() apideps.Core {
+	return apideps.Core{
+		Database: d.Database, FormulaSource: d.FormulaSource, Calls: d.Calls,
+		Buckets: d.Buckets, MemoryStores: d.MemoryStores, RateLimitStore: d.RateLimitStore,
+	}
+}
+
+// SetCore installs shared dependencies without replacing target wiring.
+func (d *DepsInfo) SetCore(c apideps.Core) {
+	d.Database, d.FormulaSource = c.Database, c.FormulaSource
+	d.Calls, d.Buckets, d.MemoryStores = c.Calls, c.Buckets, c.MemoryStores
+	d.RateLimitStore = c.RateLimitStore
+}
+
 // DatabaseTypesCrateIdent is DatabaseTypesCrate as Rust source spells it.
 func (d DepsInfo) DatabaseTypesCrateIdent() string {
 	return strings.ReplaceAll(d.DatabaseTypesCrate, "-", "_")
@@ -125,87 +142,25 @@ func (d DepsInfo) DatabaseTypesCrateIdent() string {
 const DatabaseTypesModule = "database_types"
 
 // DepsCall is a Rust SDK client in Deps.
-type DepsCall struct {
-	// Service is the called API service.
-	Service string
-
-	// Field is the Deps field that holds the client.
-	Field string
-
-	// Crate is the service's Rust SDK crate, and Path its directory
-	// relative to the API crate's, which Cargo.toml depends on.
-	Crate string
-	Path  string
-
-	// Client is the SDK's struct, which its new builds from a
-	// ClientConfig.
-	Client string
-}
+type DepsCall = apideps.Call
 
 // DepsBucket is a bucket in Deps: an Arc of the HTTP runtime's
 // provider-neutral bucket::Bucket, which the entrypoint opens on the
 // bucket's provider (D54), GCS's through the runtime's gcs feature.
-type DepsBucket struct {
-	// Service is the Bucket service.
-	Service string
-
-	// Field is the Deps field that holds the bucket.
-	Field string
-
-	// ContentAddressed is the Bucket service's contentAddressed (D142):
-	// Deps then holds the runtime's bucket::ContentBucket over the bucket,
-	// which puts at most MaxBytes.
-	ContentAddressed bool
-	MaxBytes         int64
-}
+type DepsBucket = apideps.Bucket
 
 // DepsMemoryStore is a memory store in Deps (D75): an Arc of the HTTP
 // runtime's memorystore::MemoryStore, which the entrypoint opens once, on
 // Redis through the runtime's memorystore-redis feature, or disabled while
 // the store's field is unset.
-type DepsMemoryStore struct {
-	// Service is the MemoryStore service.
-	Service string
-
-	// Field is the Deps field that holds the store.
-	Field string
-
-	// Definitions is the crate of the store's Rust definitions, which the
-	// implementation's crate depends on to name a channel or a key, and
-	// DefinitionsPath its directory relative to the API crate's; both are
-	// empty when the store's outputs write none.
-	Definitions     string
-	DefinitionsPath string
-}
-
-// CrateIdent is the SDK crate as Rust source spells it.
-func (c DepsCall) CrateIdent() string {
-	return strings.ReplaceAll(c.Crate, "-", "_")
-}
+type DepsMemoryStore = apideps.MemoryStore
 
 // depsFields are the fields every Deps may hold beside its clients.
 var depsFields = []string{"config", "db", "engine", "span"}
 
 // JobInfo is a job of the API (D52, D65): a method of the generated Jobs
 // trait, which a job's entrypoint calls once per run.
-type JobInfo struct {
-	// Name is the job's @job class, and Method the Jobs method that runs
-	// it, the class in snake case.
-	Name   string
-	Method string
-
-	// Schedule is the decorator's five-field cron, empty for a job that
-	// runs only on demand, and TimeZone the zone it is read in, empty for
-	// UTC.
-	Schedule string
-	TimeZone string
-
-	// TimeoutSeconds bounds one run: the decorator's timeout, or
-	// ir.DefaultJobTimeoutSeconds. Retries is how many times a failed run
-	// is run again.
-	TimeoutSeconds int
-	Retries        int
-}
+type JobInfo = apideps.Job
 
 // WorkerInfo is a worker of the API (D53, D65): a method of the generated
 // Workers trait, which handles one message of its queue.
@@ -290,8 +245,9 @@ func (w WorkerInfo) CallerFunc() string {
 
 // jobsOf reads the API's jobs, sorted by name.
 func jobsOf(schema *ir.Schema) ([]JobInfo, error) {
-	var jobs []JobInfo
-	for _, job := range apigen.SortedJobs(schema) {
+	sorted := apigen.SortedJobs(schema)
+	jobs := apigen.JobsFor(sorted, func(name string) string { return rustutil.Identifier(name, "run") })
+	for i, job := range sorted {
 		timeout := ir.DefaultJobTimeoutSeconds
 		if job.Timeout != "" {
 			seconds, err := registry.TimeoutSeconds(job.Timeout)
@@ -300,14 +256,9 @@ func jobsOf(schema *ir.Schema) ([]JobInfo, error) {
 			}
 			timeout = seconds
 		}
-		jobs = append(jobs, JobInfo{
-			Name:           job.Name,
-			Method:         rustutil.Identifier(job.Name, "run"),
-			Schedule:       job.Schedule,
-			TimeZone:       job.TimeZone,
-			TimeoutSeconds: timeout,
-			Retries:        job.Retries,
-		})
+		jobs[i].TimeZone = job.TimeZone
+		jobs[i].TimeoutSeconds = timeout
+		jobs[i].Retries = job.Retries
 	}
 	return jobs, nil
 }
@@ -322,17 +273,13 @@ func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) (workers, behavior
 		if err := registry.CheckWorker(w); err != nil {
 			return nil, nil, fmt.Errorf("rustrestgen: worker %s: %w", w.Name, err)
 		}
+		base := apigen.WorkerOf(schema, deps, w, rustutil.Identifier(w.Name, "handle"))
 		info := WorkerInfo{
-			Name:         w.Name,
-			Method:       rustutil.Identifier(w.Name, "handle"),
-			Queue:        w.Queue,
-			QueueConst:   rustgen.QueueConst(w.Queue),
-			Concurrency:  registry.WorkerConcurrency(w),
-			GraceSeconds: registry.WorkerGraceSeconds(w),
+			Name: base.Name, Method: base.Method, Queue: base.Queue,
+			Concurrency: base.Concurrency, Behavior: base.Behavior,
+			QueueConst: rustgen.QueueConst(w.Queue), GraceSeconds: registry.WorkerGraceSeconds(w),
 		}
 		if b := w.BehaviorWorker; b != nil {
-			info.Method = ""
-			info.Behavior = apigen.BehaviorWorkerOf(schema, deps, w)
 			if info.Behavior == nil || len(info.Behavior.Queues) == 0 {
 				return nil, nil, fmt.Errorf("rustrestgen: @behaviorWorker %s runs %s's behaviors (D103), and the loader gave it no queue: load the schema with its verification, which adds %s's deadline, change and event queues", w.Name, b.Type, b.Type)
 			}
@@ -495,27 +442,8 @@ func (o *APIOutput) DependencyFeatures(name string) string {
 // a client or a bucket whose field would take the name of another of its
 // fields.
 func (o *APIOutput) SetDeps(deps DepsInfo) error {
-	seen := map[string]string{}
-	for _, name := range depsFields {
-		seen[name] = "Deps." + name
-	}
-	for _, call := range deps.Calls {
-		if prev, clash := seen[call.Field]; clash {
-			return fmt.Errorf("rustrestgen: %s calls %s, whose client would be Deps.%s, the field of %s", o.SchemaName, call.Service, call.Field, prev)
-		}
-		seen[call.Field] = call.Service
-	}
-	for _, b := range deps.Buckets {
-		if prev, clash := seen[b.Field]; clash {
-			return fmt.Errorf("rustrestgen: %s lists bucket %s, which would be Deps.%s, the field of %s", o.SchemaName, b.Service, b.Field, prev)
-		}
-		seen[b.Field] = b.Service
-	}
-	for _, m := range deps.MemoryStores {
-		if prev, clash := seen[m.Field]; clash {
-			return fmt.Errorf("rustrestgen: %s lists memory store %s, which would be Deps.%s, the field of %s", o.SchemaName, m.Service, m.Field, prev)
-		}
-		seen[m.Field] = m.Service
+	if _, err := deps.Core().CheckFields("rustrestgen", o.SchemaName, "field", depsFields); err != nil {
+		return err
 	}
 	if err := o.setWiring(&deps); err != nil {
 		return err
@@ -577,10 +505,6 @@ func (o *APIOutput) SetDeps(deps DepsInfo) error {
 		return err
 	}
 	if err := o.checkTriageDeps(); err != nil {
-		o.Deps = nil
-		return err
-	}
-	if err := o.checkFileProcessingDeps(); err != nil {
 		o.Deps = nil
 		return err
 	}
