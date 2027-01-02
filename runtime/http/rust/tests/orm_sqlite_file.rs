@@ -3,9 +3,12 @@
 //! with a tokio runtime and without one.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use superschematic_http_runtime::orm::sqlite::{rusqlite, Database};
+use superschematic_http_runtime::orm::store::StoreClient;
 use superschematic_http_runtime::orm::Error;
+use superschematic_http_runtime::queue::QueueDefinition;
 
 fn file() -> (tempdir::Dir, Arc<Database>) {
     let dir = tempdir::Dir::new();
@@ -225,4 +228,91 @@ async fn count_elsewhere(database: &Arc<Database>) -> i64 {
         .await
         .expect("the read")
         .expect("read")
+}
+
+/// With one async thread the task holding the writer can only commit if
+/// another task waiting to enqueue gives that thread back.
+#[tokio::test(flavor = "current_thread")]
+async fn an_auto_enqueue_waits_without_parking_the_worker() {
+    let (_dir, database) = file();
+    let client = StoreClient::Sqlite(Arc::clone(&database));
+    client
+        .db()
+        .batch_execute(include_str!("testdata/queue/create_sqlite.sql"))
+        .await
+        .unwrap();
+    let held = database.begin_async().await.unwrap();
+    held.with(|connection| insert(connection, "first")).unwrap();
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let other = tokio::spawn(async move {
+        let queue = QueueDefinition::parse(include_str!("testdata/queue/ping.json")).unwrap();
+        started.send(()).unwrap();
+        client
+            .db()
+            .enqueue(&queue, &serde_json::json!({}), Duration::ZERO)
+            .await
+    });
+    waiting.await.unwrap();
+    assert!(
+        !other.is_finished(),
+        "the enqueue must wait for the transaction"
+    );
+    held.commit().unwrap();
+    other.await.unwrap().unwrap();
+    assert_eq!(database.read(count).unwrap(), 1);
+    let enqueued: i64 = database
+        .connect()
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM ping_queue", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(enqueued, 1);
+}
+
+#[tokio::test]
+async fn auto_writes_use_a_savepoint_in_the_current_transaction() {
+    let (_dir, database) = file();
+    let client = StoreClient::Sqlite(Arc::clone(&database));
+    let held = database.begin_async().await.unwrap();
+    client
+        .db()
+        .batch_execute("INSERT INTO note(body) VALUES ('first')")
+        .await
+        .unwrap();
+    assert!(client
+        .db()
+        .batch_execute(
+            "INSERT INTO note(body) VALUES ('second'); INSERT INTO note(body) VALUES (NULL)"
+        )
+        .await
+        .is_err());
+    assert_eq!(database.read(count).unwrap(), 1);
+    assert_eq!(count_elsewhere(&database).await, 0);
+    drop(held);
+    assert_eq!(database.read(count).unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_cancelled_or_timed_out_auto_write_leaves_no_work_behind() {
+    let (_dir, database) = file();
+    let client = StoreClient::Sqlite(Arc::clone(&database));
+    let held = database.begin_async().await.unwrap();
+    // The first future is dropped while waiting. Let the second run up
+    // against the file's own busy timeout, using the paused tokio clock.
+    let other = tokio::spawn(async move {
+        let write = || {
+            client
+                .db()
+                .batch_execute("INSERT INTO note(body) VALUES ('pending')")
+        };
+        assert!(tokio::time::timeout(Duration::from_millis(1), write())
+            .await
+            .is_err());
+        write().await
+    });
+    assert!(matches!(other.await.unwrap(), Err(Error::Busy(_))));
+    held.commit().unwrap();
+    database
+        .write(|connection| insert(connection, "after"))
+        .unwrap();
+    assert_eq!(database.read(count).unwrap(), 1);
 }

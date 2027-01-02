@@ -39,6 +39,7 @@
 //! [`Store`](super::store::Store). Rust has no ambient caller (D181), so
 //! a read as a principal opens the repositories for it (`with_access`).
 
+use crate::orm::values::{at_text, eq, key, many, none, obj, opt, string};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
@@ -59,9 +60,7 @@ use super::parties::{
 use super::postgres::deadpool_postgres;
 use super::rowfeatures::{Attachment, BeginFile, FileOnto, FileRef, RowRef};
 use super::store::{in_task_tenant, Db, PartQueue, PgClient, Store, StoreRepositories};
-use super::{
-    rfc3339_millis, AccessCaller, Definition, Error, FindOptions, OrderBy, Values, WriteOptions,
-};
+use super::{AccessCaller, Definition, Error, FindOptions, OrderBy, Values};
 use crate::access::ActiveGrantsFilter;
 use crate::auth::{covers, Principal};
 use crate::bucket::{Body, Bucket, PutOptions};
@@ -463,57 +462,11 @@ fn is_code(text: &str) -> bool {
     (4..=12).contains(&text.len()) && text.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-fn obj(value: Value) -> Values {
-    match value {
-        Value::Object(map) => map,
-        _ => Values::new(),
-    }
-}
-
-fn eq(value: impl Into<Value>) -> Value {
-    json!({ "eq": value.into() })
-}
-
-fn string(row: &Values, member: &str) -> String {
-    match row.get(member) {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
-
-fn opt(row: &Values, member: &str) -> Option<String> {
-    row.get(member)
-        .filter(|value| !value.is_null())
-        .map(|_| string(row, member))
-        .filter(|text| !text.is_empty())
-}
-
-fn at_text(time: SystemTime) -> Value {
-    Value::String(rfc3339_millis(time))
-}
-
-fn many(limit: u32) -> FindOptions {
-    FindOptions {
-        limit: Some(limit),
-        skip_count: true,
-        ..FindOptions::default()
-    }
-}
-
 fn newest(limit: u32, field: &str) -> FindOptions {
     FindOptions {
         order_by: vec![OrderBy::desc(field)],
         ..many(limit)
     }
-}
-
-fn none() -> WriteOptions {
-    WriteOptions::default()
-}
-
-fn key(id: &str) -> Value {
-    Value::String(id.to_owned())
 }
 
 fn hex(bytes: &[u8]) -> String {

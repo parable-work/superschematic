@@ -492,14 +492,9 @@ impl<'a> Plan<'a> {
         Ok(Some(cond))
     }
 
-    fn append_tenant_and(
-        &self,
-        table: &Table,
-        sql: &mut String,
-        args: &mut Vec<Bound>,
-    ) -> Result<(), Error> {
+    fn tenant_and(&self, table: &Table, args: &mut Vec<Bound>) -> Result<Option<String>, Error> {
         let Some(tid) = self.require_tenant_id(table, false)? else {
-            return Ok(());
+            return Ok(None);
         };
         args.push(self.tenant_bound(table, tid));
         let idx = args.len();
@@ -510,7 +505,18 @@ impl<'a> Plan<'a> {
             let ph = self.placeholder(idx)?;
             format!(" AND \"{col}\" = {ph}")
         };
-        sql.push_str(&clause);
+        Ok(Some(clause))
+    }
+
+    fn append_tenant_and(
+        &self,
+        table: &Table,
+        sql: &mut String,
+        args: &mut Vec<Bound>,
+    ) -> Result<(), Error> {
+        if let Some(clause) = self.tenant_and(table, args)? {
+            sql.push_str(&clause);
+        }
         Ok(())
     }
 
@@ -520,17 +526,8 @@ impl<'a> Plan<'a> {
         sql: &mut String,
         args: &mut Vec<Bound>,
     ) -> Result<(), Error> {
-        let Some(tid) = self.require_tenant_id(table, false)? else {
+        let Some(clause) = self.tenant_and(table, args)? else {
             return Ok(());
-        };
-        args.push(self.tenant_bound(table, tid));
-        let idx = args.len();
-        let clause = if !table.statements.tenant_and.is_empty() {
-            fill(&table.statements.tenant_and, &[&idx])?
-        } else {
-            let col = table.tenant_column_name();
-            let ph = self.placeholder(idx)?;
-            format!(" AND \"{col}\" = {ph}")
         };
         if let Some(prefix) = sql.strip_suffix(')') {
             let mut updated = String::with_capacity(sql.len() + clause.len());

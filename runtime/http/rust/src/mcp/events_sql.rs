@@ -323,9 +323,7 @@ fn internal(operation: &str, err: impl std::fmt::Display) -> EventError {
     }
 }
 
-pub(super) fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
+pub(super) use crate::sql_text::quote_identifier as quote;
 
 /// The tenant the task runs as, by its id (#923).
 pub(super) fn current_tenant_id() -> Option<String> {

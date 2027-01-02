@@ -13,9 +13,9 @@
 //! do, with the same members: on Postgres they are the Postgres
 //! repositories; on SQLite each statement runs on the held write's
 //! connection, or for a client outside a transaction a read on a reading
-//! connection and a write in a held write of its own. A SQLite statement
-//! never waits, so a task holds the file's write lock only as long as its
-//! statements and the callbacks it runs between them take.
+//! connection and a write in a held write of its own. Both kinds of write
+//! wait for the file's writer asynchronously on tokio. Statements run on
+//! that connection without yielding it between statements.
 //!
 //! `C` is the Postgres client a [`Db`] is over: a pool's connection, a
 //! transaction, or the caller's own; on SQLite it is [`PoolClient`] or
@@ -526,20 +526,35 @@ pub enum LiteDb<'c> {
 
 #[cfg(feature = "sqlite")]
 impl LiteDb<'_> {
-    /// Runs `work` where the statements run: a write's on the writing
-    /// connection, in a transaction of its own outside a held write. A
-    /// SQLite statement never waits, so it runs at once; a write outside a
-    /// held write waits its turn for the writing connection, up to the
-    /// file's busy timeout.
-    fn run<T, E: From<Error>>(
+    fn read<T, E: From<Error>>(
         self,
-        write: bool,
         work: impl FnOnce(&Connection) -> Result<T, E>,
     ) -> Result<T, E> {
         match self {
-            LiteDb::Auto(database) if write => database.write(work),
             LiteDb::Auto(database) => database.read(work),
             LiteDb::Held(held) => held.with(work),
+        }
+    }
+
+    /// Wait for the writer without parking the async worker that may need
+    /// to finish another task's transaction. A client of the holding task
+    /// itself gets a savepoint, and a failed statement drops it uncommitted.
+    async fn write<T, E: From<Error>>(
+        self,
+        work: impl FnOnce(&Connection) -> Result<T, E>,
+    ) -> Result<T, E> {
+        match self {
+            LiteDb::Held(held) => held.with(work),
+            // A host polling its own futures has no tokio timer to wait on.
+            LiteDb::Auto(database) if tokio::runtime::Handle::try_current().is_err() => {
+                database.write(work)
+            }
+            LiteDb::Auto(database) => {
+                let held = database.begin_async().await?;
+                let out = held.with(work)?;
+                held.commit()?;
+                Ok(out)
+            }
         }
     }
 }
@@ -591,7 +606,6 @@ impl<'c, C: PgClient> IntoDb<'c> for &'c C {
 
 /// The wall time of `at` in `zone` (an IANA name), its minutes of the day,
 /// its second and its date, by the zone database the runtime bundles.
-#[cfg(feature = "sqlite")]
 pub fn wall_in_zone(at: SystemTime, zone: &str) -> Result<(u32, u32, String), Error> {
     let timestamp = jiff::Timestamp::try_from(at)
         .map_err(|err| Error::Invalid(format!("the time {at:?}: {err}")))?;
@@ -668,7 +682,7 @@ impl<'c, C: PgClient> Db<'c, C> {
                     .collect()
             }
             #[cfg(feature = "sqlite")]
-            Db::Sqlite(lite, _) => lite.run(false, |connection| {
+            Db::Sqlite(lite, _) => lite.read(|connection| {
                 let failed = |err| sqlite::failure("run a query", &err);
                 let mut statement = connection.prepare_cached(sql).map_err(failed)?;
                 let rows = statement
@@ -698,7 +712,7 @@ impl<'c, C: PgClient> Db<'c, C> {
         work: impl FnOnce(&Connection) -> Result<T, E>,
     ) -> Option<Result<T, E>> {
         match self {
-            Db::Sqlite(lite, _) => Some(lite.run(false, work)),
+            Db::Sqlite(lite, _) => Some(lite.read(work)),
             #[cfg(feature = "postgres")]
             Db::Postgres(_) => None,
         }
@@ -708,12 +722,12 @@ impl<'c, C: PgClient> Db<'c, C> {
     /// write's, in its transaction, or the file's writing connection in a
     /// transaction of its own; `None` on Postgres.
     #[cfg(feature = "sqlite")]
-    pub(crate) fn sqlite_write<T, E: From<Error>>(
+    pub(crate) async fn sqlite_write<T, E: From<Error>>(
         self,
         work: impl FnOnce(&Connection) -> Result<T, E>,
     ) -> Option<Result<T, E>> {
         match self {
-            Db::Sqlite(lite, _) => Some(lite.run(true, work)),
+            Db::Sqlite(lite, _) => Some(lite.write(work).await),
             #[cfg(feature = "postgres")]
             Db::Postgres(_) => None,
         }
@@ -732,10 +746,11 @@ impl<'c, C: PgClient> Db<'c, C> {
             Db::Postgres(client) => crate::queue::enqueue_in(client, queue, message, delay).await,
             #[cfg(feature = "sqlite")]
             Db::Sqlite(lite, _) => lite
-                .run(true, |connection| {
+                .write(|connection| {
                     crate::queue::sqlite::enqueue_sqlite_in(connection, queue, message, delay)
                         .map_err(Queued)
                 })
+                .await
                 .map_err(|Queued(err)| err),
         }
     }
@@ -756,12 +771,13 @@ impl<'c, C: PgClient> Db<'c, C> {
             }
             #[cfg(feature = "sqlite")]
             Db::Sqlite(lite, _) => lite
-                .run(true, |connection| {
+                .write(|connection| {
                     crate::queue::sqlite::enqueue_sqlite_in_tenant_delayed(
                         connection, queue, message, delay, tenant,
                     )
                     .map_err(Queued)
                 })
+                .await
                 .map_err(|Queued(err)| err),
         }
     }
@@ -776,11 +792,14 @@ impl<'c, C: PgClient> Db<'c, C> {
                 .await
                 .map_err(|err| postgres::failure(sql, &err)),
             #[cfg(feature = "sqlite")]
-            Db::Sqlite(lite, _) => lite.run(true, |connection| {
-                connection
-                    .execute_batch(sql)
-                    .map_err(|err| sqlite::failure(sql, &err))
-            }),
+            Db::Sqlite(lite, _) => {
+                lite.write(|connection| {
+                    connection
+                        .execute_batch(sql)
+                        .map_err(|err| sqlite::failure(sql, &err))
+                })
+                .await
+            }
         }
     }
 
@@ -794,7 +813,7 @@ impl<'c, C: PgClient> Db<'c, C> {
             #[cfg(feature = "postgres")]
             Db::Postgres(client) => crate::access::active_grants(client, definition, filter).await,
             #[cfg(feature = "sqlite")]
-            Db::Sqlite(lite, _) => lite.run(false, |connection| {
+            Db::Sqlite(lite, _) => lite.read(|connection| {
                 crate::access::sqlite::active_grants(connection, definition, filter)
             }),
         }
@@ -813,7 +832,7 @@ impl<'c, C: PgClient> Db<'c, C> {
                 crate::access::grant_ended(client, definition, grant, now).await
             }
             #[cfg(feature = "sqlite")]
-            Db::Sqlite(lite, _) => lite.run(false, |connection| {
+            Db::Sqlite(lite, _) => lite.read(|connection| {
                 crate::access::sqlite::grant_ended(connection, definition, grant, now)
             }),
         }
@@ -830,38 +849,19 @@ impl<'c, C: PgClient> Db<'c, C> {
             #[cfg(feature = "postgres")]
             Db::Postgres(client) => crate::access::revoke_grant(client, definition, id, at).await,
             #[cfg(feature = "sqlite")]
-            Db::Sqlite(lite, _) => lite.run(true, |connection| {
-                crate::access::sqlite::revoke_grant(connection, definition, id, at)
-            }),
+            Db::Sqlite(lite, _) => {
+                lite.write(|connection| {
+                    crate::access::sqlite::revoke_grant(connection, definition, id, at)
+                })
+                .await
+            }
         }
     }
 
-    /// The wall time of `at` in `zone`: its minutes of the day, its
-    /// second and its date. Postgres reads its own zone database; on
-    /// SQLite the runtime's bundled one does.
+    /// The wall time from the runtime's bundled zone database on either
+    /// dialect. Kept async for callers using the database interface.
     pub async fn wall_of(self, at: SystemTime, zone: &str) -> Result<(u32, u32, String), Error> {
-        match self {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(client) => {
-                let at = super::rfc3339_millis(at);
-                let sql = "SELECT to_char(($1::text)::timestamptz AT TIME ZONE $2::text, 'HH24:MI:SS YYYY-MM-DD')";
-                let row = client
-                    .query_one(sql, &[&at, &zone])
-                    .await
-                    .map_err(|err| postgres::failure(sql, &err))?;
-                let wall: String = row.get(0);
-                let (time, date) = wall.split_once(' ').unwrap_or((&wall, ""));
-                let parts: Vec<u32> = time.split(':').filter_map(|p| p.parse().ok()).collect();
-                let (hour, minute, second) = (
-                    parts.first().copied().unwrap_or(0),
-                    parts.get(1).copied().unwrap_or(0),
-                    parts.get(2).copied().unwrap_or(0),
-                );
-                Ok((hour * 60 + minute, second, date.to_owned()))
-            }
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(..) => wall_in_zone(at, zone),
-        }
+        wall_in_zone(at, zone)
     }
 }
 
@@ -890,19 +890,24 @@ pub struct LiteRepos<'c> {
 
 #[cfg(feature = "sqlite")]
 impl LiteRepos<'_> {
-    fn run<T>(
+    async fn run<T>(
         &self,
         write: bool,
         work: impl FnOnce(&sqlite::Repositories<'_>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        self.db.run(write, |connection| {
+        let run = |connection: &Connection| {
             let mut repositories = sqlite::Repositories::new(connection, self.definition)?
                 .with_session(self.session.clone());
             if let Some(rules) = self.rules {
                 repositories = repositories.with_rules(rules);
             }
             work(&repositories)
-        })
+        };
+        if write {
+            self.db.write(run).await
+        } else {
+            self.db.read(run)
+        }
     }
 }
 
@@ -1115,9 +1120,13 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
                 crate::access::active_grants_as(repositories, filter).await
             }
             #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => repositories.run(false, |r| {
-                crate::access::sqlite::active_grants_as(r, filter)
-            }),
+            Inner::Sqlite(repositories, _) => {
+                repositories
+                    .run(false, |r| {
+                        crate::access::sqlite::active_grants_as(r, filter)
+                    })
+                    .await
+            }
         }
     }
 
@@ -1134,9 +1143,13 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
                 crate::access::grant_ended_as(repositories, grant, now).await
             }
             #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => repositories.run(false, |r| {
-                crate::access::sqlite::grant_ended_as(r, grant, now)
-            }),
+            Inner::Sqlite(repositories, _) => {
+                repositories
+                    .run(false, |r| {
+                        crate::access::sqlite::grant_ended_as(r, grant, now)
+                    })
+                    .await
+            }
         }
     }
 
@@ -1149,7 +1162,9 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
             }
             #[cfg(feature = "sqlite")]
             Inner::Sqlite(repositories, _) => {
-                repositories.run(true, |r| crate::access::sqlite::revoke_grant_as(r, id, at))
+                repositories
+                    .run(true, |r| crate::access::sqlite::revoke_grant_as(r, id, at))
+                    .await
             }
         }
     }
@@ -1162,7 +1177,9 @@ impl<'c, C: PgClient> StoreRepositories<'c, C> {
             Inner::Postgres(repositories) => crate::access::issue_grant(repositories, input).await,
             #[cfg(feature = "sqlite")]
             Inner::Sqlite(repositories, _) => {
-                repositories.run(true, |r| crate::access::sqlite::issue_grant(r, input))
+                repositories
+                    .run(true, |r| crate::access::sqlite::issue_grant(r, input))
+                    .await
             }
         }
     }
@@ -1183,9 +1200,13 @@ impl<C: PgClient> StoreRepositories<'_, C> {
                 super::search_tables::call_search_tool(repositories, principal, args, options).await
             }
             #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => repositories.run(false, |r| {
-                super::search_tables::sqlite::call_search_tool(r, principal, args, options)
-            }),
+            Inner::Sqlite(repositories, _) => {
+                repositories
+                    .run(false, |r| {
+                        super::search_tables::sqlite::call_search_tool(r, principal, args, options)
+                    })
+                    .await
+            }
         }
     }
 }
@@ -1266,7 +1287,9 @@ impl<C: PgCore> StoreReferences<'_, '_, C> {
             Inner::Postgres(repositories) => repositories.references()?.add(from, to, role).await,
             #[cfg(feature = "sqlite")]
             Inner::Sqlite(repositories, _) => {
-                repositories.run(true, |r| r.references()?.add(from, to, role))
+                repositories
+                    .run(true, |r| r.references()?.add(from, to, role))
+                    .await
             }
         }
     }
@@ -1284,7 +1307,9 @@ impl<C: PgCore> StoreReferences<'_, '_, C> {
             }
             #[cfg(feature = "sqlite")]
             Inner::Sqlite(repositories, _) => {
-                repositories.run(false, |r| r.references()?.referenced_by(row, limit))
+                repositories
+                    .run(false, |r| r.references()?.referenced_by(row, limit))
+                    .await
             }
         }
     }
@@ -1295,7 +1320,9 @@ impl<C: PgCore> StoreReferences<'_, '_, C> {
             #[cfg(feature = "postgres")]
             Inner::Postgres(repositories) => repositories.references()?.of(row).await,
             #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => repositories.run(false, |r| r.references()?.of(row)),
+            Inner::Sqlite(repositories, _) => {
+                repositories.run(false, |r| r.references()?.of(row)).await
+            }
         }
     }
 }
@@ -1321,9 +1348,13 @@ impl<C: PgCore> StoreAttachments<'_, '_, C> {
                     .await
             }
             #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => repositories.run(true, |r| {
-                ready(async { r.attachments()?.begin(input, bucket, expires_in).await })
-            }),
+            Inner::Sqlite(repositories, _) => {
+                repositories
+                    .run(true, |r| {
+                        ready(async { r.attachments()?.begin(input, bucket, expires_in).await })
+                    })
+                    .await
+            }
         }
     }
 
@@ -1340,9 +1371,13 @@ impl<C: PgCore> StoreAttachments<'_, '_, C> {
                 repositories.attachments()?.complete(file, bucket).await
             }
             #[cfg(feature = "sqlite")]
-            Inner::Sqlite(repositories, _) => repositories.run(true, |r| {
-                ready(async { r.attachments()?.complete(file, bucket).await })
-            }),
+            Inner::Sqlite(repositories, _) => {
+                repositories
+                    .run(true, |r| {
+                        ready(async { r.attachments()?.complete(file, bucket).await })
+                    })
+                    .await
+            }
         }
     }
 
@@ -1353,7 +1388,9 @@ impl<C: PgCore> StoreAttachments<'_, '_, C> {
             Inner::Postgres(repositories) => repositories.attachments()?.list(row).await,
             #[cfg(feature = "sqlite")]
             Inner::Sqlite(repositories, _) => {
-                repositories.run(false, |r| r.attachments()?.list(row))
+                repositories
+                    .run(false, |r| r.attachments()?.list(row))
+                    .await
             }
         }
     }
@@ -1365,7 +1402,9 @@ impl<C: PgCore> StoreAttachments<'_, '_, C> {
             Inner::Postgres(repositories) => repositories.attachments()?.file(input).await,
             #[cfg(feature = "sqlite")]
             Inner::Sqlite(repositories, _) => {
-                repositories.run(true, |r| r.attachments()?.file(input))
+                repositories
+                    .run(true, |r| r.attachments()?.file(input))
+                    .await
             }
         }
     }
@@ -1389,10 +1428,12 @@ macro_rules! on_table {
             StoreRepository::Postgres($r) => $call.await,
             #[cfg(feature = "sqlite")]
             StoreRepository::Sqlite(repositories, table, _) => {
-                repositories.run($write, |repositories| {
-                    let $r = repositories.table(&table.name)?;
-                    $call
-                })
+                repositories
+                    .run($write, |repositories| {
+                        let $r = repositories.table(&table.name)?;
+                        $call
+                    })
+                    .await
             }
         }
     };
@@ -1805,7 +1846,7 @@ impl crate::auth::Authenticator for StoreGrants {
     }
 }
 
-#[cfg(all(test, feature = "sqlite"))]
+#[cfg(test)]
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 

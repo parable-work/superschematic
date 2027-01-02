@@ -1,21 +1,18 @@
 //! The worker of an API's import queue (#820): each message is a part of an
 //! import, and its prune the queue's and the imports' past their retention.
 
-use std::time::Duration;
-
-use async_trait::async_trait;
 use serde::Deserialize;
 
 use super::Imports;
 use crate::orm::store::PartQueue;
-use crate::queue::{Claim, QueueError, Slot};
-use crate::worker::{run_worker, Options, WorkerQueue};
+use crate::queue::{Claim, QueueError};
+use crate::worker::{run_worker, Options, QueueAdapter};
 use crate::Shutdown;
 
 /// A message of an import's queue.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Part {
+pub(crate) struct Part {
     import_id: String,
     part: f64,
 }
@@ -36,71 +33,35 @@ pub struct ImportQueue {
     imports: Imports,
 }
 
-#[async_trait]
-impl WorkerQueue for ImportQueue {
-    type Message = ClaimedPart;
+impl QueueAdapter for ImportQueue {
+    type Inner = PartQueue<Part>;
+    type Output = ClaimedPart;
 
-    fn name(&self) -> &str {
-        self.queue.name()
+    fn inner(&self) -> &Self::Inner {
+        &self.queue
     }
 
-    fn lease(&self) -> Duration {
-        self.queue.lease()
-    }
-
-    async fn claim(
-        &self,
-        n: usize,
-        lease: Duration,
-    ) -> Result<Vec<Claim<Self::Message>>, QueueError> {
+    fn map_claim(&self, claim: Claim<Part>) -> Claim<Self::Output> {
         let retries = self.queue.definition().retries;
-        let claims = WorkerQueue::claim(&self.queue, n, lease).await?;
-        Ok(claims
-            .into_iter()
-            .map(|claim| Claim {
-                id: claim.id,
-                token: claim.token,
-                attempt: claim.attempt,
-                traceparent: claim.traceparent,
-                tenant_id: claim.tenant_id,
-                message: ClaimedPart {
-                    import_id: claim.message.import_id,
-                    part: claim.message.part,
-                    last: claim.attempt > retries,
-                },
-            })
-            .collect())
+        Claim {
+            id: claim.id,
+            token: claim.token,
+            attempt: claim.attempt,
+            traceparent: claim.traceparent,
+            tenant_id: claim.tenant_id,
+            message: ClaimedPart {
+                import_id: claim.message.import_id,
+                part: claim.message.part,
+                last: claim.attempt > retries,
+            },
+        }
     }
 
-    async fn extend(&self, id: &str, token: &str, lease: Duration) -> Result<(), QueueError> {
-        self.queue.extend(id, token, lease).await
-    }
-
-    async fn complete(&self, id: &str, token: &str) -> Result<(), QueueError> {
-        WorkerQueue::complete(&self.queue, id, token).await
-    }
-
-    async fn fail(&self, id: &str, token: &str, cause: &str) -> Result<bool, QueueError> {
-        WorkerQueue::fail(&self.queue, id, token, cause).await
-    }
-
-    async fn release(&self, id: &str, token: &str) -> Result<(), QueueError> {
-        WorkerQueue::release(&self.queue, id, token).await
-    }
-
-    async fn prune(&self, limit: usize) -> Result<u64, QueueError> {
-        let messages = self.queue.prune(limit).await?;
-        let imports = self.imports.prune(limit).await;
-        let imports = imports.map_err(|err| QueueError::Failed(err.to_string()))?;
-        Ok(messages + imports)
-    }
-
-    async fn slot(&self, slots: usize) -> Result<Option<Slot>, QueueError> {
-        self.queue.slot(slots).await
-    }
-
-    async fn next_due(&self) -> Result<Option<Duration>, QueueError> {
-        self.queue.next_due().await
+    async fn prune_extra(&self, limit: usize) -> Result<u64, QueueError> {
+        self.imports
+            .prune(limit)
+            .await
+            .map_err(|err| QueueError::Failed(err.to_string()))
     }
 }
 

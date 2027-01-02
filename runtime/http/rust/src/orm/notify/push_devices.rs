@@ -10,11 +10,11 @@ use serde_json::{json, Value};
 use super::super::store::{in_task_tenant, Db, PgClient};
 use super::super::{FindOptions, OrderBy, Values};
 use super::notifier::{
-    at_text, eq, key, new_id, none, number, obj, ordered, refused, string, text, wire_state,
-    Channel, NoticeWork, Notifier, NotifierError, RecipientRef,
+    new_id, ordered, refused, text, wire_state, Channel, Notifier, NotifierError, RecipientRef,
 };
 use super::{quiet_delay_at, same_id};
 use crate::auth::Principal;
+use crate::orm::values::{at_text, eq, key, none, number, obj, string};
 use crate::providers::{
     ChannelDeliveryMode, DeliveryState, OutboundWake, PushPlatform, WakePriority,
 };
@@ -286,15 +286,9 @@ impl Notifier {
         if delay == 0 {
             return Ok(false);
         }
-        let due = at_text(self.now() + Duration::from_secs(delay));
-        self.update_delivery(id, obj(json!({ "dueAt": due })))
-            .await?;
-        let client = self.store().client().await?;
-        let mut work = NoticeWork::step("deliver");
-        work.delivery = Some(id.to_owned());
-        client
-            .db()
-            .enqueue(&self.inner.dispatch, &work, Duration::from_secs(delay))
+        let delay = Duration::from_secs(delay);
+        let due = at_text(self.now() + delay);
+        self.schedule_delivery(id, obj(json!({ "dueAt": due })), "deliver", delay)
             .await?;
         Ok(true)
     }
@@ -399,34 +393,10 @@ impl Notifier {
                 .fall_through_alone(&failed_delivery, &last_detail)
                 .await;
         }
-        let at = at_text(self.now());
-        let mut update = obj(json!({
-            "state": first_state,
-            "slot": channel.slot,
+        let update = obj(json!({
             "providerMessageId": if first_msg_id.is_empty() { Value::Null } else { json!(first_msg_id) },
-            "sentAt": at,
         }));
-        if first_state == "delivered" {
-            update.insert("deliveredAt".to_owned(), at.clone());
-        }
-        if !channel.status {
-            update.insert("endedAt".to_owned(), at);
-        }
-        self.update_delivery(&id, update).await?;
-        if channel.status && first_state != "delivered" && first_state != "read" {
-            let client = self.store().client().await?;
-            let mut work = NoticeWork::step("timeout");
-            work.delivery = Some(id);
-            client
-                .db()
-                .enqueue(
-                    &self.inner.dispatch,
-                    &work,
-                    Duration::from_secs(self.inner.timeout_seconds),
-                )
-                .await?;
-        }
-        Ok(())
+        self.sent_delivery(&id, channel, first_state, update).await
     }
 
     /// Registers or rotates a push device for `recipient`, enforcing the

@@ -794,6 +794,4 @@ impl Descriptor {
 
 /// A name quoted as every dialect the store speaks reads it: a double
 /// quote, the name with each double quote doubled, and a double quote.
-pub(crate) fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
+pub(crate) use crate::sql_text::quote_identifier as quote;

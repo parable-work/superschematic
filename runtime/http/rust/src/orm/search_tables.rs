@@ -351,8 +351,7 @@ pub enum Indexed {
 pub const RRF_K: u32 = 60;
 pub const RRF_WINDOW: u32 = 200;
 /// The most words of a query that count.
-pub const MAX_SEARCH_WORDS: usize = 16;
-const MAX_WORD: usize = 200;
+pub const MAX_SEARCH_WORDS: usize = MAX_QUERY_TERMS;
 /// The most characters of each of an index row's texts.
 pub const MAX_INDEXED_TEXT: usize = 262_144;
 const MAX_LIMIT: i64 = 100;
@@ -363,18 +362,6 @@ const OPEN: char = '\u{2}';
 const CLOSE: char = '\u{3}';
 fn is_mark(c: char) -> bool {
     matches!(c, '\u{0}' | OPEN | CLOSE)
-}
-
-/// The words of a query that count: its runs of characters that are not
-/// white space, the first [`MAX_SEARCH_WORDS`], each at most 200
-/// characters.
-pub fn search_words(q: &str) -> Vec<String> {
-    q.split(char::is_whitespace)
-        .map(|word| word.chars().filter(|c| !is_mark(*c)).collect::<String>())
-        .filter(|word| !word.is_empty())
-        .take(MAX_SEARCH_WORDS)
-        .map(|word| word.chars().take(MAX_WORD).collect())
-        .collect()
 }
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -1266,11 +1253,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_words_are_the_runs_that_are_not_white_space() {
-        assert_eq!(search_words("  walnut \t sink\n"), vec!["walnut", "sink"]);
-        assert_eq!(search_words("a\u{2}b"), vec!["ab"]);
-        assert_eq!(search_words(&"w ".repeat(40)).len(), MAX_SEARCH_WORDS);
-        assert!(search_words("   ").is_empty());
+    fn search_terms_ignore_snippet_marks_and_stop_at_the_limit() {
+        let terms = search_plan("  wal\u{2}nut \t s\u{0}in\u{3}k\n");
+        assert_eq!(terms.all[0][0].text, "walnut");
+        assert_eq!(terms.all[1][0].text, "sink");
+        assert_eq!(search_plan(&"w ".repeat(40)).all.len(), MAX_QUERY_TERMS);
+        assert!(search_plan("   ").all.is_empty());
     }
 
     #[cfg(feature = "postgres")]

@@ -711,6 +711,60 @@ async fn a_self_completing_queue_hands_each_handler_its_claim_and_completes_noth
     run.await.unwrap().unwrap();
 }
 
+#[test]
+fn a_wrapped_claim_keeps_the_identity_of_the_message_and_its_attempt() {
+    let claim = Claim {
+        id: "message".to_owned(),
+        token: "lease".to_owned(),
+        attempt: 4,
+        traceparent: Some("trace".to_owned()),
+        tenant_id: Some("tenant".to_owned()),
+        message: 12,
+    }
+    .with_identity();
+    assert_eq!(claim.attempt, 4);
+    assert_eq!(claim.traceparent.as_deref(), Some("trace"));
+    assert_eq!(claim.tenant_id.as_deref(), Some("tenant"));
+    assert_eq!(claim.id, claim.message.id);
+    assert_eq!(claim.token, claim.message.token);
+    assert_eq!(claim.tenant_id, claim.message.tenant_id);
+    assert_eq!(claim.message.message, 12);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queue_adapter_only_prunes_extra_rows_after_a_successful_prune() {
+    struct Pruning(Memory, AtomicUsize);
+
+    impl QueueAdapter for Pruning {
+        type Inner = Memory;
+        type Output = u32;
+
+        fn inner(&self) -> &Memory {
+            &self.0
+        }
+
+        fn map_claim(&self, claim: Claim<u32>) -> Claim<u32> {
+            claim
+        }
+
+        async fn prune_extra(&self, limit: usize) -> Result<u64, QueueError> {
+            self.1.store(limit, Ordering::SeqCst);
+            Ok(3)
+        }
+    }
+
+    let memory = Memory::new(LEASE, 1);
+    memory.prunes([PruneDoes::Fail, PruneDoes::Delete(2)]);
+    let queue = Pruning(memory, AtomicUsize::new(0));
+    assert!(queue.prune(6).await.is_err());
+    assert_eq!(queue.1.load(Ordering::SeqCst), 0);
+    assert_eq!(queue.prune(7).await.unwrap(), 5);
+    assert_eq!(queue.1.load(Ordering::SeqCst), 7);
+    let claim = queue.claim(1, LEASE).await.unwrap().pop().unwrap();
+    queue.complete(&claim.id, &claim.token).await.unwrap();
+    assert_eq!(queue.inner().of(completed), [claim.id]);
+}
+
 // Drain mode (D145).
 
 impl Memory {

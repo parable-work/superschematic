@@ -31,12 +31,12 @@ use super::super::agents::{
 use super::super::store::{in_task_tenant, Db, PgClient, PoolTransaction};
 use super::super::{FindOptions, Values};
 use super::notifier::{
-    at_text, ended, eq, key, none, number, obj, string, text, Notifier, NotifierError,
-    RecipientRef, ReplyInput, ReplyOutcome, Replying,
+    ended, text, Notifier, NotifierError, RecipientRef, ReplyInput, ReplyOutcome, Replying,
 };
 use super::replies::{ReplyAction, ReplyContext};
 use super::{narrowed_permissions, reply_allows, same_id};
 use crate::auth::{covers, PrincipalKind};
+use crate::orm::values::{at_text, eq, key, none, number, obj, string};
 use crate::BoxError;
 
 type Result<T> = std::result::Result<T, NotifierError>;

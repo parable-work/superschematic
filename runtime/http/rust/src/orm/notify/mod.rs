@@ -61,9 +61,9 @@
 //! kind, a reply's words read, quiet hours, a channel's trust over a
 //! principal's permissions, and a code's hash. The notifier itself runs
 //! over [`Store`](super::store::Store): a Postgres pool's repositories, or
-//! a SQLite file's (#618), where a transaction is a held write of the file
-//! and the zone database a recipient's wall time is read from is the one
-//! the runtime bundles. A caller's own rusqlite transaction raises through
+//! a SQLite file's (#618), where a transaction is a held write of the file.
+//! Both dialects use the runtime's bundled zone database for quiet hours
+//! and digest dates. A caller's own rusqlite transaction raises through
 //! [`Notifier::raise_sqlite`].
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -675,18 +675,7 @@ pub fn resolve_recipient_path(
 mod tests {
     use super::*;
 
-    fn strings(value: &Value) -> Vec<String> {
-        value
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
+    use crate::orm::values::string_list as strings;
 
     /// The vectors the TypeScript runtime's notify-parity test writes
     /// (`NOTIFY_PARITY_WRITE=1 bun test src/notify-parity.test.ts`).
@@ -750,6 +739,13 @@ mod tests {
                     .parse::<jiff::Timestamp>()
                     .unwrap()
                     .into();
+                let (minutes, second, _) =
+                    super::super::store::wall_in_zone(at, case["zone"].as_str().unwrap()).unwrap();
+                assert_eq!(
+                    (minutes, second),
+                    (parts[0] * 60 + parts[1], parts[2]),
+                    "wall time {case}"
+                );
                 let got_at = quiet_delay_at(
                     at,
                     case["zone"].as_str().unwrap(),

@@ -3,6 +3,7 @@
 //! escalating and replies, over the notifier's tables, the channel
 //! identities and the dispatch queue its database declares.
 
+use crate::orm::values::{at_text, eq, key, many, millis, none, number, obj, string, strings};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -12,16 +13,15 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use super::super::parties::identity_lapsed_as;
+use super::super::parties::{grant_access, identity_lapsed_as, user_permissions, user_roles_table};
 #[cfg(feature = "postgres")]
 use super::super::postgres::deadpool_postgres;
 use super::super::store::{
-    in_task_tenant, Db, DbFuture, IntoDb, PartQueue, PgClient, PoolTransaction, Store,
-    StoreRepositories,
+    in_task_tenant, wall_in_zone, Db, DbFuture, IntoDb, PartQueue, PgClient, PoolTransaction,
+    Store, StoreRepositories,
 };
 use super::super::{
     AccessCaller, Caller, Definition, Error, EventDefinition, FindOptions, OrderBy, Values,
-    WriteOptions, ACCESS_ROLES,
 };
 use super::replies::{ReplyAction, ReplyContext};
 use super::{
@@ -31,14 +31,13 @@ use super::{
     CODE_TTL_SECONDS, DEFAULT_DELIVERY_RETENTION_DAYS, DEFAULT_DELIVERY_TIMEOUT_SECONDS, DIGEST,
     HEALTH_TTL_MS, INAPP, NORMAL, RECORD, ROLE_SUBJECT, UNDO_VERB, URGENT,
 };
-use crate::access::{reaches_of, ActiveGrantsFilter};
 use crate::auth::{covers, GrantReach, Principal, PrincipalKind};
 use crate::providers::{
     time as wire_time, ChannelAdapter, OutboundMessage, Providers, RuntimeInterface, WebhookRequest,
 };
-use crate::queue::{Claim, QueueDefinition, QueueError, Slot};
+use crate::queue::{Claim, QueueDefinition, QueueError};
 use crate::share::{may_have_guests, standing_of, with_teams_now};
-use crate::worker::WorkerQueue;
+use crate::worker::QueueAdapter;
 use crate::BoxError;
 
 /// The refusal or failure of a notifier call.
@@ -461,62 +460,8 @@ impl fmt::Debug for Notifier {
     }
 }
 
-pub(super) fn obj(value: Value) -> Values {
-    match value {
-        Value::Object(map) => map,
-        _ => Values::new(),
-    }
-}
-
-pub(super) fn eq(value: impl Into<Value>) -> Value {
-    json!({ "eq": value.into() })
-}
-
 pub(super) fn text<'v>(row: &'v Values, member: &str) -> Option<&'v str> {
     row.get(member).and_then(Value::as_str)
-}
-
-pub(super) fn string(row: &Values, member: &str) -> String {
-    match row.get(member) {
-        Some(Value::String(text)) => text.clone(),
-        Some(Value::Null) | None => String::new(),
-        Some(other) => other.to_string(),
-    }
-}
-
-fn strings(value: Option<&Value>) -> Option<Vec<String>> {
-    value.and_then(Value::as_array).map(|items| {
-        items
-            .iter()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect()
-    })
-}
-
-pub(super) fn number(row: &Values, member: &str) -> i64 {
-    match row.get(member) {
-        Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
-        Some(Value::String(s)) => s.parse().unwrap_or(0),
-        _ => 0,
-    }
-}
-
-pub(super) fn at_text(time: SystemTime) -> Value {
-    Value::String(super::super::rfc3339_millis(time))
-}
-
-fn millis(time: SystemTime) -> i64 {
-    time.duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-}
-
-fn many(limit: u32) -> FindOptions {
-    FindOptions {
-        limit: Some(limit),
-        skip_count: true,
-        ..FindOptions::default()
-    }
 }
 
 pub(super) fn ordered(limit: u32, order: OrderBy) -> FindOptions {
@@ -524,14 +469,6 @@ pub(super) fn ordered(limit: u32, order: OrderBy) -> FindOptions {
         order_by: vec![order],
         ..many(limit)
     }
-}
-
-pub(super) fn none() -> WriteOptions {
-    WriteOptions::default()
-}
-
-pub(super) fn key(id: &str) -> Value {
-    Value::String(id.to_owned())
 }
 
 pub(super) fn ended(state: &str) -> bool {
@@ -1266,21 +1203,6 @@ impl Notifier {
 
     // ---- recipients ----
 
-    fn roles_table(&self) -> Option<String> {
-        let definition = self.inner.definition;
-        definition
-            .tables
-            .iter()
-            .find(|t| t.name == "UserRoleGrant")
-            .and_then(|grants| grants.relation_target("role"))
-            .map(str::to_owned)
-            .or_else(|| {
-                definition
-                    .access_table(ACCESS_ROLES)
-                    .map(|t| t.name.clone())
-            })
-    }
-
     fn has_table(&self, name: &str) -> bool {
         self.inner.definition.tables.iter().any(|t| t.name == name)
     }
@@ -1292,60 +1214,13 @@ impl Notifier {
         if let Some(of) = &self.inner.permissions_of {
             return of.permissions_of(recipient).await.map_err(failed);
         }
-        if recipient.kind != "user" {
-            return Ok(Vec::new());
-        }
-        let Some(roles) = self.roles_table() else {
-            return Ok(Vec::new());
-        };
-        if !self.has_table("UserRoleGrant") {
+        if recipient.kind != "user" || !self.has_table("UserRoleGrant") {
             return Ok(Vec::new());
         }
         Ok(in_task_tenant!(self.store(), |db, tenant| {
             let system = self.sys(db)?.system_in(tenant);
-            Self::permissions_as(&system, &roles, &recipient.id).await?
+            user_permissions(&system, &recipient.id).await?
         }))
-    }
-
-    /// The permissions of the user `id`'s roles, rows of `roles`, read
-    /// through `sys`, the system's repositories.
-    async fn permissions_as<C: PgClient>(
-        sys: &StoreRepositories<'_, C>,
-        roles: &str,
-        id: &str,
-    ) -> Result<Vec<String>> {
-        let mut filter = Values::new();
-        filter.insert("userId".to_owned(), eq(id));
-        let grants = match sys
-            .table("UserRoleGrant")?
-            .find_many(Some(&filter), &many(1000))
-            .await
-        {
-            Err(Error::NoTenant(_)) => return Ok(Vec::new()),
-            found => found?,
-        };
-        let mut out: Vec<String> = Vec::new();
-        for grant in grants.rows {
-            let mut by_id = Values::new();
-            by_id.insert(
-                "id".to_owned(),
-                eq(grant.get("roleId").cloned().unwrap_or(Value::Null)),
-            );
-            let role = sys
-                .table(roles)?
-                .find_one(Some(&by_id), &FindOptions::default())
-                .await?;
-            for permission in role
-                .as_ref()
-                .and_then(|role| strings(role.get("permissions")))
-                .unwrap_or_default()
-            {
-                if !out.contains(&permission) {
-                    out.push(permission);
-                }
-            }
-        }
-        Ok(out)
     }
 
     /// The principal a recipient reads as (D156): a user by its id, a
@@ -1422,42 +1297,10 @@ impl Notifier {
         sys: &StoreRepositories<'_, C>,
         holder: &str,
     ) -> Result<Vec<GrantReach>> {
-        let roles = self.roles_table();
-        let filter = ActiveGrantsFilter {
-            holder: Some(holder.to_owned()),
-            now: Some(self.now()),
-            ..ActiveGrantsFilter::default()
-        };
-        let active = match sys.active_grants(&filter).await {
-            Err(Error::NoTenant(_)) => return Ok(Vec::new()),
-            found => found?,
-        };
-        let mut grants = Vec::new();
-        for grant in active {
-            let mut reaches: Vec<String> = Vec::new();
-            if let Some(roles) = &roles {
-                let mut by_name = Values::new();
-                by_name.insert(
-                    "name".to_owned(),
-                    eq(grant.get("role").cloned().unwrap_or(Value::Null)),
-                );
-                let role = sys
-                    .table(roles)?
-                    .find_one(Some(&by_name), &FindOptions::default())
-                    .await?;
-                reaches = role
-                    .as_ref()
-                    .and_then(|role| strings(role.get("reaches")))
-                    .unwrap_or_default();
-            }
-            grants.push(GrantReach {
-                id: string(&grant, "id"),
-                target_type: string(&grant, "targetType"),
-                target_id: string(&grant, "targetId"),
-                reaches: reaches_of(reaches.iter().map(String::as_str)),
-            });
+        match grant_access(sys, holder, None, self.now()).await {
+            Err(Error::NoTenant(_)) => Ok(Vec::new()),
+            found => Ok(found?.grants),
         }
-        Ok(grants)
     }
 
     /// [`Self::reader_of`] with the teams it is a member of now, on a
@@ -1542,9 +1385,7 @@ impl Notifier {
     /// users' roles; `None` where nothing says.
     async fn current_permissions(&self, reader: &RecipientRef) -> Result<Option<Vec<String>>> {
         if self.inner.permissions_of.is_none()
-            && (reader.kind != "user"
-                || self.roles_table().is_none()
-                || !self.has_table("UserRoleGrant"))
+            && (reader.kind != "user" || !self.has_table("UserRoleGrant"))
         {
             return Ok(None);
         }
@@ -1662,31 +1503,38 @@ impl Notifier {
         client: Db<'_, C>,
         role: &str,
     ) -> Result<Vec<RecipientRef>> {
-        let Some(roles) = self.roles_table() else {
+        let Some(roles) = user_roles_table(self.inner.definition) else {
             return Ok(Vec::new());
         };
-        if !self.has_table("UserRoleGrant") {
-            return Ok(Vec::new());
-        }
-        let sys = self.sys(client)?;
+        let tenant = self.store().task_tenant()?;
+        let sys = self.sys(client)?.system_in(tenant.as_ref());
         let mut by_name = Values::new();
         by_name.insert("name".to_owned(), eq(role));
-        let Some(row) = sys
-            .table(&roles)?
+        let row = match sys
+            .table(&roles.name)?
             .find_one(Some(&by_name), &FindOptions::default())
-            .await?
+            .await
+        {
+            Err(Error::NoTenant(_)) => return Ok(Vec::new()),
+            found => found?,
+        };
+        let Some(id) = row
+            .as_ref()
+            .and_then(|row| row.get("id"))
+            .and_then(Value::as_str)
         else {
             return Ok(Vec::new());
         };
         let mut filter = Values::new();
-        filter.insert(
-            "roleId".to_owned(),
-            eq(row.get("id").cloned().unwrap_or(Value::Null)),
-        );
-        let grants = sys
+        filter.insert("roleId".to_owned(), eq(id));
+        let grants = match sys
             .table("UserRoleGrant")?
             .find_many(Some(&filter), &many(10_000))
-            .await?;
+            .await
+        {
+            Err(Error::NoTenant(_)) => return Ok(Vec::new()),
+            found => found?,
+        };
         Ok(grants
             .rows
             .iter()
@@ -1864,6 +1712,19 @@ impl Notifier {
         kind: &str,
         urgency: &str,
     ) -> Result<Preference> {
+        // A delivery retry, push wake or digest reads current preferences.
+        self.preference_with(client, recipient, kind, urgency, &mut None)
+            .await
+    }
+
+    async fn preference_with<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        recipient: &RecipientRef,
+        kind: &str,
+        urgency: &str,
+        everyone: &mut Option<Vec<Values>>,
+    ) -> Result<Preference> {
         let fallback = Preference {
             channels: self.inner.default_channels.clone(),
             quiet_start: None,
@@ -1878,10 +1739,14 @@ impl Notifier {
         let prefs = sys.table(preferences)?;
         let mut own = Values::new();
         own.insert("principal".to_owned(), eq(recipient.id.as_str()));
-        let mut everyone = Values::new();
-        everyone.insert("principal".to_owned(), json!({ "isNull": true }));
-        let mut rows = prefs.find_many(Some(&own), &many(100)).await?.rows;
-        rows.extend(prefs.find_many(Some(&everyone), &many(100)).await?.rows);
+        let rows = prefs.find_many(Some(&own), &many(100)).await?.rows;
+        let shared = match everyone {
+            Some(rows) => rows,
+            None => {
+                let filter = obj(json!({"principal": {"isNull": true}}));
+                everyone.insert(prefs.find_many(Some(&filter), &many(100)).await?.rows)
+            }
+        };
         let score = |row: &Values| -> i64 {
             let principal = if row.get("principal").is_some_and(|p| !p.is_null()) {
                 4
@@ -1902,7 +1767,7 @@ impl Notifier {
         };
         // The most specific row wins; of rows alike, the first read.
         let mut best: Option<(i64, &Values)> = None;
-        for row in &rows {
+        for row in rows.iter().chain(shared.iter()) {
             let s = score(row);
             if s >= 0 && best.is_none_or(|(b, _)| s > b) {
                 best = Some((s, row));
@@ -1918,18 +1783,6 @@ impl Notifier {
             time_zone: text(best, "timeZone").unwrap_or("UTC").to_owned(),
             digest: text(best, "digest").map(str::to_owned),
         })
-    }
-
-    /// The wall time of `at` in `zone`: its minutes of the day and its
-    /// second, and its date, from Postgres's zone database, or on SQLite
-    /// from the runtime's bundled one.
-    async fn wall_of<C: PgClient>(
-        &self,
-        client: Db<'_, C>,
-        at: SystemTime,
-        zone: &str,
-    ) -> Result<(u32, u32, String)> {
-        Ok(client.wall_of(at, zone).await?)
     }
 
     /// The channels a notice goes out on: its preference's, the in-app
@@ -1963,27 +1816,11 @@ impl Notifier {
         (title, text)
     }
 
-    async fn create_notice<C: PgClient>(
+    async fn notice_title<C: PgClient>(
         &self,
         client: Db<'_, C>,
-        recipient: &RecipientRef,
         event: &RaisedEvent,
-        urgency: &str,
-        route: Option<&str>,
-    ) -> Result<Option<Values>> {
-        let inbox = &self.inner.parts.inbox;
-        let mut existing = Values::new();
-        existing.insert("eventId".to_owned(), eq(event.id.as_str()));
-        existing.insert("recipient".to_owned(), eq(recipient.id.as_str()));
-        if self
-            .sys(client)?
-            .table(inbox)?
-            .find_one(Some(&existing), &FindOptions::default())
-            .await?
-            .is_some()
-        {
-            return Ok(None);
-        }
+    ) -> Result<String> {
         let mut title = match &event.key {
             Some(key) => format!("{} {key}", event.kind),
             None => event.kind.clone(),
@@ -2003,6 +1840,35 @@ impl Notifier {
                 }
             }
         }
+        Ok(title)
+    }
+
+    async fn create_notice<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        recipient: &RecipientRef,
+        event: &RaisedEvent,
+        urgency: &str,
+        route: &str,
+        cached_title: &mut Option<String>,
+    ) -> Result<Option<Values>> {
+        let inbox = &self.inner.parts.inbox;
+        let mut existing = Values::new();
+        existing.insert("eventId".to_owned(), eq(event.id.as_str()));
+        existing.insert("recipient".to_owned(), eq(recipient.id.as_str()));
+        if self
+            .sys(client)?
+            .table(inbox)?
+            .find_one(Some(&existing), &FindOptions::default())
+            .await?
+            .is_some()
+        {
+            return Ok(None);
+        }
+        let title = match cached_title {
+            Some(title) => title,
+            None => cached_title.insert(self.notice_title(client, event).await?),
+        };
         let mut attempt = 0;
         loop {
             // The reference is the recipient's next: a concurrent notice of
@@ -2088,16 +1954,12 @@ impl Notifier {
         Ok(())
     }
 
-    async fn next_digest_at<C: PgClient>(
-        &self,
-        client: Db<'_, C>,
-        preference: &Preference,
-    ) -> Result<Option<i64>> {
+    fn next_digest_at(&self, preference: &Preference) -> Result<Option<i64>> {
         let (Some(rule), Some(expand)) = (&preference.digest, &self.inner.expand) else {
             return Ok(None);
         };
         let at = self.now();
-        let (_, _, date) = self.wall_of(client, at, &preference.time_zone).await?;
+        let (_, _, date) = wall_in_zone(at, &preference.time_zone)?;
         let input = json!({
             "anchor": "calendar",
             "rule": rule,
@@ -2117,21 +1979,23 @@ impl Notifier {
         notice: &Values,
         recipient: &RecipientRef,
         urgency: &str,
+        everyone: &mut Option<Vec<Values>>,
     ) -> Result<()> {
         if urgency == RECORD {
             return Ok(());
         }
         let preference = self
-            .preference_of(
+            .preference_with(
                 client,
                 recipient,
                 text(notice, "eventKind").unwrap_or_default(),
                 urgency,
+                everyone,
             )
             .await?;
         let list = Self::outward(&preference.channels);
         if urgency == DIGEST {
-            if let Some(at) = self.next_digest_at(client, &preference).await? {
+            if let Some(at) = self.next_digest_at(&preference)? {
                 let mut waiting = Values::new();
                 waiting.insert("recipient".to_owned(), eq(recipient.id.as_str()));
                 waiting.insert("urgency".to_owned(), eq(DIGEST));
@@ -2245,6 +2109,43 @@ impl Notifier {
         }
     }
 
+    /// A route and an escalation each read the title and the everyone
+    /// preferences at most once. Keep both local to this fan-out and
+    /// lazy: unreadable or duplicate notices need neither, and a record
+    /// never needs preferences.
+    async fn fan_out<C: PgClient>(
+        &self,
+        client: Db<'_, C>,
+        event: &RaisedEvent,
+        route_id: &str,
+        urgency: &str,
+        recipients: &[RecipientRef],
+    ) -> Result<()> {
+        let mut title = None;
+        let mut everyone = None;
+        for recipient in recipients {
+            if !self
+                .reads(
+                    client,
+                    recipient,
+                    event.table.as_deref(),
+                    event.key.as_deref(),
+                )
+                .await?
+            {
+                continue;
+            }
+            if let Some(notice) = self
+                .create_notice(client, recipient, event, urgency, route_id, &mut title)
+                .await?
+            {
+                self.dispatch_notice(client, &notice, recipient, urgency, &mut everyone)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
     /// Routes the event by one route: a notice for each recipient who reads
     /// the record, sent as its urgency says, and the first step of the
     /// route's escalation of an urgent one.
@@ -2273,26 +2174,8 @@ impl Notifier {
         if recipients.is_empty() && agents_requested == 0 {
             warn_no_recipients(row, &route_id, event, &specs);
         }
-        for recipient in &recipients {
-            if !self
-                .reads(
-                    client,
-                    recipient,
-                    event.table.as_deref(),
-                    event.key.as_deref(),
-                )
-                .await?
-            {
-                continue;
-            }
-            if let Some(notice) = self
-                .create_notice(client, recipient, event, &urgency, Some(&route_id))
-                .await?
-            {
-                self.dispatch_notice(client, &notice, recipient, &urgency)
-                    .await?;
-            }
-        }
+        self.fan_out(client, event, &route_id, &urgency, &recipients)
+            .await?;
         let escalation: Vec<Value> = row
             .get("escalation")
             .and_then(Value::as_array)
@@ -2511,13 +2394,78 @@ impl Notifier {
             .await?))
     }
 
+    async fn update_delivery_on<C: PgClient>(
+        &self,
+        db: Db<'_, C>,
+        id: &str,
+        update: &Values,
+    ) -> Result<()> {
+        self.sys(db)?
+            .table(&self.inner.parts.deliveries)?
+            .update_one(&key(id), update, &none())
+            .await?;
+        Ok(())
+    }
+
     pub(super) async fn update_delivery(&self, id: &str, update: Values) -> Result<()> {
         in_task_tenant!(self.store(), |db, _tenant| self
-            .sys(db)?
-            .table(&self.inner.parts.deliveries)?
-            .update_one(&key(id), &update, &none())
+            .update_delivery_on(db, id, &update)
             .await?);
         Ok(())
+    }
+
+    // A delivery is deferred or awaiting a status only if its next step
+    // commits with it. Leave the original job retryable if the queue fails.
+    pub(super) async fn schedule_delivery(
+        &self,
+        id: &str,
+        update: Values,
+        step: &str,
+        delay: Duration,
+    ) -> Result<()> {
+        let tenant = self.store().task_tenant()?;
+        let mut client = self.store().client().await?;
+        let tx = match tenant.as_ref() {
+            Some(tenant) => client.transaction_in_tenant(tenant).await?,
+            None => client.transaction().await?,
+        };
+        self.update_delivery_on(tx.db(), id, &update).await?;
+        let mut work = NoticeWork::step(step);
+        work.delivery = Some(id.to_owned());
+        tx.db().enqueue(&self.inner.dispatch, &work, delay).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    // Both a wake and a message wait for a report only when the adapter
+    // reports status and did not already confirm delivery.
+    pub(super) async fn sent_delivery(
+        &self,
+        id: &str,
+        channel: &Channel,
+        state: &str,
+        mut update: Values,
+    ) -> Result<()> {
+        let at = at_text(self.now());
+        update.insert("state".to_owned(), json!(state));
+        update.insert("slot".to_owned(), json!(channel.slot));
+        update.insert("sentAt".to_owned(), at.clone());
+        if state == "delivered" {
+            update.insert("deliveredAt".to_owned(), at.clone());
+        }
+        if !channel.status {
+            update.insert("endedAt".to_owned(), at);
+        } else if !matches!(state, "delivered" | "read") {
+            return self
+                .schedule_delivery(
+                    id,
+                    update,
+                    "timeout",
+                    Duration::from_secs(self.inner.timeout_seconds),
+                )
+                .await;
+        }
+        self.update_delivery(id, update).await
     }
 
     pub(super) async fn fall_through_alone(&self, delivery: &Values, detail: &str) -> Result<()> {
@@ -2621,36 +2569,12 @@ impl Notifier {
         };
         match channel.adapter.send(&message).await {
             Ok(sent) => {
-                let state = wire_state(sent.state);
-                let at = at_text(self.now());
-                let mut update = obj(json!({
-                    "state": state,
-                    "slot": channel.slot,
+                let update = obj(json!({
                     "address": address,
                     "providerMessageId": sent.provider_message_id,
-                    "sentAt": at,
                 }));
-                if state == "delivered" {
-                    update.insert("deliveredAt".to_owned(), at.clone());
-                }
-                if !channel.status {
-                    update.insert("endedAt".to_owned(), at);
-                }
-                self.update_delivery(id, update).await?;
-                if channel.status && state != "delivered" && state != "read" {
-                    let client = self.store().client().await?;
-                    let mut work = NoticeWork::step("timeout");
-                    work.delivery = Some(id.to_owned());
-                    client
-                        .db()
-                        .enqueue(
-                            &self.inner.dispatch,
-                            &work,
-                            Duration::from_secs(self.inner.timeout_seconds),
-                        )
-                        .await?;
-                }
-                Ok(())
+                self.sent_delivery(id, channel, wire_state(sent.state), update)
+                    .await
             }
             Err(err) => {
                 let detail = err.to_string();
@@ -2812,26 +2736,9 @@ impl Notifier {
                     payload: notice.get("payload").cloned().map(obj).unwrap_or_default(),
                     at: millis(self.now()),
                 };
-                for added in self.recipients_of(tx.db(), &event, more).await? {
-                    if !self
-                        .reads(
-                            tx.db(),
-                            &added,
-                            event.table.as_deref(),
-                            event.key.as_deref(),
-                        )
-                        .await?
-                    {
-                        continue;
-                    }
-                    if let Some(created) = self
-                        .create_notice(tx.db(), &added, &event, URGENT, Some(&route_id))
-                        .await?
-                    {
-                        self.dispatch_notice(tx.db(), &created, &added, URGENT)
-                            .await?;
-                    }
-                }
+                let recipients = self.recipients_of(tx.db(), &event, more).await?;
+                self.fan_out(tx.db(), &event, &route_id, URGENT, &recipients)
+                    .await?;
             }
         }
         if let Some(next) = steps.get(index + 1) {
@@ -4418,54 +4325,23 @@ impl NotifierQueue {
     }
 }
 
-#[async_trait]
-impl WorkerQueue for NotifierQueue {
-    type Message = NoticeWork;
+impl QueueAdapter for NotifierQueue {
+    type Inner = PartQueue<NoticeWork>;
+    type Output = NoticeWork;
 
-    fn name(&self) -> &str {
-        self.queue.name()
+    fn inner(&self) -> &Self::Inner {
+        &self.queue
     }
 
-    fn lease(&self) -> Duration {
-        self.queue.lease()
+    fn map_claim(&self, claim: Claim<NoticeWork>) -> Claim<Self::Output> {
+        claim
     }
 
-    async fn claim(&self, n: usize, lease: Duration) -> Result<Vec<Claim<NoticeWork>>, QueueError> {
-        self.queue.claim(n, lease).await
-    }
-
-    async fn extend(&self, id: &str, token: &str, lease: Duration) -> Result<(), QueueError> {
-        self.queue.extend(id, token, lease).await
-    }
-
-    async fn complete(&self, id: &str, token: &str) -> Result<(), QueueError> {
-        self.queue.complete(id, token).await
-    }
-
-    async fn fail(&self, id: &str, token: &str, cause: &str) -> Result<bool, QueueError> {
-        self.queue.fail(id, token, cause).await
-    }
-
-    async fn release(&self, id: &str, token: &str) -> Result<(), QueueError> {
-        self.queue.release(id, token).await
-    }
-
-    async fn prune(&self, limit: usize) -> Result<u64, QueueError> {
-        let done = self.queue.prune(limit).await?;
-        let deliveries = self
-            .notifier
+    async fn prune_extra(&self, limit: usize) -> Result<u64, QueueError> {
+        self.notifier
             .prune(u32::try_from(limit).unwrap_or(u32::MAX))
             .await
-            .map_err(|err| QueueError::Failed(err.to_string()))?;
-        Ok(done + deliveries)
-    }
-
-    async fn slot(&self, slots: usize) -> Result<Option<Slot>, QueueError> {
-        self.queue.slot(slots).await
-    }
-
-    async fn next_due(&self) -> Result<Option<Duration>, QueueError> {
-        self.queue.next_due().await
+            .map_err(|err| QueueError::Failed(err.to_string()))
     }
 }
 
@@ -4998,6 +4874,12 @@ mod tests {
     }
 
     fn open_test_notifier() -> (TempFile, Store, Notifier) {
+        open_with_definition(test_definition)
+    }
+
+    fn open_with_definition(
+        definition: fn() -> Result<&'static Definition, Error>,
+    ) -> (TempFile, Store, Notifier) {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
             "notify_path_test_{}_{}.sqlite",
@@ -5009,7 +4891,7 @@ mod tests {
             conn.execute_batch(SQLITE_TEST_DDL).expect("apply ddl");
         }
         let db = Arc::new(sqlite::Database::open(&path).expect("open sqlite database"));
-        let store = Store::Sqlite(sqlite::Tables::new(db, test_definition));
+        let store = Store::Sqlite(sqlite::Tables::new(db, definition));
         let dispatch = QueueDefinition::parse(TEST_DISPATCH_QUEUE).expect("dispatch queue");
         let notifier = Notifier::new(store.clone(), dispatch).expect("new notifier");
         (TempFile(path), store, notifier)
@@ -5114,6 +4996,148 @@ mod tests {
             def.extend(extra);
         }
         def
+    }
+
+    fn fan_out_definition() -> Result<&'static Definition, Error> {
+        static DEF: OnceLock<Definition> = OnceLock::new();
+        Ok(DEF.get_or_init(|| {
+            let mut def: Value = serde_json::from_str(SQLITE_TEST_DEF).unwrap();
+            let mut preferences = team_table(
+                "NoticePreference",
+                "pref",
+                &[
+                    ("id", "id", false),
+                    ("principal", "principal", false),
+                    ("eventKind", "kind", false),
+                    ("urgency", "urgency", false),
+                    ("digest", "digest", false),
+                    ("timeZone", "zone", false),
+                ],
+                json!({"notifier":"preferences"}),
+            );
+            preferences["columns"][1]["filter"] = json!(["eq", "isNull"]);
+            def["tables"].as_array_mut().unwrap().push(preferences);
+            Definition::parse(&def.to_string()).unwrap()
+        }))
+    }
+
+    fn ticket_event() -> RaisedEvent {
+        RaisedEvent {
+            id: "ev-1".into(),
+            table: Some("Ticket".into()),
+            key: Some("t-1".into()),
+            kind: "ticket.assigned".into(),
+            ..RaisedEvent::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn fan_out_reuses_shared_reads_but_checks_each_reader_and_their_preferences() {
+        let (_guard, store, notifier) = open_with_definition(fan_out_definition);
+        let expansions = Arc::new(Mutex::new(Vec::new()));
+        let calls = expansions.clone();
+        // 23:30 UTC is already the next day in Paris.
+        let notifier = notifier
+            .with_clock(Arc::new(|| UNIX_EPOCH + Duration::from_secs(1_804_721_400)))
+            .with_expand(Arc::new(move |input| {
+                calls
+                    .lock()
+                    .unwrap()
+                    .push(json!([input["rule"], input["start"]]));
+                Vec::new()
+            }));
+        let mut client = store.client().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        // Change the source rows between inserts. A repeated title or
+        // everyone read would observe the change within the first route.
+        tx.db().batch_execute("
+            INSERT INTO ticket (id, title) VALUES ('t-1', 'Original');
+            CREATE TABLE pref (id TEXT PRIMARY KEY, principal TEXT, kind TEXT, urgency TEXT, digest TEXT, zone TEXT);
+            INSERT INTO pref VALUES
+                ('shared', NULL, 'ticket.assigned', 'digest', 'daily', 'Europe/Paris'),
+                ('own', 'bob', '*', '*', 'weekly', 'UTC');
+            CREATE TRIGGER between_notices AFTER INSERT ON notice BEGIN
+                UPDATE ticket SET title = 'Updated' WHERE NEW.recipient = 'alice';
+                UPDATE pref SET digest = 'monthly' WHERE principal IS NULL AND NEW.recipient = 'bob';
+                DELETE FROM ticket WHERE NEW.recipient = 'dana';
+            END;
+        ").await.unwrap();
+
+        let event = ticket_event();
+        for (id, names) in [
+            ("one", &["alice", "bob", "chris"][..]),
+            ("two", &["dana", "eli"][..]),
+        ] {
+            let recipients: Vec<_> = names.iter().map(|name| json!({"principal":name})).collect();
+            let route = obj(json!({"id":id, "urgency":DIGEST, "recipients":recipients}));
+            notifier.route_by(tx.db(), &event, &route).await.unwrap();
+        }
+        let notices = notifier
+            .sys(tx.db())
+            .unwrap()
+            .table("Notice")
+            .unwrap()
+            .find_many(None, &many(10))
+            .await
+            .unwrap()
+            .rows;
+        let titles: BTreeMap<_, _> = notices
+            .iter()
+            .map(|notice| (string(notice, "recipient"), string(notice, "title")))
+            .collect();
+        assert_eq!(
+            json!(titles),
+            json!({
+                "alice":"Original", "bob":"Original", "chris":"Original", "dana":"Updated"
+            })
+        );
+        assert_eq!(
+            json!(*expansions.lock().unwrap()),
+            json!([
+                ["daily", "2027-03-11T00:00"],
+                ["weekly", "2027-03-10T00:00"],
+                ["daily", "2027-03-11T00:00"],
+                ["monthly", "2027-03-11T00:00"]
+            ])
+        );
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fan_out_defers_shared_reads_until_a_new_notice_needs_them() {
+        // The definition names a preferences table that does not exist.
+        let (_guard, store, notifier) = open_with_definition(fan_out_definition);
+        let mut client = store.client().await.unwrap();
+        let tx = client.transaction().await.unwrap();
+        tx.db()
+            .batch_execute("INSERT INTO ticket (id, title) VALUES ('t-1', 'Original')")
+            .await
+            .unwrap();
+        let mut event = ticket_event();
+        let route = obj(json!({"id":"one", "recipients":[{"principal":"alice"}]}));
+        event.urgency = Some(RECORD.into());
+        notifier.route_by(tx.db(), &event, &route).await.unwrap();
+        // The duplicate must skip delivery even with normal urgency.
+        event.urgency = Some(NORMAL.into());
+        notifier.route_by(tx.db(), &event, &route).await.unwrap();
+
+        // The access check fails closed, so even a system title read
+        // (which would fail on the missing table) must be skipped.
+        tx.db().batch_execute("DROP TABLE ticket").await.unwrap();
+        event.id = "ev-2".into();
+        notifier.route_by(tx.db(), &event, &route).await.unwrap();
+        let notices = notifier
+            .sys(tx.db())
+            .unwrap()
+            .table("Notice")
+            .unwrap()
+            .find_many(None, &many(10))
+            .await
+            .unwrap()
+            .rows;
+        assert_eq!(notices.len(), 1);
+        assert_eq!(text(&notices[0], "urgency"), Some(RECORD));
+        tx.commit().await.unwrap();
     }
 
     /// The test definition with teams (#735): `Team`, its `@teamMembers`
@@ -5317,5 +5341,243 @@ mod tests {
             captured[1].get("paths").map(String::as_str),
             Some("assignee")
         );
+    }
+
+    fn role_definition() -> Definition {
+        let mut def: Value = serde_json::from_str(SQLITE_TEST_DEF).unwrap();
+        let tables = def["tables"].as_array_mut().unwrap();
+        for part in ["definitions", "runs", "policies", "approvals", "controls"] {
+            tables.push(team_table(
+                part,
+                part,
+                &[("id", "id", false)],
+                json!({"agents": part}),
+            ));
+        }
+        tables.push(team_table("UserRoleGrant", "user_grant",
+            &[("id", "id", false), ("userId", "user_id", false), ("roleId", "role_id", false)],
+            json!({"tenantScoped": true, "relations": [{"field":"role","target":"Job","probe":""}]})));
+        tables.push(team_table(
+            "Job",
+            "job",
+            &[
+                ("id", "id", false),
+                ("name", "name", false),
+                ("permissions", "permissions", true),
+                ("reaches", "reaches", true),
+            ],
+            json!({}),
+        ));
+        let mut grants = team_table(
+            "Grant",
+            "active_grant",
+            &[
+                ("id", "id", false),
+                ("holder", "holder", false),
+                ("role", "role", false),
+                ("targetType", "target_type", false),
+                ("targetId", "target_id", false),
+                ("startsAt", "start", false),
+                ("endsAt", "end_time", false),
+                ("revokedAt", "revoked", false),
+            ],
+            json!({"access":"grants"}),
+        );
+        for column in grants["columns"].as_array_mut().unwrap() {
+            column["filter"] = json!(["eq", "lte", "gt", "isNull"]);
+        }
+        tables.push(grants);
+        Definition::parse(&def.to_string()).unwrap()
+    }
+
+    fn open_roles(
+        definition: fn() -> Result<&'static Definition, Error>,
+    ) -> (TempFile, Notifier, crate::orm::agents::Agents) {
+        let file =
+            TempFile(std::env::temp_dir().join(format!("roles_{}.sqlite", uuid::Uuid::new_v4())));
+        sqlite::rusqlite::Connection::open(&file.0).unwrap().execute_batch(r#"
+            CREATE TABLE job (id TEXT PRIMARY KEY, name TEXT UNIQUE, permissions TEXT, reaches TEXT, tenant_id TEXT);
+            INSERT INTO job VALUES
+                ('a','reader','["read","shared"]','["Ticket:team"]','alpha'),
+                ('z','writer','["write","shared","write"]','["Ticket:project"]','alpha'),
+                ('b','owner','["admin"]','["Ticket:secret"]','beta');
+            CREATE TABLE user_grant (id TEXT PRIMARY KEY, user_id TEXT, role_id TEXT, tenant_id TEXT);
+            INSERT INTO user_grant VALUES
+                ('1','u','z','alpha'), ('2','u','a','alpha'), ('3','u','z','alpha'),
+                ('4','u','removed','alpha'), ('5','u',NULL,'alpha'), ('6','u','b','beta');
+            CREATE TABLE active_grant (id TEXT PRIMARY KEY, holder TEXT, role TEXT, target_type TEXT,
+                                       target_id TEXT, start TEXT, end_time TEXT, revoked TEXT);
+            INSERT INTO active_grant VALUES
+                ('g1','p','writer','Project','x','2000-01-01T00:00:00Z',NULL,NULL),
+                ('g2','p','writer','Project','y','2000-01-01T00:00:00Z',NULL,NULL),
+                ('g3','p','reader','Team','t','2000-01-01T00:00:00Z',NULL,NULL),
+                ('g4','p','removed','Team','u','2000-01-01T00:00:00Z',NULL,NULL),
+                ('g5','p','owner','Team','v','2000-01-01T00:00:00Z',NULL,'2001-01-01T00:00:00Z');
+        "#).unwrap();
+        let db = Arc::new(sqlite::Database::open(&file.0).unwrap());
+        let store = Store::Sqlite(sqlite::Tables::new(db, definition));
+        let queue = QueueDefinition::parse(TEST_DISPATCH_QUEUE).unwrap();
+        let notifier = Notifier::new(store.clone(), queue.clone()).unwrap();
+        let agents =
+            crate::orm::agents::Agents::new(store, queue, "https://example.test/agents").unwrap();
+        (file, notifier, agents)
+    }
+
+    #[tokio::test]
+    async fn user_roles_without_access_grants_agree_and_stay_in_tenant() {
+        use crate::tenancy::{scope_tenant, TenantContext};
+        let (file, notifier, agents) = open_roles(|| {
+            static DEF: OnceLock<Definition> = OnceLock::new();
+            Ok(DEF.get_or_init(|| {
+                let mut def = role_definition();
+                def.tables.retain(|t| t.name != "Grant");
+                def
+            }))
+        });
+        let user = RecipientRef::user("u");
+        let client = notifier.store().client().await.unwrap();
+        assert_eq!(
+            notifier.current_permissions(&user).await.unwrap(),
+            Some(vec![])
+        );
+        assert!(agents
+            .permissions_of("user", "u", None, None)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(notifier
+            .role_holders(client.db(), "writer")
+            .await
+            .unwrap()
+            .is_empty());
+        for (tenant, expected) in [
+            ("alpha", vec!["write", "shared", "read"]),
+            ("beta", vec!["admin"]),
+        ] {
+            scope_tenant(TenantContext::for_test(tenant, None), async {
+                let held = notifier.current_permissions(&user).await.unwrap().unwrap();
+                assert_eq!(held, expected);
+                assert_eq!(
+                    agents
+                        .permissions_of("user", "u", None, None)
+                        .await
+                        .unwrap(),
+                    held
+                );
+                let writers = notifier.role_holders(client.db(), "writer").await.unwrap();
+                assert_eq!(writers.is_empty(), tenant != "alpha");
+            })
+            .await;
+        }
+        sqlite::rusqlite::Connection::open(&file.0)
+            .unwrap()
+            .execute_batch("DROP TABLE job")
+            .unwrap();
+        scope_tenant(TenantContext::for_test("alpha", None), async {
+            assert!(notifier.current_permissions(&user).await.is_err());
+            assert!(agents
+                .permissions_of("user", "u", None, None)
+                .await
+                .is_err());
+            assert!(agents
+                .permissions_of("user", "absent", None, None)
+                .await
+                .unwrap()
+                .is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn conflicting_user_roles_do_not_preserve_old_permissions() {
+        let (_file, notifier, agents) = open_roles(|| {
+            static DEF: OnceLock<Definition> = OnceLock::new();
+            Ok(DEF.get_or_init(|| {
+                let mut def = role_definition();
+                for table in &mut def.tables {
+                    match table.name.as_str() {
+                        "UserRoleGrant" => table.tenant_scoped = false,
+                        "Account" => table.access = Some("roles".into()),
+                        _ => {}
+                    }
+                }
+                def
+            }))
+        });
+        let user = RecipientRef::user("u");
+        assert_eq!(
+            notifier.current_permissions(&user).await.unwrap(),
+            Some(vec![])
+        );
+        assert!(agents
+            .permissions_of("user", "u", None, None)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+
+    #[tokio::test]
+    async fn access_roles_are_batched_by_name_and_fall_back_by_id_for_users() {
+        use crate::tenancy::{scope_tenant, TenantContext};
+        let (_file, notifier, agents) = open_roles(|| {
+            static DEF: OnceLock<Definition> = OnceLock::new();
+            Ok(DEF.get_or_init(|| {
+                let mut def = role_definition();
+                for table in &mut def.tables {
+                    match table.name.as_str() {
+                        "UserRoleGrant" => {
+                            table.tenant_scoped = false;
+                            table.relations.clear();
+                        }
+                        "Job" => {
+                            table.access = Some("roles".into());
+                            table.tenant_scoped = true;
+                            // No per-grant find_one may be needed for ids or names.
+                            table.statements.find_one = "invalid singleton lookup".to_owned();
+                        }
+                        _ => {}
+                    }
+                }
+                def
+            }))
+        });
+        let user = RecipientRef::user("u");
+        assert_eq!(
+            notifier.current_permissions(&user).await.unwrap(),
+            Some(vec![])
+        );
+        assert!(agents
+            .permissions_of("user", "u", None, None)
+            .await
+            .unwrap()
+            .is_empty());
+        scope_tenant(TenantContext::for_test("alpha", None), async {
+            let held = notifier.current_permissions(&user).await.unwrap().unwrap();
+            assert_eq!(held, ["write", "shared", "read"]);
+            assert_eq!(
+                agents
+                    .permissions_of("user", "u", None, None)
+                    .await
+                    .unwrap(),
+                held
+            );
+            let party = RecipientRef {
+                kind: "party".into(),
+                id: "p".into(),
+                table: Some("Company".into()),
+            };
+            let reader = notifier.reader_of(&party).await.unwrap();
+            let grants = reader.grants.unwrap();
+            assert_eq!(grants.len(), 4);
+            assert_eq!(grants[0].reaches["Ticket"], ["project"]);
+            assert_eq!(grants[1].target_id, "y");
+            assert_eq!(grants[2].reaches["Ticket"], ["team"]);
+            assert!(grants[3].reaches.is_empty());
+            let permissions = |grant| agents.permissions_of("party", "p", Some("Company"), grant);
+            assert_eq!(permissions(None).await.unwrap(), held);
+            assert_eq!(permissions(Some("g3")).await.unwrap(), ["read", "shared"]);
+            assert!(permissions(Some("g5")).await.unwrap().is_empty());
+        })
+        .await;
     }
 }

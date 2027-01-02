@@ -623,9 +623,12 @@ async fn append_on(
             .map_err(|err| format!("mcp: append to the event log: {err}").into());
     }
     #[cfg(feature = "sqlite")]
-    if let Some(appended) = db.sqlite_write(|connection| {
-        super::events_sql::lite::append_in(connection, sql, row, append, tenant)
-    }) {
+    if let Some(appended) = db
+        .sqlite_write(|connection| {
+            super::events_sql::lite::append_in(connection, sql, row, append, tenant)
+        })
+        .await
+    {
         return appended.map_err(|super::events_sql::lite::Failed(err)| {
             format!("mcp: append to the event log: {err}").into()
         });
@@ -670,21 +673,24 @@ async fn live_subscriptions(
             .collect());
     }
     #[cfg(feature = "sqlite")]
-    if let Some(rows) = db.sqlite_write(|connection| {
-        let mut statement = connection
-            .prepare(live)
-            .map_err(|err| super::events_sql::lite::Failed(err.to_string()))?;
-        let now = rfc3339_ms(now_ms);
-        let params = super::events_sql::lite::with_tenant(vec![&name, &now], &tenant);
-        let found = statement
-            .query_map(rusqlite::params_from_iter(params), |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .map_err(|err| super::events_sql::lite::Failed(err.to_string()))?;
-        found
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| super::events_sql::lite::Failed(err.to_string()))
-    }) {
+    if let Some(rows) = db
+        .sqlite_write(|connection| {
+            let mut statement = connection
+                .prepare(live)
+                .map_err(|err| super::events_sql::lite::Failed(err.to_string()))?;
+            let now = rfc3339_ms(now_ms);
+            let params = super::events_sql::lite::with_tenant(vec![&name, &now], &tenant);
+            let found = statement
+                .query_map(rusqlite::params_from_iter(params), |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })
+                .map_err(|err| super::events_sql::lite::Failed(err.to_string()))?;
+            found
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| super::events_sql::lite::Failed(err.to_string()))
+        })
+        .await
+    {
         return rows.map_err(|super::events_sql::lite::Failed(err)| {
             format!("mcp: read the webhook subscriptions: {err}").into()
         });

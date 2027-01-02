@@ -2,17 +2,15 @@
 //! added to those a row's documents mention, once, and nobody who may not
 //! read the row. The TypeScript notifier's `mentioned`.
 
-use std::time::Duration;
-
-use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use super::notifier::{failed, obj, refused, Notifier, RaiseInput, Result};
+use super::notifier::{failed, refused, Notifier, RaiseInput, Result};
 use super::same_id;
 use crate::orm::store::{in_task_tenant, PartQueue};
-use crate::queue::{Claim, QueueDefinition, QueueError, Slot};
+use crate::orm::values::obj;
+use crate::queue::{Claim, QueueDefinition, QueueError};
 use crate::share::{mentioned, person_reads, MentionsMessage};
-use crate::worker::{Claimed, WorkerQueue};
+use crate::worker::{Claimed, QueueAdapter};
 
 /// The id of the event that tells `person` of the message `message`, the
 /// same each time the message is handled, so a second time raises the event
@@ -99,78 +97,16 @@ pub struct MentionsQueue {
     queue: PartQueue<MentionsMessage>,
 }
 
-#[async_trait]
-impl WorkerQueue for MentionsQueue {
-    type Message = Claimed<MentionsMessage>;
+impl QueueAdapter for MentionsQueue {
+    type Inner = PartQueue<MentionsMessage>;
+    type Output = Claimed<MentionsMessage>;
 
-    fn name(&self) -> &str {
-        self.queue.name()
+    fn inner(&self) -> &Self::Inner {
+        &self.queue
     }
 
-    fn lease(&self) -> Duration {
-        self.queue.lease()
-    }
-
-    async fn claim(
-        &self,
-        n: usize,
-        lease: Duration,
-    ) -> std::result::Result<Vec<Claim<Self::Message>>, QueueError> {
-        let claims = self.queue.claim(n, lease).await?;
-        Ok(claims
-            .into_iter()
-            .map(|claim| Claim {
-                message: Claimed {
-                    id: claim.id.clone(),
-                    token: claim.token.clone(),
-                    tenant_id: claim.tenant_id.clone(),
-                    message: claim.message,
-                },
-                id: claim.id,
-                token: claim.token,
-                attempt: claim.attempt,
-                traceparent: claim.traceparent,
-                tenant_id: claim.tenant_id,
-            })
-            .collect())
-    }
-
-    async fn extend(
-        &self,
-        id: &str,
-        token: &str,
-        lease: Duration,
-    ) -> std::result::Result<(), QueueError> {
-        self.queue.extend(id, token, lease).await
-    }
-
-    async fn complete(&self, id: &str, token: &str) -> std::result::Result<(), QueueError> {
-        self.queue.complete(id, token).await
-    }
-
-    async fn fail(
-        &self,
-        id: &str,
-        token: &str,
-        cause: &str,
-    ) -> std::result::Result<bool, QueueError> {
-        self.queue.fail(id, token, cause).await
-    }
-
-    async fn release(&self, id: &str, token: &str) -> std::result::Result<(), QueueError> {
-        self.queue.release(id, token).await
-    }
-
-    async fn prune(&self, limit: usize) -> std::result::Result<u64, QueueError> {
-        self.queue.prune(limit).await
-    }
-
-    async fn slot(&self, slots: usize) -> std::result::Result<Option<Slot>, QueueError> {
-        self.queue.slot(slots).await
-    }
-
-    async fn next_due(&self) -> std::result::Result<Option<Duration>, QueueError> {
-        self.queue.next_due().await
+    fn map_claim(&self, claim: Claim<MentionsMessage>) -> Claim<Self::Output> {
+        claim.with_identity()
     }
 }
 

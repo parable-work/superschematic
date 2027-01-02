@@ -36,9 +36,7 @@ fn now_micros() -> i64 {
 }
 
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-fn quote_ident(ident: &str) -> String {
-    format!("\"{}\"", ident.replace('"', "\"\""))
-}
+use crate::sql_text::quote_identifier as quote_ident;
 
 #[cfg(feature = "postgres")]
 pub mod postgres {

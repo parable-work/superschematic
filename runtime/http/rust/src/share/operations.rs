@@ -933,9 +933,7 @@ fn ends_at(request: &ShareRequest) -> Result<Value, ApiError> {
         .ok_or_else(|| member_refusal("endsAt", "future", "must be a time to come"))
 }
 
-fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
+use crate::sql_text::quote_identifier as quote;
 
 /// The read of the live row `key` of `target`, its own audience, which with
 /// `hold` holds the row on Postgres; a SQLite transaction holds the file.
