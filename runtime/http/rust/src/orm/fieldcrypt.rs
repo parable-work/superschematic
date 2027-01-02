@@ -152,10 +152,7 @@ pub fn field_key_id(raw: &[u8]) -> String {
     let mut input = b"superschematic field key\0".to_vec();
     input.extend_from_slice(raw);
     let sum = digest(&SHA256, &input);
-    sum.as_ref()[..4]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::encoding::hex::encode(&sum.as_ref()[..4])
 }
 
 /// Whether `tag` is a valid v2 envelope type tag.

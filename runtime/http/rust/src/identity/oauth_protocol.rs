@@ -4,6 +4,7 @@
 //! base URL derivation, RFC 9728 / RFC 8414 discovery metadata, MCP 401
 //! `WWW-Authenticate` challenges, scope parsing, and audience checks.
 
+use crate::encoding::percent::{form as form_encode, form_decode};
 use std::collections::HashSet;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -366,58 +367,6 @@ pub fn scope_names(scope: &str) -> Option<Vec<String>> {
         }
     }
     Some(out)
-}
-
-/// Percent-encodes `value` as `application/x-www-form-urlencoded` (WHATWG
-/// `URLSearchParams` encoding: spaces as `+`, unreserved ASCII kept, other
-/// bytes `%XX`).
-pub(crate) fn form_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b' ' => out.push('+'),
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
-                out.push(char::from(byte));
-            }
-            other => {
-                use std::fmt::Write;
-                let _ = write!(out, "%{other:02X}");
-            }
-        }
-    }
-    out
-}
-
-/// Decodes an `application/x-www-form-urlencoded` key or value (`+` -> space,
-/// `%XX` -> byte, lossy UTF-8).
-pub(crate) fn form_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => {
-                out.push(b' ');
-                i += 1;
-            }
-            b'%' if i + 2 < bytes.len() => {
-                let hi = char::from(bytes[i + 1]).to_digit(16);
-                let lo = char::from(bytes[i + 2]).to_digit(16);
-                if let (Some(h), Some(l)) = (hi, lo) {
-                    out.push((h << 4 | l) as u8);
-                    i += 3;
-                } else {
-                    out.push(b'%');
-                    i += 1;
-                }
-            }
-            other => {
-                out.push(other);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Parses an `application/x-www-form-urlencoded` query or body string into

@@ -10,6 +10,18 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+/// Compare all bytes, including the unmatched tail of unequal lengths.
+/// The length difference must count even when that tail consists of zeros.
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(std::hint::black_box(x ^ y));
+    }
+    std::hint::black_box(diff) == 0
+}
+
 /// An algorithm a service credential may be signed with. There is no `none`
 /// and no HMAC: a callee holds no secret it could sign with as its caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -398,6 +410,17 @@ mod tests {
     use super::testing::Signer;
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn equality_checks_all_bytes_and_the_full_length() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"secret", b"secret"));
+        for other in [&b"Secret"[..], b"secreT", b"secret\0", b"secre"] {
+            assert!(!constant_time_eq(b"secret", other));
+            assert!(!constant_time_eq(other, b"secret"));
+        }
+        assert!(!constant_time_eq(b"", &[0; 256]));
+    }
 
     fn key(signer: &Signer) -> PublicKey {
         match signer.jwk("k") {

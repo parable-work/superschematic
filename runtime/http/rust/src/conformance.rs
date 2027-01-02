@@ -265,13 +265,10 @@ pub fn hash_label(raw: &str) -> String {
         return String::new();
     }
     let digest = digest::digest(&digest::SHA256, raw.as_bytes());
-    let mut out = String::with_capacity(7 + 32);
-    out.push_str("sha256:");
-    for b in &digest.as_ref()[..16] {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+    format!(
+        "sha256:{}",
+        crate::encoding::hex::encode(&digest.as_ref()[..16])
+    )
 }
 
 /// Mutable per-request conformance state bound into the active request scope.

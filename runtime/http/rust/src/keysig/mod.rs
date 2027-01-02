@@ -47,42 +47,19 @@ const DEFAULT_JWKS_MAX_AGE_SECS: u64 = 3600;
 const DEFAULT_JWKS_STALE_WINDOW_SECS: u64 = 900;
 const DEFAULT_JWKS_REFRESH_MIN_INTERVAL_SECS: u64 = 60;
 
-pub fn hex_encode(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
+pub use crate::encoding::hex::encode as hex_encode;
 
 pub fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
-    if !s.len().is_multiple_of(2) {
-        return Err("keysig: odd-length hex string".to_string());
-    }
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for pair in bytes.as_chunks::<2>().0 {
-        let hi = hex_nibble(pair[0])?;
-        let lo = hex_nibble(pair[1])?;
-        out.push((hi << 4) | lo);
-    }
-    Ok(out)
-}
+    use crate::encoding::hex;
 
-fn hex_nibble(b: u8) -> Result<u8, String> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err("keysig: invalid hex character".to_string()),
-    }
+    hex::decode(s).map_err(|error| match error {
+        hex::Error::OddLength => "keysig: odd-length hex string".to_owned(),
+        hex::Error::InvalidDigit => "keysig: invalid hex character".to_owned(),
+    })
 }
 
 pub fn body_sha256(body: &[u8]) -> String {
-    let d = digest::digest(&digest::SHA256, body);
-    hex_encode(d.as_ref())
+    crate::encoding::sha256_hex(body)
 }
 
 pub fn canonical_string(

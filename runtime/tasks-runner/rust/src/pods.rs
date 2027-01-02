@@ -1043,7 +1043,7 @@ impl PodsClient {
 
         let idem = format!(
             "download-{pod_id}-{}",
-            &hex_encode(&Sha256::digest(workspace_path.as_bytes()))[..16]
+            &superschematic_tasks::digest_value(workspace_path)[..16]
         );
         let transfer = match self
             .create_transfer(
@@ -1212,7 +1212,7 @@ impl PodsClient {
             tokio::fs::create_dir_all(parent).await?;
         }
         tokio::fs::write(dest_path, &bytes).await?;
-        let sha256 = hex_encode(&Sha256::digest(&bytes));
+        let sha256 = superschematic_tasks::sha256_hex(&bytes);
         let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
         Ok((sha256, size))
     }

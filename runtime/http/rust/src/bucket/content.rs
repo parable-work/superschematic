@@ -7,14 +7,11 @@
 //! plain bucket for the caller that needs one. The three runtimes answer
 //! `runtime/http/testdata/content_bucket_parity.json` alike.
 
-use std::fmt::Write as _;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
-
-use aws_lc_rs::digest;
 
 use super::{Body, Bucket, BucketError, PutOptions, Reader, SignedUrlOptions, Stream};
 
@@ -132,11 +129,7 @@ impl ContentBucket {
         options: ContentPutOptions,
     ) -> Result<ContentObject, BucketError> {
         let data = self.read_whole(body).await?;
-        let sum = digest::digest(&digest::SHA256, &data);
-        let mut hash = String::with_capacity(64);
-        for byte in sum.as_ref() {
-            let _ = write!(hash, "{byte:02x}");
-        }
+        let hash = crate::encoding::sha256_hex(&data);
         let size = data.len() as u64;
         let put = self
             .raw

@@ -14,6 +14,7 @@
 use crate::auth::{
     bearer_token, Authenticator, Credential, CredentialKind, Principal, PrincipalKind,
 };
+use crate::encoding::percent::{component as percent_encode, header_url};
 #[cfg(feature = "identity")]
 use crate::identity::{
     DirectorySettings, ExternalCaller, ExternalSignIn, ExternalSubject, ExternalUsers, Transport,
@@ -450,18 +451,6 @@ fn location_on(origin: &str, target: &str) -> String {
     } else {
         header_url(&format!("{origin}{target}"))
     }
-}
-
-/// The URL with the characters that a header cannot hold percent-encoded.
-fn header_url(url: &str) -> String {
-    url.bytes().fold(String::new(), |mut out, byte| {
-        if byte.is_ascii_graphic() {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-        out
-    })
 }
 
 #[cfg(not(feature = "http-client"))]
@@ -1311,22 +1300,6 @@ impl OidcTokenClient for ReqwestOidcTokenClient {
         let _ = req.send().await;
         Ok(())
     }
-}
-
-fn percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                out.push(byte as char);
-            }
-            _ => {
-                out.push('%');
-                out.push_str(&format!("{byte:02X}"));
-            }
-        }
-    }
-    out
 }
 
 fn encode_form(pairs: &[(String, String)]) -> String {

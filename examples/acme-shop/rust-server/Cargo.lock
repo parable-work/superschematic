@@ -2793,6 +2793,7 @@ dependencies = [
 name = "superschematic-engine-pg"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "tokio-postgres",
 ]
 
@@ -2848,7 +2849,7 @@ dependencies = [
 name = "superschematic-rules-adapter"
 version = "0.0.0"
 dependencies = [
- "bytes",
+ "futures-util",
  "serde",
  "serde_json",
  "superschematic-engine-pg",

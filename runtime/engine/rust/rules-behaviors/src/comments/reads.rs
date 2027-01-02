@@ -12,7 +12,7 @@ use super::{CommentsConfig, NAME};
 use crate::moderation;
 use crate::paging::{page, page_request, Page};
 
-pub(super) const LIST_MESSAGES: &str = "listMessages";
+pub const LIST_MESSAGES: &str = "listMessages";
 pub(super) const GET_MESSAGE: &str = "getMessage";
 pub(super) const LIST_EDITS: &str = "listEdits";
 pub(super) const LIST_REACTIONS: &str = "listReactions";

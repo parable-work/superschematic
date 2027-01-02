@@ -242,12 +242,7 @@ mod shared {
     /// The SHA-256 of a token's text, as the grant's `tokenHash` holds it:
     /// lowercase hex.
     pub fn grant_token_hash(token: &str) -> String {
-        let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, token.as_bytes());
-        digest
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        crate::encoding::sha256_hex(token)
     }
 
     /// A new grant's token: `grant_` and 43 characters of base64url, 32

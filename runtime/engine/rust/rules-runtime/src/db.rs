@@ -11,6 +11,10 @@ use crate::values::Dialect;
 pub trait Db {
     fn dialect(&self) -> Dialect;
 
+    /// A publish can replace the shape of cached SELECT * statements.
+    /// Borrowed hosts without a statement cache need no invalidation.
+    fn invalidate_statements(&mut self) {}
+
     /// Runs statements with no parameters and no rows.
     fn batch(&mut self, sql: &str) -> Result<(), Refusal>;
 

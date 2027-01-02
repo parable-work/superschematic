@@ -7,6 +7,13 @@
 
 #![cfg_attr(not(any(feature = "postgres", feature = "sqlite")), allow(dead_code))]
 
+// The identity store uses its own transaction adapter, including for
+// identity-postgres builds without the ORM. Both adapters use SET LOCAL.
+#[cfg(any(feature = "postgres", feature = "identity"))]
+pub(crate) const SET_TENANT: &str = "SELECT set_config('app.tenant_id', $1, true)";
+#[cfg(any(feature = "postgres", feature = "identity"))]
+pub(crate) const BYPASS_TENANT: &str = "SELECT set_config('app.tenant_bypass', 'on', true)";
+
 /// Quotes an identifier as Postgres and SQLite both read it: the name in
 /// double quotes, each double quote doubled.
 pub(crate) fn quote_identifier(name: &str) -> String {

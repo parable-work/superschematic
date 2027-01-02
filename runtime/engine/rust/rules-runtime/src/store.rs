@@ -364,6 +364,7 @@ impl<C: Db> RuntimeStore<C> {
     fn follow(&mut self) -> Result<(), Refusal> {
         let Some(state) = self.state()? else {
             if !self.types.model_hash.is_empty() || !self.types.types.is_empty() {
+                self.db.invalidate_statements();
                 self.types = Arc::new(Types::default());
             }
             return Ok(());
@@ -399,6 +400,9 @@ impl<C: Db> RuntimeStore<C> {
         {
             return Ok(());
         }
+        // A publish by another server can change a query's result columns
+        // without changing its SQL. Discard the old plans before following it.
+        self.db.invalidate_statements();
         let record = self
             .read_record()?
             .ok_or_else(|| internal("the runtime record went while it was read"))?;

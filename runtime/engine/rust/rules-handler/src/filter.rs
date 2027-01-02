@@ -552,7 +552,7 @@ pub fn ordered_sort(model: &Model) -> Vec<Sort> {
     let Some(used) = model
         .uses
         .iter()
-        .find(|used| used.spec.behavior == "Ordered")
+        .find(|used| used.spec.behavior == superschematic_rules_behaviors::ordered::NAME)
     else {
         return Vec::new();
     };

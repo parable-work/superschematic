@@ -912,7 +912,8 @@ pub fn route_request(
     params: &BTreeMap<String, Value>,
     incoming: &http::request::Parts,
 ) -> Result<http::Request<bytes::Bytes>, SubscriptionErrorEvent> {
-    use crate::mcp::{encode, wire_text, PATH_KEPT, QUERY_KEPT};
+    use crate::encoding::percent;
+    use crate::mcp::wire_text;
 
     let mut path = path_template.to_owned();
     let mut query: Vec<(String, String)> = Vec::new();
@@ -920,7 +921,7 @@ pub fn route_request(
         let placeholder = format!("{{{name}}}");
         if path.contains(&placeholder) {
             if !value.is_null() {
-                path = path.replace(&placeholder, &encode(&wire_text(value), PATH_KEPT, false));
+                path = path.replace(&placeholder, &percent::js_component(&wire_text(value)));
             }
             continue;
         }
@@ -948,9 +949,9 @@ pub fn route_request(
     }
     for (index, (key, value)) in query.iter().enumerate() {
         path.push(if index == 0 { '?' } else { '&' });
-        path.push_str(&encode(key, QUERY_KEPT, true));
+        path.push_str(&percent::form(key));
         path.push('=');
-        path.push_str(&encode(value, QUERY_KEPT, true));
+        path.push_str(&percent::form(value));
     }
     let uri: http::Uri = path.parse().map_err(|_| SubscriptionErrorEvent {
         status: 400,

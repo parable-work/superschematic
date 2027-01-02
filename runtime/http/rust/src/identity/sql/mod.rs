@@ -765,11 +765,8 @@ impl SqlStore {
         tenant: Option<&str>,
     ) -> Result<(), StoreError> {
         if let Some(tenant) = tenant.filter(|_| self.dialect == Dialect::Postgres) {
-            q.rows(
-                "SELECT set_config('app.tenant_id', $1, true)",
-                &[tenant.into()],
-            )
-            .await?;
+            q.rows(crate::sql_text::SET_TENANT, &[tenant.into()])
+                .await?;
         }
         Ok(())
     }
@@ -778,8 +775,7 @@ impl SqlStore {
     /// Postgres: a deleted role's go in each.
     async fn set_tenant_bypass(&self, q: &mut dyn Run) -> Result<(), StoreError> {
         if self.dialect == Dialect::Postgres && self.t.grant_tenant.is_some() {
-            q.rows("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
-                .await?;
+            q.rows(crate::sql_text::BYPASS_TENANT, &[]).await?;
         }
         Ok(())
     }

@@ -7,36 +7,7 @@
 /// but keeps an escape it cannot decode (`%ZZ`) as text, so without this
 /// check `%ZZ` and `%25ZZ` would reach the implementation as the same value.
 pub fn path_is_percent_encoded(path: &str) -> bool {
-    percent_decode(path).is_some()
-}
-
-/// Decodes a percent-encoded path or path segment into UTF-8, rejecting
-/// incomplete escapes, non-hex escapes, and byte sequences that are not UTF-8.
-pub(crate) fn percent_decode(path: &str) -> Option<String> {
-    let bytes = path.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'%' {
-            decoded.push(bytes[i]);
-            i += 1;
-            continue;
-        }
-        let high = bytes.get(i + 1).copied().and_then(hex_digit);
-        let low = bytes.get(i + 2).copied().and_then(hex_digit);
-        match (high, low) {
-            (Some(high), Some(low)) => decoded.push(high << 4 | low),
-            _ => return None,
-        }
-        i += 3;
-    }
-    String::from_utf8(decoded).ok()
-}
-
-fn hex_digit(byte: u8) -> Option<u8> {
-    char::from(byte)
-        .to_digit(16)
-        .and_then(|digit| u8::try_from(digit).ok())
+    crate::encoding::percent::decode_utf8(path).is_some()
 }
 
 #[cfg(test)]

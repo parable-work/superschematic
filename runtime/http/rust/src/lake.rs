@@ -162,7 +162,7 @@ fn quote_identifier(ident: &str) -> Result<String, LakeError> {
             message: format!("invalid SQL identifier \"{ident}\""),
         });
     }
-    Ok(format!("\"{ident}\""))
+    Ok(crate::sql_text::quote_identifier(ident))
 }
 
 fn placeholder(dialect: LakeDialect, index_1_based: usize) -> String {
@@ -340,19 +340,6 @@ pub fn compile_lake_select_sql(
     })
 }
 
-fn constant_time_eq(a: &str, b: &str) -> bool {
-    let ab = a.as_bytes();
-    let bb = b.as_bytes();
-    let max_len = ab.len().max(bb.len());
-    let mut diff = ab.len() ^ bb.len();
-    for i in 0..max_len {
-        let av = ab.get(i).copied().unwrap_or(0);
-        let bv = bb.get(i).copied().unwrap_or(0);
-        diff |= usize::from(av ^ bv);
-    }
-    diff == 0
-}
-
 /// Server handler backing the Live Data Lake endpoints.
 pub struct LakeHandler {
     manifest: LakeManifest,
@@ -412,7 +399,8 @@ impl LakeHandler {
             return false;
         }
         let token = raw[7..].trim();
-        !token.is_empty() && constant_time_eq(token, &self.bearer_token)
+        !token.is_empty()
+            && crate::jws::constant_time_eq(token.as_bytes(), self.bearer_token.as_bytes())
     }
 
     pub fn manifest(&self) -> &LakeManifest {

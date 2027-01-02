@@ -3,6 +3,7 @@
 //! the credentialed CORS layer for those origins
 //! (`runtime/http/testdata/README.md`, section `crossOrigin`).
 
+use crate::encoding::percent::{decode as percent_decode, Mode};
 use std::fmt;
 
 use http::header::{HOST, ORIGIN};
@@ -140,7 +141,7 @@ pub(crate) fn origin_parts(raw: &str) -> Option<OriginParts> {
         None => (raw, None),
     };
     if let Some(fragment) = fragment {
-        percent_decode(fragment.as_bytes(), Mode::Other)?;
+        percent_decode(fragment.as_bytes(), Mode::Component)?;
     }
     let mut parts = OriginParts {
         scheme: String::new(),
@@ -194,11 +195,11 @@ pub(crate) fn origin_parts(raw: &str) -> Option<OriginParts> {
             if !userinfo.chars().all(is_userinfo_char) {
                 return None;
             }
-            percent_decode(userinfo.as_bytes(), Mode::Other)?;
+            percent_decode(userinfo.as_bytes(), Mode::Component)?;
             parts.user = true;
         }
     }
-    let decoded = percent_decode(path.as_bytes(), Mode::Other)?;
+    let decoded = percent_decode(path.as_bytes(), Mode::Component)?;
     parts.path = !path.is_empty();
     parts.path_slash = decoded.ends_with(b"/");
     parts.path_str = String::from_utf8_lossy(&decoded).into_owned();
@@ -236,45 +237,6 @@ fn parse_host(host: &str) -> Option<Vec<u8>> {
         return None;
     }
     percent_decode(host.as_bytes(), Mode::Host)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Host,
-    Other,
-}
-
-/// `s` with its percent escapes decoded, or `None` for an escape without two
-/// hex digits, and in a host, for a byte it must escape or an escape of an
-/// ASCII byte but `%25`.
-fn percent_decode(s: &[u8], mode: Mode) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(s.len());
-    let mut i = 0;
-    while i < s.len() {
-        let c = s[i];
-        if c == b'%' {
-            let high = s.get(i + 1).and_then(|c| char::from(*c).to_digit(16))?;
-            let low = s.get(i + 2).and_then(|c| char::from(*c).to_digit(16))?;
-            if mode == Mode::Host && high < 8 && &s[i..i + 3] != b"%25" {
-                return None;
-            }
-            out.push(u8::try_from(high << 4 | low).ok()?);
-            i += 3;
-            continue;
-        }
-        if mode == Mode::Host && c < 0x80 && host_escapes(c) {
-            return None;
-        }
-        out.push(c);
-        i += 1;
-    }
-    Some(out)
-}
-
-/// Whether a host must escape an ASCII byte, as Go's `shouldEscape` has it
-/// for a host.
-fn host_escapes(c: u8) -> bool {
-    !(c.is_ascii_alphanumeric() || b"!$&'()*+,;=:[]<>\"-_.~".contains(&c))
 }
 
 fn is_userinfo_char(c: char) -> bool {

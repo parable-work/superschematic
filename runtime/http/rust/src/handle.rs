@@ -250,7 +250,7 @@ pub fn decode_path_captures(
     }
     let mut decoded = HashMap::with_capacity(raw.len());
     for (key, value) in raw {
-        let Some(value) = crate::path::percent_decode(&value) else {
+        let Some(value) = crate::encoding::percent::decode_utf8(&value) else {
             return Err(ApiError::bad_request(
                 "The request path is not valid percent-encoding",
             ));

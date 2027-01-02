@@ -39,9 +39,7 @@ pub struct MentionsMessage {
     pub writer: Option<String>,
 }
 
-fn quote(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
+use crate::sql_text::quote_identifier as quote;
 
 /// The mentions table of `table`'s rows.
 fn definition_of<'d>(

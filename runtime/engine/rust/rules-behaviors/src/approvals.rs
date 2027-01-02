@@ -860,6 +860,31 @@ fn requirement_of(
     })
 }
 
+/// Whether a use asks to validate rows of the given type. A host needs
+/// this before it can run the owner type's validate_referenced hook.
+/// Both dynamic requirements and their floor may read another type.
+pub fn validates_rows_of(used: &superschematic_rules::UseSpec, type_name: &str) -> bool {
+    if used.behavior != NAME {
+        return false;
+    }
+    let Some(gates) = used
+        .config
+        .as_ref()
+        .and_then(|cfg| cfg.get("gates"))
+        .and_then(Value::as_object)
+    else {
+        return false;
+    };
+    gates.values().any(|gate| {
+        ["requirementsFrom", "floorFrom"].iter().any(|source| {
+            gate.get(*source)
+                .and_then(|from| from.get("schema"))
+                .and_then(Value::as_str)
+                == Some(type_name)
+        })
+    })
+}
+
 // validate_requirement_row checks every member of a requirement row at
 // write time (#625) and collects every field-level issue so creates and
 // updates on a `requirementsFrom` table fail fast with `invalid_instance`.

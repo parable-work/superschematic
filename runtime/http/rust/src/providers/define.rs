@@ -644,21 +644,15 @@ impl ExtensionAuthenticator {
     }
 }
 
-fn equal(a: &[u8], b: &[u8]) -> bool {
-    let mut diff = a.len() ^ b.len();
-    for i in 0..a.len().max(b.len()) {
-        diff |= usize::from(a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0));
-    }
-    diff == 0
-}
-
 #[async_trait]
 impl Authenticator for ExtensionAuthenticator {
     async fn authenticate(&self, request: &Parts) -> Result<Option<Principal>, ApiError> {
         if let Some(token) = bearer_token(&request.headers) {
             for entry in &self.keys {
                 let want = entry.key.reveal();
-                if !want.is_empty() && equal(token.as_bytes(), want.as_bytes()) {
+                if !want.is_empty()
+                    && crate::jws::constant_time_eq(token.as_bytes(), want.as_bytes())
+                {
                     return Ok(Some(extension_principal(&entry.name, &entry.role)));
                 }
             }

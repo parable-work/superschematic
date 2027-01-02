@@ -5,6 +5,7 @@
 //! `runtime/schema/go/audit`, and TypeScript's `@superschematic/http-runtime/audit`,
 //! verified against the shared `testdata/audit_vectors.json` corpus.
 
+use crate::encoding::{hex, sha256_hex_parts};
 use std::collections::BTreeMap;
 use std::fmt;
 
@@ -150,7 +151,7 @@ pub fn compute_entry_hash(
     update_tlv(&mut ctx, 0x03, prev_hash.as_bytes());
     update_tlv(&mut ctx, 0x04, &created_at_utc_micros.to_be_bytes());
     update_tlv(&mut ctx, 0x05, canonical_payload.as_bytes());
-    hex_lower(ctx.finish().as_ref())
+    hex::encode(ctx.finish().as_ref())
 }
 
 /// Canonicalize `payload` and compute the TLV SHA-256 entry hash.
@@ -177,24 +178,14 @@ fn update_tlv(ctx: &mut Context, tag: u8, bytes: &[u8]) {
     ctx.update(bytes);
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
-}
-
 /// Compute the SHA-256 digest of a [`DecisionReceiptBody`].
 pub fn compute_receipt_digest(body: &DecisionReceiptBody) -> Result<String, AuditError> {
     let value = serde_json::to_value(body).map_err(|e| AuditError::Serialization(e.to_string()))?;
     let canonical = canonical_json(&value)?;
-    let mut ctx = Context::new(&SHA256);
-    ctx.update(RECEIPT_DOMAIN_PREFIX.as_bytes());
-    ctx.update(canonical.as_bytes());
-    Ok(hex_lower(ctx.finish().as_ref()))
+    Ok(sha256_hex_parts(&[
+        RECEIPT_DOMAIN_PREFIX.as_bytes(),
+        canonical.as_bytes(),
+    ]))
 }
 
 /// Input for minting a canonical decision receipt for a `@versionGraph` release (D138, #925).
@@ -267,10 +258,10 @@ pub fn build_version_graph_release_receipt(
 pub fn compute_checkpoint_digest(body: &ChainCheckpointBody) -> Result<String, AuditError> {
     let value = serde_json::to_value(body).map_err(|e| AuditError::Serialization(e.to_string()))?;
     let canonical = canonical_json(&value)?;
-    let mut ctx = Context::new(&SHA256);
-    ctx.update(CHECKPOINT_DOMAIN_PREFIX.as_bytes());
-    ctx.update(canonical.as_bytes());
-    Ok(hex_lower(ctx.finish().as_ref()))
+    Ok(sha256_hex_parts(&[
+        CHECKPOINT_DOMAIN_PREFIX.as_bytes(),
+        canonical.as_bytes(),
+    ]))
 }
 
 /// Compute the RFC 7638 JWK thumbprint `keyId` for a 32-byte raw Ed25519 public key.
@@ -783,23 +774,8 @@ fn decode_b64_any(s: &str) -> Result<Vec<u8>, AuditError> {
 }
 
 fn decode_hex(s: &str) -> Result<Vec<u8>, AuditError> {
-    if !s.len().is_multiple_of(2) {
-        return Err(AuditError::InvalidKey("odd hex length".to_owned()));
-    }
-    let mut out = Vec::with_capacity(s.len() / 2);
-    for chunk in s.as_bytes().as_chunks::<2>().0 {
-        let hi = hex_val(chunk[0])?;
-        let lo = hex_val(chunk[1])?;
-        out.push((hi << 4) | lo);
-    }
-    Ok(out)
-}
-
-fn hex_val(b: u8) -> Result<u8, AuditError> {
-    match b {
-        b'0'..=b'9' => Ok(b - b'0'),
-        b'a'..=b'f' => Ok(b - b'a' + 10),
-        b'A'..=b'F' => Ok(b - b'A' + 10),
-        _ => Err(AuditError::InvalidKey("invalid hex digit".to_owned())),
-    }
+    hex::decode(s).map_err(|error| match error {
+        hex::Error::OddLength => AuditError::InvalidKey("odd hex length".to_owned()),
+        hex::Error::InvalidDigit => AuditError::InvalidKey("invalid hex digit".to_owned()),
+    })
 }

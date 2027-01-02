@@ -376,7 +376,7 @@ pub fn chunk_digest(
     let header = format!("chunk:v1\0{}\0{}\0", store_kind.as_str(), chunk_seq);
     ctx.update(header.as_bytes());
     ctx.update(canonical_payload);
-    hex_lower(ctx.finish().as_ref())
+    crate::encoding::hex::encode(ctx.finish().as_ref())
 }
 
 /// Computes the deterministic SHA-256 hex digest over all chunks of a frozen
@@ -396,17 +396,7 @@ pub fn inventory_digest(chunks: &[ManifestChunk]) -> String {
         );
         ctx.update(line.as_bytes());
     }
-    hex_lower(ctx.finish().as_ref())
-}
-
-fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out
+    crate::encoding::hex::encode(ctx.finish().as_ref())
 }
 
 /// Current UTC Unix timestamp in milliseconds.
@@ -2284,7 +2274,7 @@ pub mod postgres {
     async fn begin(client: &mut Client) -> Result<Transaction<'_>, ErasureError> {
         let doing = "begin an erasure's transaction";
         let tx = client.transaction().await.map_err(failed(doing))?;
-        tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
+        crate::orm::postgres::bypass_tenant(&tx)
             .await
             .map_err(failed(doing))?;
         Ok(tx)

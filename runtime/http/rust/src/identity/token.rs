@@ -136,12 +136,7 @@ pub fn oauth_refresh_token_from_bytes(bytes: &[u8; TOKEN_BYTES]) -> String {
 /// its key: the lowercase hexadecimal SHA-256 of the whole text, an API
 /// key's prefix included, a `Crypto.SHA256`.
 pub fn hash_token(token: &str) -> String {
-    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, token.as_bytes());
-    digest
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    crate::encoding::sha256_hex(token)
 }
 
 /// Whether `s` has a token's shape: 43 characters of the base64url

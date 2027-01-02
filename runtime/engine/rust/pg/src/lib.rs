@@ -1,4 +1,8 @@
-//! The rules crates' one Postgres layer: what a server's error means to
+//! The rules crates share PostgreSQL bindings ([`Text`], [`inferred`]),
+//! a binary column decoder ([`Cell`]) and prepared statements tied to
+//! one client ([`Cached`]). The `sync` feature supports owned sessions.
+//!
+//! This layer also defines what a server's error means to
 //! the caller ([`classify`]), and how a connection string's `sslmode` is
 //! read and honoured ([`read_ssl_mode`], and with the `tls` feature
 //! [`tls`]).
@@ -11,11 +15,15 @@
 //! that cannot depend on this one, reads `sslmode` the same way.
 
 mod classify;
+mod session;
 mod sslmode;
 #[cfg(feature = "tls")]
 mod tls;
+mod values;
 
 pub use classify::{class_of, classify, Class};
+pub use session::Cached;
 pub use sslmode::{read_ssl_mode, Verify};
 #[cfg(feature = "tls")]
 pub use tls::{tls, tls_for, Tls, TlsError};
+pub use values::{bound, inferred, Cell, Parameter, Text};

@@ -1519,7 +1519,7 @@ async fn receive(
         columns,
         ignored,
         lines: file.lines,
-        digest: digest.as_ref().iter().map(|b| format!("{b:02x}")).collect(),
+        digest: crate::encoding::hex::encode(digest.as_ref()),
     })
 }
 

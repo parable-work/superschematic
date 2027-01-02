@@ -643,12 +643,7 @@ pub fn rate_limit_name(
     window_start: i64,
     client_key: &str,
 ) -> Result<String, MemoryStoreError> {
-    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, client_key.as_bytes());
-    let mut client = String::with_capacity(64);
-    for byte in digest.as_ref() {
-        use std::fmt::Write as _;
-        let _ = write!(client, "{byte:02x}");
-    }
+    let client = crate::encoding::sha256_hex(client_key);
     name(
         RATE_LIMIT_DECLARATION,
         &[service, operation, &window_start.to_string(), &client],

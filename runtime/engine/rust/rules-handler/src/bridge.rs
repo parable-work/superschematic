@@ -1206,20 +1206,7 @@ impl Bridge<'_> {
                 continue;
             }
             let targets = owner.uses.iter().any(|used| {
-                used.behavior == "Approvals"
-                    && used
-                        .config
-                        .as_ref()
-                        .and_then(|cfg| cfg.get("gates"))
-                        .and_then(Value::as_object)
-                        .is_some_and(|gates| {
-                            gates.values().any(|gate| {
-                                gate.get("requirementsFrom")
-                                    .and_then(|from| from.get("schema"))
-                                    .and_then(Value::as_str)
-                                    == Some(spec.name.as_str())
-                            })
-                        })
+                superschematic_rules_behaviors::approvals::validates_rows_of(used, &spec.name)
             });
             if targets {
                 effective.to_mut().validated_by.push(owner.name.clone());
@@ -1721,6 +1708,55 @@ fn name_created(spec: &TypeSpec, command: &Command, changes: &mut ChangeSet) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn approval_sources_include_the_floor_and_add_each_owner_once() {
+        use superschematic_rules::UseSpec;
+
+        let gates = serde_json::json!({
+            "gates": {
+                "approved": {
+                    "requirementsFrom": {"schema":"Requirement", "link":"document"},
+                    "floorFrom": {"schema":"Minimum", "link":"document"}
+                },
+                "published": {"floorFrom": {"schema":"Minimum", "link":"document"}}
+            }
+        });
+        let specs = BTreeMap::from([
+            (
+                "Doc".to_owned(),
+                TypeSpec::new("Doc").with(UseSpec::on_type("Approvals", gates.clone())),
+            ),
+            (
+                "Other".to_owned(),
+                TypeSpec::new("Other").with(UseSpec::on_type("Custom", gates)),
+            ),
+        ]);
+        let bridge = Bridge {
+            core: &Core::new(),
+            specs: &specs,
+            hearing: &BTreeSet::new(),
+            own: None,
+            readable: None,
+            reading: Reading::Rows,
+            keeps: &BTreeSet::new(),
+            namespace: "",
+            holds: None,
+        };
+        for source in ["Requirement", "Minimum"] {
+            let spec = TypeSpec::new(source);
+            let effective = bridge.effective_spec(&spec);
+            assert_eq!(effective.validated_by, ["Doc"]);
+            assert!(matches!(
+                bridge.effective_spec(&effective),
+                Cow::Borrowed(_)
+            ));
+        }
+        assert!(bridge
+            .effective_spec(&TypeSpec::new("Unrelated"))
+            .validated_by
+            .is_empty());
+    }
 
     #[test]
     fn shown_rows_only_answer_known_live_keys_on_their_own_type() {

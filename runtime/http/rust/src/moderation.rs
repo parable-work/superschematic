@@ -694,10 +694,8 @@ pub fn identity_permissions(store: Arc<dyn crate::identity::Store>) -> Permissio
 /// Best-effort error logger for post-commit side effects (notifier, revocation).
 pub type BestEffortErrorFn = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
-#[cfg_attr(not(any(feature = "sqlite", feature = "postgres")), allow(dead_code))]
-pub(crate) fn quote_ident(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+pub(crate) use crate::sql_text::quote_identifier as quote_ident;
 
 #[cfg_attr(not(any(feature = "sqlite", feature = "postgres")), allow(dead_code))]
 fn validate_action_input(

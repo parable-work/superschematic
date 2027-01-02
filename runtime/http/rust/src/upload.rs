@@ -714,7 +714,7 @@ pub(crate) fn parse_header_params(text: &str) -> HashMap<String, String> {
             let Some((_, encoded)) = rest.split_once('\'') else {
                 continue;
             };
-            let Some(decoded) = percent_decode_utf8(encoded) else {
+            let Some(decoded) = crate::encoding::percent::decode_utf8(encoded) else {
                 continue;
             };
             decoded
@@ -724,33 +724,6 @@ pub(crate) fn parse_header_params(text: &str) -> HashMap<String, String> {
         params.entry(key).or_insert(decoded);
     }
     params
-}
-
-fn percent_decode_utf8(input: &str) -> Option<String> {
-    let bytes = input.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hi = bytes.get(i + 1).copied().and_then(hex_nibble)?;
-            let lo = bytes.get(i + 2).copied().and_then(hex_nibble)?;
-            out.push((hi << 4) | lo);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
-}
-
-fn hex_nibble(byte: u8) -> Option<u8> {
-    match byte {
-        b'0'..=b'9' => Some(byte - b'0'),
-        b'a'..=b'f' => Some(byte - b'a' + 10),
-        b'A'..=b'F' => Some(byte - b'A' + 10),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

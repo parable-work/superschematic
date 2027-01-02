@@ -1303,15 +1303,11 @@ impl<M: DeserializeOwned> PostgresQueue<M> {
             .await
             .map_err(|err| QueueError::failed(context, &err))?;
         if let Some(tc) = crate::tenancy::current_tenant() {
-            let tid = tc.tenant_id().to_owned();
-            tx.execute("SELECT set_config('app.tenant_id', $1, true)", &[&tid])
-                .await
-                .map_err(|err| QueueError::failed(context, &err))?;
+            crate::orm::postgres::enter_tenant(&tx, Some(tc.tenant_id())).await
         } else {
-            tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
-                .await
-                .map_err(|err| QueueError::failed(context, &err))?;
+            crate::orm::postgres::bypass_tenant(&tx).await
         }
+        .map_err(|err| QueueError::failed(context, &err))?;
         Ok(tx)
     }
 

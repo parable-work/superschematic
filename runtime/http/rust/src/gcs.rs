@@ -49,6 +49,7 @@
 //! answers) that fails with 408, 429 or a 5xx, or reaches no one, is tried
 //! twice more, a quarter second and a half second later; a write is not.
 
+use crate::encoding::{hex, percent, sha256_hex};
 use std::fmt::{self, Write as _};
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -56,7 +57,6 @@ use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
-use aws_lc_rs::digest;
 use aws_lc_rs::hmac;
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::Engine as _;
@@ -471,8 +471,8 @@ impl GcsBucket {
         format!(
             "{}/storage/v1/b/{}/o/{}",
             self.api_base(),
-            encode(&self.name, false),
-            encode(name, false)
+            percent::component(&self.name),
+            percent::component(name)
         )
     }
 
@@ -576,7 +576,7 @@ impl Bucket for GcsBucket {
         let mut url = format!(
             "{}/upload/storage/v1/b/{}/o?uploadType=multipart",
             self.api_base(),
-            encode(&self.name, false)
+            percent::component(&self.name)
         );
         if options.if_absent {
             // Generation 0 is no object: GCS writes only when the name is
@@ -645,7 +645,7 @@ impl Bucket for GcsBucket {
             .map_err(|err| self.failure(&operation, err))?;
         let mut media = format!("{url}?alt=media");
         if let Some(generation) = resource.generation.as_ref().and_then(text_of) {
-            let _ = write!(media, "&generation={}", encode(&generation, false));
+            let _ = write!(media, "&generation={}", percent::component(&generation));
         }
         let response = self
             .send_read(&media)
@@ -674,14 +674,14 @@ impl Bucket for GcsBucket {
         let mut url = format!(
             "{}/storage/v1/b/{}/o?maxResults={size}&fields={}",
             self.api_base(),
-            encode(&self.name, false),
-            encode("items(name,size,contentType,updated),nextPageToken", false)
+            percent::component(&self.name),
+            percent::component("items(name,size,contentType,updated),nextPageToken")
         );
         if !options.prefix.is_empty() {
-            let _ = write!(url, "&prefix={}", encode(&options.prefix, false));
+            let _ = write!(url, "&prefix={}", percent::component(&options.prefix));
         }
         if let Some(token) = options.page_token.as_deref().filter(|t| !t.is_empty()) {
-            let _ = write!(url, "&pageToken={}", encode(token, false));
+            let _ = write!(url, "&pageToken={}", percent::component(token));
         }
         let response = self
             .send_read(&url)
@@ -841,7 +841,7 @@ impl Shared {
         let url = format!(
             "{}/v1/projects/-/serviceAccounts/{}:signBlob",
             self.iam_url,
-            encode(account, false).replace("%40", "@")
+            percent::component(account).replace("%40", "@")
         );
         let payload = base64::engine::general_purpose::STANDARD.encode(blob);
         let sent = self
@@ -885,8 +885,8 @@ impl V4<'_> {
     fn path(&self) -> String {
         format!(
             "/{}/{}",
-            encode(self.bucket, true),
-            encode(self.object, true)
+            percent::path(self.bucket),
+            percent::path(self.object)
         )
     }
 
@@ -911,9 +911,9 @@ impl V4<'_> {
         format!(
             "X-Goog-Algorithm={ALGORITHM}&X-Goog-Credential={}&X-Goog-Date={timestamp}\
              &X-Goog-Expires={}&X-Goog-SignedHeaders={}",
-            encode(&format!("{}/{scope}", self.account), false),
+            percent::component(&format!("{}/{scope}", self.account)),
             self.options.expires.as_secs(),
-            encode(self.signed_headers(), false)
+            percent::component(self.signed_headers())
         )
     }
 
@@ -939,11 +939,8 @@ impl V4<'_> {
     /// What the signer signs.
     fn string_to_sign(&self) -> String {
         let (timestamp, scope) = self.dates();
-        let digest = digest::digest(&digest::SHA256, self.canonical_request().as_bytes());
-        format!(
-            "{ALGORITHM}\n{timestamp}\n{scope}\n{}",
-            hex(digest.as_ref())
-        )
+        let digest = sha256_hex(self.canonical_request());
+        format!("{ALGORITHM}\n{timestamp}\n{scope}\n{}", digest)
     }
 
     /// The URL at `origin`, with `signature` after the canonical query, as
@@ -953,7 +950,7 @@ impl V4<'_> {
             "{origin}{}?{}&X-Goog-Signature={}",
             self.path(),
             self.query(),
-            hex(signature)
+            hex::encode(signature)
         )
     }
 }
@@ -1127,29 +1124,6 @@ fn causes(err: &(dyn std::error::Error + 'static)) -> String {
     out
 }
 
-/// Percent-encodes all but RFC 3986's unreserved characters, and `/` when
-/// `keep_slash`, as the Go and TypeScript clients encode a V4 signature's
-/// path and query and the JSON API's object paths.
-fn encode(text: &str, keep_slash: bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) || (keep_slash && byte == b'/') {
-            out.push(char::from(byte));
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1220,11 +1194,11 @@ mod tests {
     #[test]
     fn encoding_keeps_the_unreserved_characters_alone() {
         assert_eq!(
-            encode("a b/ü+~(1).png", true),
+            percent::path("a b/ü+~(1).png"),
             "a%20b/%C3%BC%2B~%281%29.png"
         );
-        assert_eq!(encode("a/b", false), "a%2Fb");
-        assert_eq!(hex(&[0, 15, 255]), "000fff");
+        assert_eq!(percent::component("a/b"), "a%2Fb");
+        assert_eq!(hex::encode(&[0, 15, 255]), "000fff");
     }
 
     /// A signature nothing checks, which the vectors' signer returned.

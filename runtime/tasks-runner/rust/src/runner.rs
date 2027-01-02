@@ -10,7 +10,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
 use superschematic_tasks::{
     decode_file, decode_plan, digest_image, digest_paths, digest_value, has_wildcard, File, Output,
     Plan, TestReport, OUTPUT_IMAGE, OUTPUT_PATHS, OUTPUT_VALUE,
@@ -413,10 +412,7 @@ impl Runner {
                     Some(id) if !id.is_empty() => id.clone(),
                     _ => {
                         let digest = self.config.plan_image_digest.clone().unwrap_or_else(|| {
-                            format!(
-                                "sha256:{}",
-                                sha256_hex(self.config.pods_image_ref.as_bytes())
-                            )
+                            format!("sha256:{}", digest_value(&self.config.pods_image_ref))
                         });
                         pods.ensure_template(CreateTemplateInput {
                             name: format!("tasks-runner-{}", self.config.name),
@@ -1033,7 +1029,7 @@ impl WorkerContext {
         if let Some(existing) = cache.get(digest) {
             return Ok(existing.clone());
         }
-        let short = sha256_hex(digest.as_bytes());
+        let short = digest_value(digest);
         let name = format!("tasks-runner-{}-{}", self.config.name, &short[..12]);
         let template_id = self
             .pods()?
@@ -3461,15 +3457,6 @@ pub(crate) fn shell_glob(pattern: &str) -> String {
         }
     }
     flush(&mut chunk, &mut out);
-    out
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        out.push_str(&format!("{b:02x}"));
-    }
     out
 }
 

@@ -218,11 +218,6 @@ pub fn download_filename(name: &str) -> String {
     }
 }
 
-/// RFC 8187's `attr-char`: what `filename*` carries without percent-encoding.
-fn is_attr_char(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&byte)
-}
-
 /// The `Content-Disposition` of a file named `name`: `attachment`, or with a
 /// name, `attachment; filename="<ASCII>"; filename*=UTF-8''<encoded>`, where
 /// the ASCII fallback has each character outside printable ASCII, and each of
@@ -238,22 +233,13 @@ pub fn content_disposition(name: Option<&str>, disposition: Option<&str>) -> Str
         return disp.to_owned();
     }
     let mut fallback = String::with_capacity(filename.len());
-    let mut encoded = String::with_capacity(filename.len());
-    let mut utf8_buf = [0u8; 4];
+    let encoded = crate::encoding::percent::filename(&filename);
     for ch in filename.chars() {
         let code = ch as u32;
         if (0x20..=0x7e).contains(&code) && !matches!(ch, '"' | '\\' | '%') {
             fallback.push(ch);
         } else {
             fallback.push('_');
-        }
-        for &byte in ch.encode_utf8(&mut utf8_buf).as_bytes() {
-            if is_attr_char(byte) {
-                encoded.push(byte as char);
-            } else {
-                use std::fmt::Write as _;
-                let _ = write!(&mut encoded, "%{byte:02X}");
-            }
         }
     }
     format!(r#"{disp}; filename="{fallback}"; filename*=UTF-8''{encoded}"#)

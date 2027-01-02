@@ -323,9 +323,7 @@ fn internal(operation: &str, err: impl std::fmt::Display) -> EventError {
     }
 }
 
-pub(super) fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
+pub(super) use crate::sql_text::quote_identifier as quote;
 
 /// The tenant the task runs as, by its id (#923).
 pub(super) fn current_tenant_id() -> Option<String> {
@@ -1344,6 +1342,7 @@ pub(super) mod pg {
         MCP_EVENTS_NOTICE_CHANNEL, PAGE,
     };
     use crate::mcp::events::{EventError, EventSubscriber};
+    use crate::orm::postgres::enter_tenant;
     use crate::postgres::deadpool_postgres::GenericClient;
     use crate::postgres::Pool;
     use tokio_postgres::types::ToSql;
@@ -1352,20 +1351,6 @@ pub(super) mod pg {
     #[allow(clippy::cast_precision_loss)]
     pub(in crate::mcp) fn ms(value: u64) -> f64 {
         value as f64
-    }
-
-    /// Sets the transaction's tenant for row-level security, when it is a
-    /// tenant's (#1166), as the repositories set it (#923).
-    pub(in crate::mcp) async fn set_tenant<C: GenericClient + Sync>(
-        client: &C,
-        tenant: Option<&str>,
-    ) -> Result<(), tokio_postgres::Error> {
-        if let Some(tenant) = tenant {
-            client
-                .execute("SELECT set_config('app.tenant_id', $1, true)", &[&tenant])
-                .await?;
-        }
-        Ok(())
     }
 
     /// `params` and, last, the tenant, when there is one.
@@ -1392,7 +1377,7 @@ pub(super) mod pg {
             .transaction()
             .await
             .map_err(|err| failed(&chain(&err)))?;
-        set_tenant(&tx, tenant)
+        enter_tenant(&tx, tenant)
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let appended = append_in(&tx, sql, row, append, tenant)
@@ -1513,7 +1498,7 @@ pub(super) mod pg {
             .start()
             .await
             .map_err(|err| failed(&chain(&err)))?;
-        set_tenant(&tx, tenant)
+        enter_tenant(&tx, tenant)
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let tenant = sql.log_tenant.and(tenant);
@@ -1567,7 +1552,7 @@ pub(super) mod pg {
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let tenant = sql.subscription_tenant.and(s.tenant.as_deref());
-        set_tenant(&tx, tenant)
+        enter_tenant(&tx, tenant)
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let (expires_at, last_seq, now) =
@@ -1614,7 +1599,7 @@ pub(super) mod pg {
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let tenant = sql.subscription_tenant.and(tenant);
-        set_tenant(&tx, tenant)
+        enter_tenant(&tx, tenant)
             .await
             .map_err(|err| failed(&chain(&err)))?;
         let Some(row) = tx

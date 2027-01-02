@@ -798,7 +798,7 @@ async fn within<T>(
 fn claim_token() -> String {
     let mut bytes = [0u8; 16];
     let _ = SystemRandom::new().fill(&mut bytes);
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
+    crate::encoding::hex::encode(&bytes)
 }
 
 fn error_outcome(err: &MemoryStoreError) -> &'static str {

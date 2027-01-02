@@ -18,11 +18,10 @@
 //! JSON, whatever their types, and its version as the integer it is.
 
 use std::collections::HashMap;
-use std::error::Error as StdError;
 
 use serde_json::{Map, Value};
-use superschematic_engine_pg::{classify, Class};
-use tokio_postgres::types::{FromSql, ToSql, Type};
+use superschematic_engine_pg::{bound, classify, inferred, Cached, Cell as PgCell, Class};
+use tokio_postgres::types::{FromSql, Type};
 use tokio_postgres::GenericClient;
 
 use crate::convert::{internal, Bind, Cell};
@@ -409,15 +408,21 @@ impl<C: GenericClient + Sync> PgStore<'_, C> {
         prepared: Option<&tokio_postgres::Statement>,
     ) -> Result<bool, tokio_postgres::Error> {
         let values = texts(&statement.values);
-        let params = params(&values);
         if statement.check {
             let text = format!("SELECT ({}) AS held", statement.text);
-            let row = self.client.query_one(&text, &params).await?;
+            let row = self
+                .client
+                .query_typed_one(&text, &inferred(&values))
+                .await?;
             return Ok(row.try_get::<_, Option<bool>>(0)? == Some(true));
         }
         let changed = match prepared {
-            Some(prepared) => self.client.execute(prepared, &params).await?,
-            None => self.client.execute(&statement.text, &params).await?,
+            Some(prepared) => self.client.execute(prepared, &bound(&values)).await?,
+            None => {
+                self.client
+                    .execute_typed(&statement.text, &inferred(&values))
+                    .await?
+            }
         };
         Ok(statement.expect.is_none_or(|expect| changed == expect))
     }
@@ -425,20 +430,24 @@ impl<C: GenericClient + Sync> PgStore<'_, C> {
     /// Runs a unit's statements in order; false at the first that changed
     /// another number of rows than it expects, or whose check does not hold.
     /// A write whose text the unit has more than once, as a delete that takes
-    /// a thousand rows along has, is prepared once (#1360).
+    /// a thousand rows along has, reuses its prepared statement (#1360).
+    /// The caller owns the connection, so no statement can outlive this
+    /// unit. One-off reads and writes use the unnamed statement, all of
+    /// Parse, Bind and Execute in one exchange.
     async fn unit(&self, statements: &[Statement]) -> Result<bool, tokio_postgres::Error> {
         let mut times: HashMap<&str, usize> = HashMap::new();
         for statement in statements.iter().filter(|statement| !statement.check) {
             *times.entry(&statement.text).or_default() += 1;
         }
-        let mut prepared: HashMap<&str, tokio_postgres::Statement> = HashMap::new();
+        let mut batch = Cached::new(self.client);
         for statement in statements {
             let text = statement.text.as_str();
-            let again = times.get(text).is_some_and(|times| *times > 1);
-            if again && !prepared.contains_key(text) {
-                prepared.insert(text, self.client.prepare(text).await?);
-            }
-            if !self.applied(statement, prepared.get(text)).await? {
+            let prepared = if !statement.check && times.get(text).is_some_and(|n| *n > 1) {
+                Some(batch.prepare(text).await?)
+            } else {
+                None
+            };
+            if !self.applied(statement, prepared.as_ref()).await? {
                 return Ok(false);
             }
         }
@@ -466,7 +475,7 @@ impl<C: GenericClient + Sync> Store for PgStore<'_, C> {
 
     async fn query(&self, text: &str, values: &[Bind]) -> Result<Vec<Vec<Cell>>, Error> {
         let values = texts(values);
-        let rows = self.client.query(text, &params(&values)).await?;
+        let rows = self.client.query_typed(text, &inferred(&values)).await?;
         rows.iter()
             .map(|row| (0..row.len()).map(|i| cell(row, i)).collect())
             .collect()
@@ -501,9 +510,9 @@ impl<C: GenericClient + Sync> Store for PgStore<'_, C> {
     async fn lock(&self, key: &str) -> Result<(), Error> {
         let key = Text(Some(key.to_owned()));
         self.client
-            .execute(
+            .execute_typed(
                 "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                &[&key],
+                &inferred(&[key]),
             )
             .await?;
         Ok(())
@@ -541,73 +550,41 @@ fn busy(error: &Error) -> bool {
 /// A row's column as a cell, by the column's type: the JSON `to_jsonb`
 /// gives, an integer, a boolean, a float or text.
 fn cell(row: &tokio_postgres::Row, i: usize) -> Result<Cell, Error> {
-    let kind = row.columns()[i].type_().clone();
-    let cell = match kind {
-        Type::JSON | Type::JSONB => row
-            .try_get::<_, Option<RawJson<'_>>>(i)?
-            .map(|raw| serde_json::from_str(raw.0).map(Cell::Json))
-            .transpose()
-            .map_err(|error| {
-                internal(format!(
-                    "Postgres gave JSON the adapter cannot read: {error}"
-                ))
-            })?,
-        Type::INT2 => row
-            .try_get::<_, Option<i16>>(i)?
-            .map(|n| Cell::Int(n.into())),
-        Type::INT4 => row
-            .try_get::<_, Option<i32>>(i)?
-            .map(|n| Cell::Int(n.into())),
-        Type::INT8 => row.try_get::<_, Option<i64>>(i)?.map(Cell::Int),
-        Type::BOOL => row.try_get::<_, Option<bool>>(i)?.map(Cell::Bool),
-        Type::FLOAT4 => row
-            .try_get::<_, Option<f32>>(i)?
-            .map(|x| Cell::Real(x.into())),
-        Type::FLOAT8 => row.try_get::<_, Option<f64>>(i)?.map(Cell::Real),
-        Type::TEXT | Type::VARCHAR | Type::BPCHAR | Type::NAME | Type::UNKNOWN => {
-            row.try_get::<_, Option<String>>(i)?.map(Cell::Text)
-        }
-        other => {
-            return Err(internal(format!(
-                "the adapter reads no column of type {}",
-                other.name()
-            ))
-            .into())
-        }
+    let kind = row.columns()[i].type_();
+    let unsupported = || {
+        internal(format!(
+            "the adapter reads no column of type {}",
+            kind.name()
+        ))
     };
-    Ok(cell.unwrap_or(Cell::Null))
+    if !PgCell::accepts(kind)
+        || kind.name() == "citext"
+        || matches!(
+            *kind,
+            Type::VOID | Type::UUID | Type::TIMESTAMPTZ | Type::TIMESTAMP
+        )
+    {
+        return Err(unsupported().into());
+    }
+    Ok(match row.try_get(i)? {
+        PgCell::Null => Cell::Null,
+        PgCell::Int(n) => Cell::Int(n),
+        PgCell::Bool(b) => Cell::Bool(b),
+        PgCell::Float(n) => Cell::Real(n.into()),
+        PgCell::Double(n) => Cell::Real(n),
+        PgCell::Text(text) => Cell::Text(text.to_owned()),
+        PgCell::Json(text) => Cell::Json(serde_json::from_str(text).map_err(|error| {
+            internal(format!(
+                "Postgres gave JSON the adapter cannot read: {error}"
+            ))
+        })?),
+        PgCell::Uuid(_) | PgCell::Timestamp(_) => return Err(unsupported().into()),
+    })
 }
 
 /// The values of a statement as the text each binds as.
 fn texts(values: &[Bind]) -> Vec<Text> {
     values.iter().map(|value| Text(value.text())).collect()
-}
-
-fn params(values: &[Text]) -> Vec<&(dyn ToSql + Sync)> {
-    values
-        .iter()
-        .map(|value| value as &(dyn ToSql + Sync))
-        .collect()
-}
-
-/// A `json` or `jsonb` column's text, as the binary format carries it.
-struct RawJson<'a>(&'a str);
-
-impl<'a> FromSql<'a> for RawJson<'a> {
-    fn from_sql(ty: &Type, raw: &'a [u8]) -> Result<Self, Box<dyn StdError + Sync + Send>> {
-        let raw = match (ty, raw.split_first()) {
-            (&Type::JSONB, Some((1, rest))) => rest,
-            (&Type::JSONB, _) => {
-                return Err("a jsonb value of a version the adapter does not read".into())
-            }
-            _ => raw,
-        };
-        Ok(RawJson(std::str::from_utf8(raw)?))
-    }
-
-    fn accepts(ty: &Type) -> bool {
-        matches!(*ty, Type::JSON | Type::JSONB)
-    }
 }
 
 #[cfg(test)]
@@ -751,6 +728,44 @@ mod tests {
         if let Err(error) = outcome {
             std::panic::resume_unwind(error.into_panic());
         }
+    }
+
+    #[tokio::test]
+    async fn one_exchange_preserves_parameter_inference_and_indexed_lookups() {
+        on_postgres(|url, schema| async move {
+            let mut client = connect(&url, Some(&schema)).await;
+            let tx = client.transaction().await.unwrap();
+            tx.batch_execute(
+                "CREATE TEMP TABLE typed (id UUID PRIMARY KEY, n BIGINT, data JSONB, marked TIMESTAMPTZ);
+                 SET LOCAL enable_seqscan = off",
+            ).await.unwrap();
+            let store = PgStore { client: &tx };
+            let uuid = Bind::Text("12345678-1234-5678-9abc-000000000001".into());
+            let insert = write("INSERT INTO typed VALUES ($1, $2, $3, $4)", vec![
+                uuid.clone(), Bind::Int(9007199254740993), Bind::Text(r#"{"x": 7}"#.into()), Bind::Null,
+            ]);
+            assert!(store.apply(&[insert]).await.unwrap());
+            let values = store.query(
+                "SELECT n, data, marked IS NULL, $2::float4, $3::float8, $4::text FROM typed WHERE id = $1",
+                &[uuid.clone(), Bind::Real(0.25), Bind::Real(-1.5), Bind::Null],
+            ).await.unwrap();
+            assert_eq!(values, [vec![Cell::Int(9007199254740993), Cell::Json(json!({"x":7})),
+                Cell::Bool(true), Cell::Real(0.25), Cell::Real(-1.5), Cell::Null]]);
+            let plan = store.query(
+                "EXPLAIN (COSTS OFF) SELECT n FROM typed WHERE id = $1", &[uuid],
+            ).await.unwrap();
+            let indexed = plan.iter().flatten().any(
+                |cell| matches!(cell, Cell::Text(line) if line.contains("Index Cond: (id ="))
+            );
+            assert!(indexed, "{plan:?}");
+            // A driver prepare would make this very query visible to itself.
+            let plans = store.query(
+                "SELECT count(*) FROM pg_prepared_statements WHERE statement LIKE $1 /* read_probe */",
+                &[Bind::Text("%read_probe%".into())],
+            ).await.unwrap();
+            assert_eq!(plans, [vec![Cell::Int(0)]]);
+            tx.rollback().await.unwrap();
+        }).await;
     }
 
     fn write(text: &str, values: Vec<Bind>) -> Statement {
@@ -946,7 +961,7 @@ mod tests {
                 let values = texts(&self.values);
                 self.inner
                     .client
-                    .execute(&self.write, &params(&values))
+                    .execute(&self.write, &bound(&values))
                     .await?;
             }
             self.inner.apply(statements).await

@@ -141,7 +141,7 @@ impl GoogleIdTokenSource {
         let url = format!(
             "http://{}/computeMetadata/v1/instance/service-accounts/default/identity?audience={}&format=full",
             self.host,
-            query_escape(&self.audience)
+            crate::encoding::percent::component(&self.audience)
         );
         let state = Arc::new(GoogleState {
             url,
@@ -242,19 +242,6 @@ fn token_expiry(token: &str) -> Option<u64> {
     let payload = token.split('.').nth(1)?;
     let exp = jws::object(payload)?.get("exp")?.as_f64()?;
     (exp >= 0.0).then_some(exp as u64)
-}
-
-/// Percent-encodes all but the unreserved characters of RFC 3986.
-fn query_escape(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 /// A token read from a file that the platform keeps current, such as a

@@ -399,8 +399,7 @@ pub fn narrow_permissions(agent: &[String], actor: &[String]) -> Vec<String> {
 /// JSON: what an approval is bound to.
 pub fn params_hash(operation: &str, params: &Value) -> String {
     let text = canonical_json(&json!({ "operation": operation, "params": params }));
-    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, text.as_bytes());
-    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    crate::encoding::sha256_hex(text)
 }
 
 /// An autonomy policy row as [`best_policy`] reads it.

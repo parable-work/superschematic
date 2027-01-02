@@ -12,9 +12,9 @@ use serde_json::Value;
 
 use super::shared::{quoted_of, text_of};
 use super::{
-    clean, hex_sha256, snippet_parts, whole, SearchEmbeddings, SearchHit, SearchIndexing,
-    SearchRequest, SearchResult, SearchableDefinition, SnippetPart, CLOSE, MAX_LIMIT, MAX_OFFSET,
-    OPEN, RRF_K, RRF_WINDOW,
+    clean, snippet_parts, whole, SearchEmbeddings, SearchHit, SearchIndexing, SearchRequest,
+    SearchResult, SearchableDefinition, SnippetPart, CLOSE, MAX_LIMIT, MAX_OFFSET, OPEN, RRF_K,
+    RRF_WINDOW,
 };
 use crate::orm::rowfeatures::Sql;
 use crate::orm::{Bound, Error, Marks};
@@ -742,7 +742,7 @@ pub async fn write_index_row<R: SearchRows>(
     .flatten()
     .collect::<Vec<_>>()
     .join("\n");
-    let hash = hex_sha256(&text);
+    let hash = crate::encoding::sha256_hex(&text);
     // The access columns come from the row itself, read by the write.
     let (audience, agents) = match &d.audience {
         Some(a) => (

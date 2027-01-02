@@ -141,7 +141,8 @@ const LIST_REVISIONS: &str = "listRevisions";
 const GET_REVISION: &str = "getRevision";
 const NAME_REVISION: &str = "nameRevision";
 const RESTORE_REVISION: &str = "restoreRevision";
-const PROPOSE: &str = "propose";
+/// The operation that proposes a patch for review.
+pub const PROPOSE: &str = "propose";
 const APPROVE: &str = "approve";
 const REJECT: &str = "reject";
 const LIST_PROPOSALS: &str = "listProposals";

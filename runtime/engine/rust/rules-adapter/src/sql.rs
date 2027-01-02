@@ -36,47 +36,7 @@ pub fn placeholder(dialect: Dialect, n: usize) -> String {
 }
 
 #[cfg(feature = "postgres")]
-pub use text::Text;
-
-#[cfg(feature = "postgres")]
-mod text {
-    use std::error::Error as StdError;
-
-    use bytes::BytesMut;
-    use tokio_postgres::types::{to_sql_checked, Format, IsNull, ToSql, Type};
-
-    /// A parameter sent as text, which Postgres reads into whatever type it
-    /// meets, or NULL. The synchronous `postgres` crate binds it too: its
-    /// `ToSql` is tokio-postgres's.
-    #[derive(Debug)]
-    pub struct Text(pub Option<String>);
-
-    impl ToSql for Text {
-        fn to_sql(
-            &self,
-            _ty: &Type,
-            out: &mut BytesMut,
-        ) -> Result<IsNull, Box<dyn StdError + Sync + Send>> {
-            match &self.0 {
-                Some(text) => {
-                    out.extend_from_slice(text.as_bytes());
-                    Ok(IsNull::No)
-                }
-                None => Ok(IsNull::Yes),
-            }
-        }
-
-        fn accepts(_ty: &Type) -> bool {
-            true
-        }
-
-        fn encode_format(&self, _ty: &Type) -> Format {
-            Format::Text
-        }
-
-        to_sql_checked!();
-    }
-}
+pub use superschematic_engine_pg::Text;
 
 #[cfg(test)]
 mod tests {
