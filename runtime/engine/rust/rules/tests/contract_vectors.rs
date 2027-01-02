@@ -2,8 +2,8 @@
 //! host's adapter writes or reads, every optional member present and every
 //! variant of each enum, as serde writes them, in
 //! `runtime/http/testdata/rules_contract.json`, which the TypeScript HTTP
-//! runtime's copy of the contract (`runtime/http/typescript/src/rules.ts`,
-//! its `Core*` types) is held to by `src/rules-contract.test.ts` there.
+//! runtime checks against its Core* aliases. The same command generates
+//! the TypeScript packages' local types and shared formula evaluator.
 //!
 //! Each value is built from the Rust types, so a member a struct gains is
 //! a compile error here until its value is given; each enum's variants, as
@@ -12,6 +12,9 @@
 //! given. A normal run fails when the committed file differs from what this
 //! writes; `UPDATE_RULES_CONTRACT=1 cargo test -p superschematic-rules
 //! --test contract_vectors` rewrites it.
+
+#[path = "contract/typescript.rs"]
+mod typescript;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -390,7 +393,7 @@ fn answered() -> Answered {
 
 fn answers() -> Answers {
     Answers {
-        reads: vec![answered()],
+        reads: vec![answered()].into(),
         locks: vec![LockKey("Order:o1".to_owned())],
     }
 }
@@ -607,7 +610,7 @@ fn values<T: Serialize>(values: &[T]) -> Value {
     serde_json::to_value(values).expect("a contract value serializes")
 }
 
-/// The values, by the name of the TypeScript type that copies each Rust type.
+/// The values, by the name of each HTTP TypeScript alias.
 fn contract() -> Map<String, Value> {
     let mut out = Map::new();
     let mut put = |name: &str, value: Value| {

@@ -2,10 +2,9 @@ package apigen
 
 import (
 	"slices"
-	"sort"
 
-	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -30,25 +29,25 @@ const WiringFunc = "NewWiring"
 const (
 	// RuntimeNotifier is the notifier's @notifier("dispatch") queue,
 	// handled by notify.Notifier.WorkerQueue (D190).
-	RuntimeNotifier = "notifier"
+	RuntimeNotifier = sqlutil.RuntimeNotifier
 	// RuntimeAgents is the dispatcher's @agents("requests") queue, handled
 	// by agents.Agents.WorkerQueue (D192).
-	RuntimeAgents = "agents"
+	RuntimeAgents = sqlutil.RuntimeAgents
 	// RuntimeRunRequests is D157's @runRequests queue, whose run requests
 	// the dispatcher takes as they are (inbound.Inbound.RunQueue).
-	RuntimeRunRequests = "runRequests"
+	RuntimeRunRequests = sqlutil.RuntimeRunRequests
 	// RuntimeSearch is a @searchable declaration's queue, each message
 	// handed to crosstable.IndexSearch (D187).
-	RuntimeSearch = "search"
+	RuntimeSearch = sqlutil.RuntimeSearch
 	// RuntimeAudience is an @audience declaration's queue (D156, #734),
 	// each message handed to the ORM's ResolveAudience.
-	RuntimeAudience = "audience"
+	RuntimeAudience = sqlutil.RuntimeAudience
 	// RuntimeMentions is a @mentions declaration's queue (#1348), each
 	// message handed to the notifier's Mentioned.
-	RuntimeMentions = "mentions"
+	RuntimeMentions = sqlutil.RuntimeMentions
 	// RuntimeImports is the @imports("work") queue (#820), each message a
 	// part of an import, handed to the API's importers (importers.go).
-	RuntimeImports = "imports"
+	RuntimeImports = sqlutil.RuntimeImports
 )
 
 // DepsWiring is what the runtime wiring of the API's database holds.
@@ -130,63 +129,34 @@ type DepsWiring struct {
 // when sqlite: nil for a database with none of it. The runtime is the
 // same on either (#618, #717); only the ORM's type it takes differs.
 func WiringOf(db *ir.Schema, sqlite bool) *DepsWiring {
-	if db == nil {
-		return nil
+	p := sqlutil.RuntimeParts(db)
+	w := &DepsWiring{
+		SQLite:            sqlite,
+		Calendar:          p.Calendar,
+		Search:            p.Search,
+		SearchQueues:      p.SearchQueues,
+		SearchEnvironment: !sqlite && p.SearchEnvironment,
+		AudienceQueues:    p.AudienceQueues,
+		Grants:            p.Grants,
+		Teams:             p.Teams,
 	}
-	w := &DepsWiring{SQLite: sqlite}
-	if db.UsesNotifications() {
-		if dispatch := db.NotifierTable(ir.NotifierDispatch); dispatch != nil {
-			w.Notifier = dispatch.Name
-			w.PushDevices = db.NotifierTable(ir.NotifierPushDevices) != nil
-		}
+	// A dispatch declaration implies UsesNotifications. Go builds the
+	// dispatcher, inbound and mention handlers only alongside the notifier.
+	if p.Dispatch != nil {
+		w.Notifier, w.PushDevices = p.Dispatch.Name, p.PushDevices
 	}
 	if w.Notifier != "" {
-		if requests := db.AgentsTable(ir.AgentRequests); requests != nil {
-			w.Agents = requests.Name
+		w.MentionQueues = p.MentionQueues
+		if p.Requests != nil {
+			w.Agents = p.Requests.Name
 		}
-		w.Inbound = db.ConversationsTable(ir.ConversationsPart) != nil && db.ConversationsTable(ir.MessagesPart) != nil && db.ChannelIdentitiesTable() != nil
-		if runs := db.RunRequestsQueue(); runs != nil && w.Agents != "" && w.Inbound {
-			w.RunRequests = runs.Name
-		}
-	}
-	for _, td := range db.Types {
-		if td == nil {
-			continue
-		}
-		if len(td.CalendarSources) > 0 {
-			w.Calendar = true
-		}
-		if td.Searchable != nil {
-			w.Search = true
-			if q := td.Searchable.Queue; q != "" && !slices.Contains(w.SearchQueues, q) {
-				w.SearchQueues = append(w.SearchQueues, q)
-			}
+		w.Inbound = p.InboundTables()
+		if p.RunRequests != nil && w.Agents != "" && w.Inbound {
+			w.RunRequests = p.RunRequests.Name
 		}
 	}
-	sort.Strings(w.SearchQueues)
-	w.SearchEnvironment = w.Search && !sqlite && db.SearchesEnvironment()
-	for _, td := range db.AudienceTables() {
-		if q := td.Audience.Queue; q != "" && !slices.Contains(w.AudienceQueues, q) {
-			w.AudienceQueues = append(w.AudienceQueues, q)
-		}
-	}
-	sort.Strings(w.AudienceQueues)
-	if w.Notifier != "" {
-		for _, td := range db.MentionsTables() {
-			if q := td.Mentions.Queue; q != "" && !slices.Contains(w.MentionQueues, q) {
-				w.MentionQueues = append(w.MentionQueues, q)
-			}
-		}
-		sort.Strings(w.MentionQueues)
-	}
-	w.Grants = db.AccessGrantsTable() != nil
-	w.Teams = db.TeamMembersTable() != nil
-	if restr := db.ModerationTable(ir.ModerationRestrictions); restr != nil {
-		if restr.SQLName != "" {
-			w.ModerationRestrictionsTable = restr.SQLName
-		} else {
-			w.ModerationRestrictionsTable = codegen.ToSnakeCase(restr.Name)
-		}
+	if p.Restrictions != nil {
+		w.ModerationRestrictionsTable = sqlutil.TableName(p.Restrictions)
 	}
 	if !w.Builds() && !w.Calendar && !w.Search && !w.Grants && !w.Teams && w.ModerationRestrictionsTable == "" && len(w.AudienceQueues) == 0 {
 		return nil
@@ -232,23 +202,13 @@ func (w *DepsWiring) DatabaseType() string {
 // Runtime constants, or "" for a queue whose messages the implementation
 // handles.
 func (w *DepsWiring) RuntimeOf(queue string) string {
-	switch {
-	case w == nil || queue == "":
+	if w == nil {
 		return ""
-	case queue == w.Notifier:
-		return RuntimeNotifier
-	case queue == w.Agents:
-		return RuntimeAgents
-	case queue == w.RunRequests:
-		return RuntimeRunRequests
-	case slices.Contains(w.SearchQueues, queue):
-		return RuntimeSearch
-	case slices.Contains(w.AudienceQueues, queue):
-		return RuntimeAudience
-	case slices.Contains(w.MentionQueues, queue):
-		return RuntimeMentions
 	}
-	return ""
+	return sqlutil.RuntimeQueues{
+		Notifier: w.Notifier, Agents: w.Agents, RunRequests: w.RunRequests,
+		Search: w.SearchQueues, Audience: w.AudienceQueues, Mentions: w.MentionQueues,
+	}.RuntimeOf(queue)
 }
 
 // QueueFunc is the function of the API package that builds the queue of

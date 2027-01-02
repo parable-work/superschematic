@@ -111,6 +111,27 @@ impl Conn {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static QUERIES: std::cell::RefCell<Option<Vec<String>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn capture_queries(f: impl FnOnce()) -> Vec<String> {
+    QUERIES.set(Some(Vec::new()));
+    f();
+    QUERIES.take().unwrap()
+}
+
+#[cfg(test)]
+fn trace(sql: &str) {
+    QUERIES.with_borrow_mut(|queries| {
+        if let Some(queries) = queries {
+            queries.push(sql.to_owned());
+        }
+    });
+}
+
 impl Db for Conn {
     fn dialect(&self) -> Dialect {
         self.db_ref().dialect()
@@ -121,6 +142,8 @@ impl Db for Conn {
     }
 
     fn query(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Map<String, Value>>, Refusal> {
+        #[cfg(test)]
+        trace(sql);
         self.db().query(sql, params)
     }
 
@@ -145,6 +168,8 @@ impl Db for Conn {
     }
 
     fn has_table(&mut self, table: &str) -> Result<bool, Refusal> {
+        #[cfg(test)]
+        trace(table);
         self.db().has_table(table)
     }
 }

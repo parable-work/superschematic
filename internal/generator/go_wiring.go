@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
-	"github.com/parable-work/superschematic/internal/stack"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -34,49 +33,6 @@ func (r run) checkGoWiring(stackName string, output *apigen.APIOutput, dir strin
 		"\tfunc %s(deps api.Deps) (api.Wiring, error) {\n\t%s\n\t}\n\n"+
 		"where api is %s, whose api.WiringConstructor is %s's signature: the options the notifier, the agent dispatcher, the inbound path, the calendar and search are built with beside what the wiring gives them (docs/stack-model.md, section 8.5)",
 		stackName, output.SchemaName, output.Deps.Database, dir, apigen.WiringFunc, apigen.WiringFunc, example, output.ModulePath, apigen.WiringFunc)
-}
-
-// goRuntimeQueues are the queues of the Go API api's database whose
-// @worker the runtime handles (apigen.DepsWiring.RuntimeOf): the
-// notifier's, the dispatcher's, the run requests', each @searchable
-// declaration's and the @imports("work") queue (#820). Its implementation declares no Workers method for one.
-func (r run) goRuntimeQueues(services []stack.Service, api string) map[string]bool {
-	out := map[string]bool{}
-	if r.Options.LoadDependency == nil {
-		return out
-	}
-	for _, svc := range services {
-		if svc.Name != api {
-			continue
-		}
-		db := ""
-		if svc.AuthDB != nil {
-			db = svc.AuthDB.Name
-		}
-		for _, dep := range svc.Dependencies {
-			if db == "" && dep.Kind == ir.SchemaKindDB {
-				db = dep.Name
-			}
-		}
-		if db == "" {
-			continue
-		}
-		schema, err := r.Options.LoadDependency(db)
-		if err != nil || schema == nil {
-			continue
-		}
-		w := apigen.WiringOf(schema, false)
-		for _, worker := range svc.Workers {
-			imports := false
-			if td := schema.Types[worker.Queue]; td != nil && td.Imports != nil {
-				imports = td.Imports.Part == ir.ImportsPartWork
-			}
-			if worker.BehaviorWorker == nil && (imports || w.RuntimeOf(worker.Queue) != "") {
-				out[worker.Queue] = true
-			}
-		}
-	}
-	return out
 }
 
 // goImplementedWorkers are the workers of implemented that the Go

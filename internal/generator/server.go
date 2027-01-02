@@ -17,11 +17,11 @@ import (
 	"github.com/parable-work/superschematic/internal/codeaudit"
 	"github.com/parable-work/superschematic/internal/generator/apigen"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
-	"github.com/parable-work/superschematic/internal/generator/naming"
 	"github.com/parable-work/superschematic/internal/generator/rustgen"
 	"github.com/parable-work/superschematic/internal/generator/rustrestgen"
 	"github.com/parable-work/superschematic/internal/generator/rustutil"
 	"github.com/parable-work/superschematic/internal/generator/servergen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/stackgen"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 	"github.com/parable-work/superschematic/internal/generator/tsrestgen"
@@ -97,13 +97,10 @@ func (r run) generateServers() error {
 			d.Image = images[d.Name]
 		}
 	}
-	withImages(apps)
-	withImages(servers)
 	facts, err := environmentFacts(r.GenerateContext, st, services)
 	if err != nil {
 		return err
 	}
-	cloudSQL := facts.cloudSQL
 	envSearch := stackEnvironmentSearch(st, services, facts.environments)
 	// The APIs a site of the stack calls, whose servers answer CORS for
 	// the sites' origins (D55).
@@ -157,258 +154,67 @@ func (r run) generateServers() error {
 		return out
 	}
 
-	type planned struct {
-		server   *servergen.Server
-		scaffold []scaffold
+	planner := newServerPlanner(r, st.Name, services, facts, cors, envSearch)
+	plan := func(group []*ir.ResolvedDeployable, check checkGroup) error {
+		withImages(group)
+		return planner.planGroup(filterLocalDeployables(group), check)
 	}
-	var plans []planned
-	var tsPlans []*servergen.TypeScriptServer
-	var tsWorkspaceProviders []string
-	var rustPlans []*servergen.RustServer
-	scaffolding := map[string]bool{}
-	tsScaffolding := map[string]bool{}
-	rustScaffolding := map[string]bool{}
-	var tsScaffolds []*tsrestgen.APIOutput
-	var rustScaffolds []*rustrestgen.APIOutput
-	for _, s := range filterLocalDeployables(servers) {
-		switch s.Language {
-		case APILanguageGo:
-			server, scaffolds, err := r.planEntrypoint(st.Name, s, cloudSQL[s.Name], cors, envSearch)
-			if err != nil {
-				return err
-			}
-			plans = append(plans, planned{server, scaffolds})
-			for _, sc := range scaffolds {
-				scaffolding[sc.output.SchemaName] = true
-			}
-		case APILanguageTypeScript:
-			server, scaffolds, providers, err := r.planTypeScriptServer(st.Name, s, cloudSQL[s.Name], cors, facts.bundles[s.Name] || r.Options.ForceWorkersBundles, facts.bundleProviders[s.Name], envSearch)
-			if err != nil {
-				return err
-			}
-			tsPlans = append(tsPlans, server)
-			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
-			tsScaffolds = append(tsScaffolds, scaffolds...)
-			for _, sc := range scaffolds {
-				tsScaffolding[sc.SchemaName] = true
-			}
-		case APILanguageRust:
-			server, scaffolds, err := r.planRustServer(st.Name, s, cors, envSearch)
-			if err != nil {
-				return err
-			}
-			rustPlans = append(rustPlans, server)
-			rustScaffolds = append(rustScaffolds, scaffolds...)
-			for _, sc := range scaffolds {
-				rustScaffolding[sc.SchemaName] = true
-			}
-		default:
-			r.Logf("  - server %s: a %s server, which gets no generated entrypoint yet\n", s.Name, s.Language)
-		}
-	}
-	jobs, err := stack.Jobs(stack.Input{Stack: st, Services: services})
-	if err != nil {
+	if err := plan(servers, nil); err != nil {
 		return err
 	}
-	withImages(jobs)
-	jobs = filterLocalDeployables(jobs)
-	if err := r.checkJobs(st.Name, jobs, services, scaffolding, tsScaffolding, rustScaffolding); err != nil {
+	// Resolve and preflight each kind immediately before planning it.
+	// Failures must retain their original order, before any writes.
+	for _, g := range []struct {
+		resolve func(stack.Input) ([]*ir.ResolvedDeployable, error)
+		check   checkGroup
+	}{
+		{stack.Jobs, r.checkJobs},
+		{stack.Workers, r.checkWorkers},
+		{stack.Derivers, r.checkDerivers},
+	} {
+		group, err := g.resolve(stack.Input{Stack: st, Services: services})
+		if err != nil {
+			return err
+		}
+		if err := plan(group, g.check); err != nil {
+			return err
+		}
+	}
+	if err := plan(apps, nil); err != nil {
 		return err
-	}
-	// The servers' plans scaffold the API of each job and worker, which a
-	// server serves.
-	for _, j := range jobs {
-		switch j.Language {
-		case APILanguageGo:
-			job, _, err := r.planEntrypoint(st.Name, j, cloudSQL[j.Name], nil, nil)
-			if err != nil {
-				return err
-			}
-			plans = append(plans, planned{server: job})
-		case APILanguageTypeScript:
-			withJobRun(j, services)
-			job, _, providers, err := r.planTypeScriptServer(st.Name, j, cloudSQL[j.Name], nil, facts.bundles[j.Name] || r.Options.ForceWorkersBundles, facts.bundleProviders[j.Name], nil)
-			if err != nil {
-				return err
-			}
-			tsPlans = append(tsPlans, job)
-			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
-		case APILanguageRust:
-			job, _, err := r.planRustServer(st.Name, j, nil, nil)
-			if err != nil {
-				return err
-			}
-			rustPlans = append(rustPlans, job)
-		default:
-			r.Logf("  - job %s: a %s job, which gets no generated entrypoint yet\n", j.Name, j.Language)
-		}
-	}
-	workers, err := stack.Workers(stack.Input{Stack: st, Services: services})
-	if err != nil {
-		return err
-	}
-	withImages(workers)
-	workers = filterLocalDeployables(workers)
-	if err := r.checkWorkers(st.Name, workers, services, scaffolding, tsScaffolding, rustScaffolding); err != nil {
-		return err
-	}
-	for _, w := range workers {
-		switch w.Language {
-		case APILanguageGo:
-			if err := r.checkGoQueue(st.Name, w, services); err != nil {
-				return err
-			}
-			worker, _, err := r.planEntrypoint(st.Name, w, cloudSQL[w.Name], nil, envSearch)
-			if err != nil {
-				return err
-			}
-			plans = append(plans, planned{server: worker})
-		case APILanguageTypeScript:
-			if err := r.checkTypeScriptQueue(st.Name, w, services); err != nil {
-				return err
-			}
-			worker, _, providers, err := r.planTypeScriptServer(st.Name, w, cloudSQL[w.Name], nil, facts.bundles[w.Name] || r.Options.ForceWorkersBundles, facts.bundleProviders[w.Name], envSearch)
-			if err != nil {
-				return err
-			}
-			tsPlans = append(tsPlans, worker)
-			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
-		case APILanguageRust:
-			worker, _, err := r.planRustServer(st.Name, w, nil, envSearch)
-			if err != nil {
-				return err
-			}
-			rustPlans = append(rustPlans, worker)
-		default:
-			r.Logf("  - worker %s: a %s worker, which gets no generated entrypoint yet\n", w.Name, w.Language)
-		}
-	}
-
-	derivers, err := stack.Derivers(stack.Input{Stack: st, Services: services})
-	if err != nil {
-		return err
-	}
-	withImages(derivers)
-	derivers = filterLocalDeployables(derivers)
-	if err := r.checkDerivers(st.Name, derivers, services, scaffolding, tsScaffolding, rustScaffolding); err != nil {
-		return err
-	}
-	for _, d := range derivers {
-		switch d.Language {
-		case APILanguageGo:
-			// A Go API's deriver fills tables (D146).
-			deriver, _, err := r.planEntrypoint(st.Name, d, cloudSQL[d.Name], nil, nil)
-			if err != nil {
-				return err
-			}
-			plans = append(plans, planned{server: deriver})
-		case APILanguageTypeScript:
-			deriver, _, providers, err := r.planTypeScriptServer(st.Name, d, cloudSQL[d.Name], nil, facts.bundles[d.Name], facts.bundleProviders[d.Name], nil)
-			if err != nil {
-				return err
-			}
-			tsPlans = append(tsPlans, deriver)
-			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
-		case APILanguageRust:
-			deriver, _, err := r.planRustServer(st.Name, d, nil, nil)
-			if err != nil {
-				return err
-			}
-			rustPlans = append(rustPlans, deriver)
-		default:
-			r.Logf("  - deriver %s: a %s deriver, which gets no generated entrypoint yet\n", d.Name, d.Language)
-		}
-	}
-
-	var appScaffolds []appScaffold
-	appDirs := map[string]string{}
-	for _, a := range filterLocalDeployables(apps) {
-		var dir, template, kind string
-		switch a.Language {
-		case APILanguageGo:
-			dir, template, kind = r.Options.Naming.GoAppDir(r.Options.RepositoryRoot, a.App.API, a.App.Name), "go_app", "package"
-		case APILanguageTypeScript:
-			dir, template, kind = r.Options.Naming.TypeScriptAppDir(r.Options.RepositoryRoot, a.App.API, a.App.Name), "typescript_app", "package"
-		case APILanguageRust:
-			dir, template, kind = r.Options.Naming.RustAppDir(r.Options.RepositoryRoot, a.App.API, a.App.Name), "rust_app", "crate"
-		default:
-			r.Logf("  - app %s: a %s app, which gets no generated entrypoint yet\n", a.Name, a.Language)
-			continue
-		}
-		if other, clash := appDirs[dir]; clash {
-			return fmt.Errorf("stack %s: app %s and app %s of %s would share the %s at %s; put %s in the naming file's [implementation_paths] %s (D78)", st.Name, other, a.App.Name, a.App.API, kind, dir, naming.ServicePathPlaceholder, template)
-		}
-		appDirs[dir] = fmt.Sprintf("%s of %s", a.App.Name, a.App.API)
-		switch a.Language {
-		case APILanguageGo:
-			app, sc, err := r.planGoApp(st.Name, a, dir, cloudSQL[a.Name])
-			if err != nil {
-				return err
-			}
-			plans = append(plans, planned{server: app})
-			if sc != nil {
-				appScaffolds = append(appScaffolds, *sc)
-			}
-		case APILanguageTypeScript:
-			app, sc, providers, err := r.planTypeScriptApp(st.Name, a, dir, cloudSQL[a.Name])
-			if err != nil {
-				return err
-			}
-			tsPlans = append(tsPlans, app)
-			tsWorkspaceProviders = append(tsWorkspaceProviders, providers...)
-			if sc != nil {
-				appScaffolds = append(appScaffolds, *sc)
-			}
-		case APILanguageRust:
-			app, sc, err := r.planRustApp(st.Name, a, dir)
-			if err != nil {
-				return err
-			}
-			rustPlans = append(rustPlans, app)
-			if sc != nil {
-				appScaffolds = append(appScaffolds, *sc)
-			}
-		}
 	}
 
 	// The crate of each environment that builds as one binary (D116), over
 	// the APIs its servers serve, whose implementations the servers' plans
 	// scaffold.
-	embedded, err := r.planEmbedded(st.Name, facts.environments)
+	embedded, err := planner.planEmbedded(st.Name, facts.environments)
 	if err != nil {
 		return err
 	}
-	workerdBundles, err := r.planWorkerd(st.Name, facts.environments, tsPlans)
+	workerdBundles, err := r.planWorkerd(st.Name, facts.environments, planner.tsPlans)
 	if err != nil {
 		return err
 	}
 
-	for _, p := range plans {
-		for _, sc := range p.scaffold {
-			if err := sc.write(r); err != nil {
+	targets := []*serverTarget{planner.targets[APILanguageGo], planner.targets[APILanguageTypeScript], planner.targets[APILanguageRust]}
+	count := 0
+	for _, target := range targets {
+		count += len(target.entries)
+		for _, write := range target.scaffolds {
+			if err := write(); err != nil {
 				return err
 			}
 		}
 	}
-	for _, output := range tsScaffolds {
-		if err := r.scaffoldTypeScriptImplementation(output, r.Options.RepositoryRoot); err != nil {
-			return err
-		}
-	}
-	for _, output := range rustScaffolds {
-		if err := r.scaffoldRustImplementation(output, r.Options.RepositoryRoot); err != nil {
-			return err
-		}
-	}
-	for _, sc := range appScaffolds {
+	for _, sc := range planner.apps {
 		if err := sc.write(r); err != nil {
 			return err
 		}
 	}
-	if len(tsPlans) > 0 {
+	if len(planner.tsPlans) > 0 {
 		// The servers and the implementations join the output root's Bun
 		// workspace.
-		if err := r.writeTypeScriptWorkspace(tsWorkspaceProviders...); err != nil {
+		if err := r.writeTypeScriptWorkspace(planner.tsProviders...); err != nil {
 			return fmt.Errorf("stack %s: %w", st.Name, err)
 		}
 		r.noteIgnoredLockfile()
@@ -417,7 +223,7 @@ func (r run) generateServers() error {
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("stack %s: %w", st.Name, err)
 	}
-	if len(plans) == 0 && len(tsPlans) == 0 && len(rustPlans) == 0 {
+	if count == 0 {
 		// The stack's Rust servers are gone, if it had any: the workspace's
 		// root names the other stacks' alone, or is removed, and so do the
 		// implementations' mirrors, and no environment has a binary to hold
@@ -440,34 +246,17 @@ func (r run) generateServers() error {
 		r.Skip(serverGenerator)
 		return nil
 	}
-	for _, p := range plans {
-		if err := servergen.Write(p.server, servergen.ServerDir(r.Options.OutputRoot, st.Name, p.server.Name)); err != nil {
-			return err
-		}
-		if p.server.Docker == nil {
-			r.Logf("  - %s %s: no Dockerfile, since %s\n", p.server.Kind, p.server.Name, p.server.NoDocker)
-		}
-	}
-	for _, server := range tsPlans {
-		if err := servergen.WriteTypeScript(server, servergen.ServerDir(r.Options.OutputRoot, st.Name, server.Name)); err != nil {
-			return err
-		}
-		if server.Docker == nil {
-			r.Logf("  - %s %s: no Dockerfile, since %s\n", server.Kind, server.Name, server.NoDocker)
+	for _, target := range targets {
+		for _, write := range target.entries {
+			if err := write(); err != nil {
+				return err
+			}
 		}
 	}
-	for _, server := range rustPlans {
-		if err := servergen.WriteRust(server, servergen.ServerDir(r.Options.OutputRoot, st.Name, server.Name)); err != nil {
-			return err
-		}
-		if server.Docker == nil {
-			r.Logf("  - %s %s: no Dockerfile, since %s\n", server.Kind, server.Name, server.NoDocker)
-		}
-	}
-	if err := r.writeTypeScriptMirrors(tsPlans); err != nil {
+	if err := r.writeTypeScriptMirrors(planner.tsPlans); err != nil {
 		return fmt.Errorf("stack %s: %w", st.Name, err)
 	}
-	if err := r.writeRustMirrors(rustPlans); err != nil {
+	if err := r.writeRustMirrors(planner.rustPlans); err != nil {
 		return fmt.Errorf("stack %s: %w", st.Name, err)
 	}
 	if err := r.writeEmbedded(st.Name, embedded); err != nil {
@@ -476,7 +265,7 @@ func (r run) generateServers() error {
 	if err := r.writeWorkerd(st.Name, workerdBundles); err != nil {
 		return fmt.Errorf("stack %s: %w", st.Name, err)
 	}
-	if err := r.writeRustWorkspace(len(rustPlans) > 0); err != nil {
+	if err := r.writeRustWorkspace(len(planner.rustPlans) > 0); err != nil {
 		return fmt.Errorf("stack %s: %w", st.Name, err)
 	}
 	r.Done(serverGenerator, dir)
@@ -662,10 +451,8 @@ func (r run) noteIgnoredLockfile() {
 // The implementation exists, so it is the engineer's, and the build writes
 // into it no more: an API that predates its jobs fails here, saying what to
 // add, rather than in the compile of a job's entrypoint, or when Bun runs
-// it. An API whose scaffold this build writes, scaffolding in Go,
-// tsScaffolding in TypeScript and rustScaffolding in Rust, gets them from
-// it.
-func (r run) checkJobs(stackName string, jobs []*ir.ResolvedDeployable, services []stack.Service, scaffolding, tsScaffolding, rustScaffolding map[string]bool) error {
+// it. A new implementation gets its constructors from its scaffold.
+func (r run) checkJobs(stackName string, jobs []*ir.ResolvedDeployable, services []stack.Service, scaffolding scaffoldIndex) error {
 	checked := map[string]bool{}
 	for _, job := range jobs {
 		api := job.Job.API
@@ -674,7 +461,7 @@ func (r run) checkJobs(stackName string, jobs []*ir.ResolvedDeployable, services
 		}
 		checked[api] = true
 		if job.Language == APILanguageRust {
-			if rustScaffolding[api] {
+			if scaffolding[APILanguageRust][api] {
 				continue
 			}
 			var methods []string
@@ -691,7 +478,7 @@ func (r run) checkJobs(stackName string, jobs []*ir.ResolvedDeployable, services
 			continue
 		}
 		if job.Language == APILanguageTypeScript {
-			if tsScaffolding[api] {
+			if scaffolding[APILanguageTypeScript][api] {
 				continue
 			}
 			var methods []string
@@ -707,7 +494,7 @@ func (r run) checkJobs(stackName string, jobs []*ir.ResolvedDeployable, services
 			}
 			continue
 		}
-		if scaffolding[api] || job.Language != APILanguageGo {
+		if scaffolding[APILanguageGo][api] || job.Language != APILanguageGo {
 			continue
 		}
 		var methods []string
@@ -740,7 +527,7 @@ func (r run) checkJobs(stackName string, jobs []*ir.ResolvedDeployable, services
 // worker of a table whose behaviors emit events (D104) hands each to a
 // method of the API's Workers, one per event (ir.Worker.Events), which
 // these refusals list beside the @worker classes' methods.
-func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, services []stack.Service, scaffolding, tsScaffolding, rustScaffolding map[string]bool) error {
+func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, services []stack.Service, scaffolding scaffoldIndex) error {
 	// implemented are the workers of each API whose implementation runs
 	// them: @worker classes, and behavior workers whose table's behaviors
 	// emit events not forwarded directly to the database's notifier (#713).
@@ -806,12 +593,12 @@ func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, se
 		}
 		checked[api] = true
 		if w.Language == APILanguageRust {
-			if rustScaffolding[api] {
+			if scaffolding[APILanguageRust][api] {
 				continue
 			}
 			var methods []string
 			queues, events := false, false
-			runtime := r.rustRuntimeQueues(services, api)
+			runtime := r.runtimeQueues(services, api, w.Language)
 			for _, worker := range implemented[api] {
 				if worker.BehaviorWorker == nil && runtime[worker.Queue] {
 					// A runtime part handles its queue's messages (#620).
@@ -843,11 +630,11 @@ func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, se
 			continue
 		}
 		if w.Language == APILanguageTypeScript {
-			if tsScaffolding[api] {
+			if scaffolding[APILanguageTypeScript][api] {
 				continue
 			}
 			var methods []string
-			dispatched := r.typeScriptDispatcherQueues(services, api)
+			dispatched := r.runtimeQueues(services, api, w.Language)
 			for _, worker := range implemented[api] {
 				if worker.BehaviorWorker == nil && dispatched[worker.Queue] {
 					// The agent dispatcher handles its queues' messages (D183).
@@ -876,13 +663,13 @@ func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, se
 			}
 			continue
 		}
-		if scaffolding[api] || w.Language != APILanguageGo {
+		if scaffolding[APILanguageGo][api] || w.Language != APILanguageGo {
 			continue
 		}
 		// The runtime handles the notifier's, the dispatcher's, the run
 		// requests' and a @searchable declaration's queue (D190, D192,
 		// D187): an API whose workers are all of them needs no NewWorkers.
-		goWorkers := goImplementedWorkers(implemented[api], r.goRuntimeQueues(services, api))
+		goWorkers := goImplementedWorkers(implemented[api], r.runtimeQueues(services, api, w.Language))
 		if len(goWorkers) == 0 {
 			continue
 		}
@@ -933,7 +720,7 @@ func (r run) checkWorkers(stackName string, workers []*ir.ResolvedDeployable, se
 // implementation declares no NewDerivers (D146), as checkWorkers refuses
 // one without its workers: the implementation is the engineer's, and the
 // build writes into it no more.
-func (r run) checkDerivers(stackName string, derivers []*ir.ResolvedDeployable, services []stack.Service, scaffolding, tsScaffolding, rustScaffolding map[string]bool) error {
+func (r run) checkDerivers(stackName string, derivers []*ir.ResolvedDeployable, services []stack.Service, scaffolding scaffoldIndex) error {
 	checked := map[string]bool{}
 	for _, d := range derivers {
 		api := d.Deriver.API
@@ -951,7 +738,7 @@ func (r run) checkDerivers(stackName string, derivers []*ir.ResolvedDeployable, 
 		}
 		switch d.Language {
 		case APILanguageGo:
-			if scaffolding[api] {
+			if scaffolding[APILanguageGo][api] {
 				continue
 			}
 			var fields []string
@@ -962,7 +749,7 @@ func (r run) checkDerivers(stackName string, derivers []*ir.ResolvedDeployable, 
 				return err
 			}
 		case APILanguageTypeScript:
-			if tsScaffolding[api] {
+			if scaffolding[APILanguageTypeScript][api] {
 				continue
 			}
 			var members []string
@@ -973,7 +760,7 @@ func (r run) checkDerivers(stackName string, derivers []*ir.ResolvedDeployable, 
 				return err
 			}
 		case APILanguageRust:
-			if rustScaffolding[api] {
+			if scaffolding[APILanguageRust][api] {
 				continue
 			}
 			if err := r.checkRustDerivers(stackName, api, names); err != nil {
@@ -982,50 +769,6 @@ func (r run) checkDerivers(stackName string, derivers []*ir.ResolvedDeployable, 
 		}
 	}
 	return nil
-}
-
-// typeScriptDispatcherQueues are the queues of api's database whose
-// @worker a runtime piece runs in TypeScript: the agent dispatcher's
-// @agents("requests") queue and its @runRequests queue (D183, D157), the
-// notifier's dispatch queue and search's indexing queues; none for a
-// database that does not use the agent orchestration, or that cannot be
-// read here, whose workers the API's build reads again.
-func (r run) typeScriptDispatcherQueues(services []stack.Service, api string) map[string]bool {
-	out := map[string]bool{}
-	if r.Options.LoadDependency == nil {
-		return out
-	}
-	for _, svc := range services {
-		if svc.Name != api {
-			continue
-		}
-		var dbs []string
-		if svc.AuthDB != nil {
-			dbs = append(dbs, svc.AuthDB.Name)
-		}
-		for _, dep := range svc.Dependencies {
-			if dep.Kind == ir.SchemaKindDB {
-				dbs = append(dbs, dep.Name)
-			}
-		}
-		for _, db := range dbs {
-			schema, err := r.Options.LoadDependency(db)
-			if err != nil || schema == nil {
-				continue
-			}
-			if requests := schema.AgentsTable(ir.AgentRequests); requests != nil {
-				out[requests.Name] = true
-				if runs := schema.RunRequestsQueue(); runs != nil {
-					out[runs.Name] = true
-				}
-			}
-			// And the notifier's and search's (typescript_runtime.go).
-			for _, queue := range r.typeScriptRuntimeQueues(db, schema) {
-				out[queue] = true
-			}
-		}
-	}
-	return out
 }
 
 // checkEventSinkWorker refuses a worker that is not TypeScript's when the
@@ -1435,21 +1178,41 @@ func stackEnvironmentSearch(st *ir.Stack, services []stack.Service, envs []*ir.R
 	}
 }
 
-// planEntrypoint plans the entrypoint of deployable s of the stack, a
-// server or a job: the Go server output of each API it serves, or of its
-// job's API, read as that API's own build reads it, where each
-// implementation lives, and every module the build needs. cloudSQL are the
-// DB services some environment connects it to on Cloud SQL. It returns the
-// implementations that are missing, which the caller scaffolds.
-func (r run) planEntrypoint(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, envSearch *servergen.EnvironmentSearchInput) (*servergen.Server, []scaffold, error) {
-	server, scaffolds, _, _, err := r.planGo(stackName, s, cloudSQL, cors, nil, envSearch)
-	return server, scaffolds, err
+func backgroundInputs(s *ir.ResolvedDeployable) (job *servergen.JobInput, worker *servergen.WorkerInput, deriver *servergen.DeriverInput) {
+	if s.Job != nil {
+		job = &servergen.JobInput{Name: s.Job.Name}
+		if s.Language == APILanguageTypeScript {
+			// scheduled.ts applies the @job timeout and retries itself (D64).
+			job.TimeoutSeconds, job.Retries = s.Job.TimeoutSeconds, s.Job.Retries
+		}
+	}
+	if s.Worker != nil {
+		worker = &servergen.WorkerInput{Name: s.Worker.Name, GraceSeconds: s.Worker.GraceSeconds}
+	}
+	if s.Deriver != nil {
+		deriver = &servergen.DeriverInput{Name: s.Deriver.Name}
+	}
+	return job, worker, deriver
+}
+
+// A server's POST /api/mcp route belongs to at most one served API (D81).
+type mcpRoute struct{ owner string }
+
+func (m *mcpRoute) add(stackName string, s *ir.ResolvedDeployable, api string, enabled bool) error {
+	if !enabled || s.Kind != ir.DeployableServer {
+		return nil
+	}
+	if m.owner != "" {
+		return fmt.Errorf("stack %s: server %s serves %s and %s, which both turn on outputs.api.mcp, and one server answers POST %s for one API; serve them from two servers, or turn mcp off in one (D81)", stackName, s.Name, m.owner, api, tsrestgen.MCPPath)
+	}
+	m.owner = api
+	return nil
 }
 
 // planGo plans a Go server's, job's, worker's, deriver's or, with app, app's
-// entrypoint (planEntrypoint), returning beside it the missing implementation
+// entrypoint, returning beside it the missing implementation
 // scaffolds and the first API's output and modules.
-func (r run) planGo(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, app *servergen.GoAppInput, envSearch *servergen.EnvironmentSearchInput) (*servergen.Server, []scaffold, *apigen.APIOutput, []servergen.Module, error) {
+func (r *serverPlanner) planGo(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, app *servergen.GoAppInput, envSearch *servergen.EnvironmentSearchInput) (*servergen.Server, []scaffold, *apigen.APIOutput, []servergen.Module, error) {
 	in := servergen.Input{
 		Stack:             stackName,
 		Server:            s.Name,
@@ -1463,32 +1226,20 @@ func (r run) planGo(stackName string, s *ir.ResolvedDeployable, cloudSQL []strin
 		App:               app,
 		EnvironmentSearch: envSearch,
 	}
-	if s.Job != nil {
-		in.Job = &servergen.JobInput{Name: s.Job.Name}
-	}
-	if s.Worker != nil {
-		in.Worker = &servergen.WorkerInput{Name: s.Worker.Name, GraceSeconds: s.Worker.GraceSeconds}
-	}
-	if s.Deriver != nil {
-		in.Deriver = &servergen.DeriverInput{Name: s.Deriver.Name}
-	}
+	in.Job, in.Worker, in.Deriver = backgroundInputs(s)
 	var scaffolds []scaffold
 	var first *apigen.APIOutput
 	var firstModules []servergen.Module
 	var versionGraph, rules bool
 	var modules []servergen.Module
-	// The API whose router answers the server's POST /api/mcp (D81, #660).
-	mcp := ""
+	var mcp mcpRoute
 	for _, ref := range s.Services {
 		output, err := r.servedAPI(stackName, s.Name, ref.Name)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		if output.MCP != nil && s.Kind == ir.DeployableServer {
-			if mcp != "" {
-				return nil, nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s and %s, which both turn on outputs.api.mcp, and one server answers POST %s for one API; serve them from two servers, or turn mcp off in one (D81)", stackName, s.Name, mcp, ref.Name, tsrestgen.MCPPath)
-			}
-			mcp = ref.Name
+		if err := mcp.add(stackName, s, ref.Name, output.MCP != nil); err != nil {
+			return nil, nil, nil, nil, err
 		}
 		apiModules := r.goServerModules(output, s.Job != nil)
 		if first == nil {
@@ -1533,7 +1284,10 @@ func (r run) planGo(stackName string, s *ir.ResolvedDeployable, cloudSQL []strin
 	if app != nil {
 		modules = append(modules, servergen.Module{Path: app.Implementation.Module, Dir: app.Implementation.ModuleDir, Direct: true})
 	}
-	if envSearch != nil && goUsesEnvironmentSearch(s, in.APIs) {
+	if envSearch != nil && usesEnvironmentSearch(s, in.APIs, func(a servergen.APIInput) (bool, []apigen.WorkerInfo) {
+		w := a.Output.Deps.Wiring
+		return w != nil && w.SearchEnvironment, a.Output.Workers
+	}, func(w apigen.WorkerInfo) (string, string) { return w.Name, w.Runtime }) {
 		n, out := r.Options.Naming, r.Options.OutputRoot
 		modules = append(modules,
 			servergen.Module{Path: n.GoORMModule(envSearch.Database), Dir: ORMDir(out, envSearch.Database), Direct: true},
@@ -1573,30 +1327,14 @@ func (r run) planGo(stackName string, s *ir.ResolvedDeployable, cloudSQL []strin
 	return server, scaffolds, first, firstModules, nil
 }
 
-// planTypeScriptServer plans the entrypoint of the TypeScript server s of
-// the stack (D51): the TypeScript API package of each API it serves, as
-// that API's own build writes it, its EnvConfig, and where each
-// implementation lives, at the naming file's [implementation_paths]
-// typescript template. cloudSQL are the DB services some environment
-// connects it to on Cloud SQL; bundle is true when some environment places
-// it on a platform whose artifact is a bundle, Cloudflare Workers, whose
-// package then gets fetch.ts and bundle.ts (D64); boundProviders lists, by
-// served API service name, the providers bound across all bundle
-// environments (#608, #702). It returns the APIs whose implementation is
-// missing, which the caller scaffolds, and any workspace: npm provider
-// directories to include in the output Bun workspace.
-func (r run) planTypeScriptServer(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, bundle bool, boundProviders map[string][]string, envSearch *servergen.EnvironmentSearchInput) (*servergen.TypeScriptServer, []*tsrestgen.APIOutput, []string, error) {
-	server, scaffolds, _, providers, err := r.planTypeScript(stackName, s, cloudSQL, cors, bundle, boundProviders, nil, envSearch)
-	return server, scaffolds, providers, err
-}
-
 // planTypeScript plans a TypeScript server's, job's, worker's, deriver's or,
-// with app, app's entrypoint (planTypeScriptServer), returning beside it the
+// with app, app's entrypoint, returning beside it the
 // missing implementation scaffolds, the first API's output, and workspace
 // provider directories.
-func (r run) planTypeScript(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, bundle bool, boundProviders map[string][]string, app *servergen.TypeScriptAppInput, envSearch *servergen.EnvironmentSearchInput) (*servergen.TypeScriptServer, []*tsrestgen.APIOutput, *tsrestgen.APIOutput, []string, error) {
+func (r *serverPlanner) planTypeScript(stackName string, s *ir.ResolvedDeployable, cloudSQL []string, cors map[string]bool, bundle bool, boundProviders map[string][]string, app *servergen.TypeScriptAppInput, envSearch *servergen.EnvironmentSearchInput) (*servergen.TypeScriptServer, []*tsrestgen.APIOutput, *tsrestgen.APIOutput, []string, error) {
 	out := r.Options.OutputRoot
 	in := servergen.TypeScriptInput{
+		Workspace:          &r.workspace,
 		Stack:              stackName,
 		Server:             s.Name,
 		Dir:                servergen.ServerDir(out, stackName, s.Name),
@@ -1614,22 +1352,11 @@ func (r run) planTypeScript(stackName string, s *ir.ResolvedDeployable, cloudSQL
 		App:                app,
 		EnvironmentSearch:  envSearch,
 	}
-	if s.Job != nil {
-		// A job's timeout and retries are its @job's in every environment;
-		// scheduled.ts runs its tries itself (D64).
-		in.Job = &servergen.JobInput{Name: s.Job.Name, TimeoutSeconds: s.Job.TimeoutSeconds, Retries: s.Job.Retries}
-	}
-	if s.Worker != nil {
-		in.Worker = &servergen.WorkerInput{Name: s.Worker.Name, GraceSeconds: s.Worker.GraceSeconds}
-	}
-	if s.Deriver != nil {
-		in.Deriver = &servergen.DeriverInput{Name: s.Deriver.Name}
-	}
+	in.Job, in.Worker, in.Deriver = backgroundInputs(s)
 	var scaffolds []*tsrestgen.APIOutput
 	var first *tsrestgen.APIOutput
 	var workspaceProviders []string
-	// The API whose router answers the server's POST /api/mcp (D81).
-	mcp := ""
+	var mcp mcpRoute
 	for _, ref := range s.Services {
 		served, err := r.servedRun(stackName, s.Name, ref.Name)
 		if err != nil {
@@ -1645,11 +1372,8 @@ func (r run) planTypeScript(stackName string, s *ir.ResolvedDeployable, cloudSQL
 		if first == nil {
 			first = output
 		}
-		if output.MCP != nil && s.Kind == ir.DeployableServer {
-			if mcp != "" {
-				return nil, nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s and %s, which both turn on outputs.api.mcp, and one server answers POST %s for one API; serve them from two servers, or turn mcp off in one (D81)", stackName, s.Name, mcp, ref.Name, tsrestgen.MCPPath)
-			}
-			mcp = ref.Name
+		if err := mcp.add(stackName, s, ref.Name, output.MCP != nil); err != nil {
+			return nil, nil, nil, nil, err
 		}
 		if err := r.checkIdentityDescriptor(stackName, s.Name, output); err != nil {
 			return nil, nil, nil, nil, err
@@ -1733,7 +1457,9 @@ func (r run) planTypeScript(stackName string, s *ir.ResolvedDeployable, cloudSQL
 	if app != nil {
 		in.PackageDirs[app.Implementation.Package] = app.Implementation.Dir
 	}
-	if envSearch != nil && tsUsesEnvironmentSearch(s, in.APIs) {
+	if envSearch != nil && usesEnvironmentSearch(s, in.APIs, func(a servergen.TypeScriptAPIInput) (bool, []tsrestgen.WorkerInfo) {
+		return a.Output.HasSearchEnvironment(), a.Output.Workers
+	}, func(w tsrestgen.WorkerInfo) (string, string) { return w.Name, w.Runtime }) {
 		n := r.Options.Naming
 		in.PackageDirs[n.NpmTypesPackage(envSearch.Database)] = TypesDir(out, LangTypeScript, envSearch.Database)
 		if s.Kind == ir.DeployableServer {
@@ -1808,22 +1534,10 @@ func escapedImport(dirs []string, repositoryRoot string, include []string) (stri
 	return "", nil
 }
 
-// planRustServer plans the entrypoint of the Rust server s of the stack
-// (D57), or of its Rust job or worker (D65): the Rust API crate of each API
-// it serves, with its Deps, as that API's own build writes it, its
-// EnvConfig, and where each implementation lives, at the naming file's
-// [implementation_paths] rust template, by the names its Cargo.toml gives
-// it. It returns the APIs whose implementation is missing, which the
-// caller scaffolds.
-func (r run) planRustServer(stackName string, s *ir.ResolvedDeployable, cors map[string]bool, envSearch *servergen.EnvironmentSearchInput) (*servergen.RustServer, []*rustrestgen.APIOutput, error) {
-	server, scaffolds, _, err := r.planRust(stackName, s, cors, nil, envSearch)
-	return server, scaffolds, err
-}
-
 // planRust plans a Rust server's, job's, worker's, deriver's or, with app,
-// app's entrypoint (planRustServer), returning beside it the scaffolds of
+// app's entrypoint, returning beside it the scaffolds of
 // the implementations it reads and the crate of the first API it serves.
-func (r run) planRust(stackName string, s *ir.ResolvedDeployable, cors map[string]bool, app *servergen.AppInput, envSearch *servergen.EnvironmentSearchInput) (*servergen.RustServer, []*rustrestgen.APIOutput, *rustrestgen.APIOutput, error) {
+func (r *serverPlanner) planRust(stackName string, s *ir.ResolvedDeployable, cors map[string]bool, app *servergen.AppInput, envSearch *servergen.EnvironmentSearchInput) (*servergen.RustServer, []*rustrestgen.APIOutput, *rustrestgen.APIOutput, error) {
 	out := r.Options.OutputRoot
 	in := servergen.RustInput{
 		Stack:              stackName,
@@ -1839,20 +1553,11 @@ func (r run) planRust(stackName string, s *ir.ResolvedDeployable, cors map[strin
 		Paths:              r.Options.Paths,
 		Image:              r.imageInput(s),
 	}
-	if s.Job != nil {
-		in.Job = &servergen.JobInput{Name: s.Job.Name}
-	}
-	if s.Worker != nil {
-		in.Worker = &servergen.WorkerInput{Name: s.Worker.Name, GraceSeconds: s.Worker.GraceSeconds}
-	}
-	if s.Deriver != nil {
-		in.Deriver = &servergen.DeriverInput{Name: s.Deriver.Name}
-	}
+	in.Job, in.Worker, in.Deriver = backgroundInputs(s)
 	in.App = app
 	var scaffolds []*rustrestgen.APIOutput
 	var first *rustrestgen.APIOutput
-	// The API whose router answers the server's POST /api/mcp (D81, D116).
-	mcp := ""
+	var mcp mcpRoute
 	for _, ref := range s.Services {
 		served, err := r.servedRun(stackName, s.Name, ref.Name)
 		if err != nil {
@@ -1865,11 +1570,8 @@ func (r run) planRust(stackName string, s *ir.ResolvedDeployable, cors map[strin
 		if output == nil {
 			return nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s, which declares no operations", stackName, s.Name, ref.Name)
 		}
-		if output.MCP != nil && s.Kind == ir.DeployableServer {
-			if mcp != "" {
-				return nil, nil, nil, fmt.Errorf("stack %s: server %s serves %s and %s, which both turn on outputs.api.mcp, and one server answers POST %s for one API; serve them from two servers, or turn mcp off in one (D81)", stackName, s.Name, mcp, ref.Name, tsrestgen.MCPPath)
-			}
-			mcp = ref.Name
+		if err := mcp.add(stackName, s, ref.Name, output.MCP != nil); err != nil {
+			return nil, nil, nil, err
 		}
 		if first == nil {
 			first = output
@@ -1919,7 +1621,10 @@ func (r run) planRust(stackName string, s *ir.ResolvedDeployable, cors map[strin
 			in.SDKDirs[call.Service] = SDKDir(out, LangRust, call.Service)
 		}
 	}
-	if envSearch != nil && rustUsesEnvironmentSearch(s, in.APIs) {
+	if envSearch != nil && usesEnvironmentSearch(s, in.APIs, func(a servergen.RustAPIInput) (bool, []rustrestgen.WorkerInfo) {
+		w := a.Output.Wiring()
+		return w != nil && w.SearchEnvironment, a.Output.RuntimeWorkers
+	}, func(w rustrestgen.WorkerInfo) (string, string) { return w.Name, w.Runtime }) {
 		in.DatabaseTypesDirs[envSearch.Database] = TypesDir(out, LangRust, envSearch.Database)
 		if s.Kind == ir.DeployableServer {
 			for _, src := range envSearch.Sources {
@@ -1934,55 +1639,23 @@ func (r run) planRust(stackName string, s *ir.ResolvedDeployable, cors map[strin
 	return server, scaffolds, first, nil
 }
 
-func goUsesEnvironmentSearch(s *ir.ResolvedDeployable, apis []servergen.APIInput) bool {
-	if s.Kind == ir.DeployableWorker {
-		if len(apis) != 1 || apis[0].Output.Deps.Wiring == nil || !apis[0].Output.Deps.Wiring.SearchEnvironment {
+// Only servers and the specific search worker need the environment's
+// database. A worker has one API and must match both name and runtime.
+func usesEnvironmentSearch[A, W any](s *ir.ResolvedDeployable, apis []A, info func(A) (bool, []W), worker func(W) (string, string)) bool {
+	switch s.Kind {
+	case ir.DeployableServer:
+		return slices.ContainsFunc(apis, func(a A) bool { enabled, _ := info(a); return enabled })
+	case ir.DeployableWorker:
+		if len(apis) != 1 || s.Worker == nil {
 			return false
 		}
-		for _, w := range apis[0].Output.Workers {
-			if w.Name == s.Worker.Name && w.Runtime == apigen.RuntimeSearch {
-				return true
-			}
-		}
-		return false
+		enabled, workers := info(apis[0])
+		return enabled && slices.ContainsFunc(workers, func(w W) bool {
+			name, runtime := worker(w)
+			return name == s.Worker.Name && runtime == sqlutil.RuntimeSearch
+		})
 	}
-	return s.Kind == ir.DeployableServer && slices.ContainsFunc(apis, func(a servergen.APIInput) bool {
-		return a.Output.Deps.Wiring != nil && a.Output.Deps.Wiring.SearchEnvironment
-	})
-}
-
-func tsUsesEnvironmentSearch(s *ir.ResolvedDeployable, apis []servergen.TypeScriptAPIInput) bool {
-	if s.Kind == ir.DeployableWorker {
-		if len(apis) != 1 || !apis[0].Output.HasSearchEnvironment() {
-			return false
-		}
-		for _, w := range apis[0].Output.Workers {
-			if w.Name == s.Worker.Name && w.Runtime == tsrestgen.WorkerSearch {
-				return true
-			}
-		}
-		return false
-	}
-	return s.Kind == ir.DeployableServer && slices.ContainsFunc(apis, func(a servergen.TypeScriptAPIInput) bool {
-		return a.Output.HasSearchEnvironment()
-	})
-}
-
-func rustUsesEnvironmentSearch(s *ir.ResolvedDeployable, apis []servergen.RustAPIInput) bool {
-	if s.Kind == ir.DeployableWorker {
-		if len(apis) != 1 || apis[0].Output.Wiring() == nil || !apis[0].Output.Wiring().SearchEnvironment {
-			return false
-		}
-		for _, w := range apis[0].Output.RuntimeWorkers {
-			if w.Name == s.Worker.Name && w.Runtime == rustrestgen.RuntimeSearch {
-				return true
-			}
-		}
-		return false
-	}
-	return s.Kind == ir.DeployableServer && slices.ContainsFunc(apis, func(a servergen.RustAPIInput) bool {
-		return a.Output.Wiring() != nil && a.Output.Wiring().SearchEnvironment
-	})
+	return false
 }
 
 // checkIdentityDescriptor refuses a TypeScript server of an API over the
@@ -2115,7 +1788,7 @@ func derivesCloudSQL(value any) bool {
 
 // servedAPI is the Go server output of the API service a server serves, as
 // the API's own build prepares it.
-func (r run) servedAPI(stackName, server, service string) (*apigen.APIOutput, error) {
+func (r *serverPlanner) servedAPI(stackName, server, service string) (*apigen.APIOutput, error) {
 	served, err := r.servedRun(stackName, server, service)
 	if err != nil {
 		return nil, err
@@ -2132,26 +1805,31 @@ func (r run) servedAPI(stackName, server, service string) (*apigen.APIOutput, er
 
 // servedRun is the run of the API service a server serves, as the API's
 // own build makes it.
-func (r run) servedRun(stackName, server, service string) (run, error) {
+func (r *serverPlanner) servedRun(stackName, server, service string) (*servedService, error) {
+	if cached := r.served[service]; cached != nil {
+		return cached, nil
+	}
 	schema, err := r.LoadDependency(service)
 	if err != nil {
-		return run{}, fmt.Errorf("stack %s: server %s serves %s: %w", stackName, server, service, err)
+		return nil, fmt.Errorf("stack %s: server %s serves %s: %w", stackName, server, service, err)
 	}
 	cfg, err := r.Options.LoadDependencyConfig(service)
 	if err != nil {
-		return run{}, fmt.Errorf("stack %s: server %s serves %s: %w", stackName, server, service, err)
+		return nil, fmt.Errorf("stack %s: server %s serves %s: %w", stackName, server, service, err)
 	}
 	outputs, err := registry.ParseOutputs(cfg.Outputs, r.Registry)
 	if err != nil {
-		return run{}, fmt.Errorf("schema config for %s: %w", service, err)
+		return nil, fmt.Errorf("schema config for %s: %w", service, err)
 	}
 	if !outputs.APIEnabled() {
-		return run{}, fmt.Errorf("stack %s: server %s serves %s, whose config generates no API server; enable outputs.api in %s's config", stackName, server, service, service)
+		return nil, fmt.Errorf("stack %s: server %s serves %s, whose config generates no API server; enable outputs.api in %s's config", stackName, server, service, service)
 	}
 	opts := r.Options
 	opts.Stage = registry.StageAll
 	served, _ := newRun(schema, cfg, outputs, opts, r.Registry)
-	return served, nil
+	api := &servedService{run: served}
+	r.served[service] = api
+	return api, nil
 }
 
 // implementation finds the implementation of service: its package at the

@@ -610,7 +610,7 @@ export function createMemoryTools(options: CreateMemoryToolsOptions): readonly M
     {
       name: 'memory_set',
       description:
-        'Creates or updates a durable memory entry. Pass expectedVersion for optimistic CAS concurrency control; core enforces a 64 KiB cap.',
+        'Creates or updates a durable memory entry. Pass expectedVersion to guard against concurrent edits. Core memory defaults to a 65,535-byte limit.',
       class: 'internalWrite',
       inputSchema: {
         type: 'object',

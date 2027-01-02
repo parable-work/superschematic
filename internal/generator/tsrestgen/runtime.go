@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 )
 
@@ -39,18 +40,18 @@ const RuntimeOptionsFunc = "createRuntimeOptions"
 // worker.
 const (
 	// WorkerAgents is a worker of the agent dispatcher's queues (D183).
-	WorkerAgents = "agents"
+	WorkerAgents = sqlutil.RuntimeAgents
 	// WorkerNotifier is a worker of the notifier's dispatch queue (D153).
-	WorkerNotifier = "notifier"
+	WorkerNotifier = sqlutil.RuntimeNotifier
 	// WorkerSearch is a worker of a @searchable declaration's indexing
 	// queue (D155).
-	WorkerSearch = "search"
+	WorkerSearch = sqlutil.RuntimeSearch
 	// WorkerAudience is a worker of an @audience declaration's queue
 	// (D156, #734), whose handler is audience.ts's.
-	WorkerAudience = "audience"
+	WorkerAudience = sqlutil.RuntimeAudience
 	// WorkerMentions is a worker of a @mentions declaration's queue
 	// (#1348), whose messages the notifier tells the people of.
-	WorkerMentions = "mentions"
+	WorkerMentions = sqlutil.RuntimeMentions
 )
 
 // AudienceFile is the module of the API package that holds the handler of
@@ -397,30 +398,41 @@ func (o *APIOutput) RuntimeWorkers(runtime string) []WorkerInfo {
 	return out
 }
 
+// RuntimeQueues returns the queues served by the generated TypeScript API.
+func (deps DepsInfo) RuntimeQueues() sqlutil.RuntimeQueues {
+	q := sqlutil.RuntimeQueues{
+		Search:   deps.Routes.SearchQueues,
+		Audience: deps.Routes.AudienceQueues,
+		Imports:  deps.Routes.ImportQueue,
+	}
+	if deps.Agents != nil {
+		q.Agents, q.RunRequests = deps.Agents.Requests, deps.Agents.RunRequests
+	}
+	if deps.Notifier != nil {
+		q.Mentions = deps.Routes.MentionQueues
+		// The agent dispatcher wins if both parts name the same queue.
+		if !deps.Agents.Dispatches(deps.Notifier.Dispatch) {
+			q.Notifier = deps.Notifier.Dispatch
+		}
+	}
+	if deps.MCPTasks != nil {
+		q.MCPTasks = deps.MCPTasks.Work
+	}
+	if deps.MCPEvents != nil {
+		q.MCPDeliveries = deps.MCPEvents.Deliveries
+	}
+	return q
+}
+
 // runtimeOf is the runtime piece whose handler takes a @worker of queue's
 // messages, given deps: "" for one the implementation handles.
 func runtimeOf(deps DepsInfo, queue string) string {
-	switch {
-	case queue == "":
-		return ""
-	case deps.Agents.Dispatches(queue):
+	handler := deps.RuntimeQueues().RuntimeOf(queue)
+	if handler == sqlutil.RuntimeRunRequests {
+		// One TypeScript handler consumes both dispatcher queues.
 		return WorkerAgents
-	case deps.Notifier != nil && queue == deps.Notifier.Dispatch:
-		return WorkerNotifier
-	case slices.Contains(deps.Routes.SearchQueues, queue):
-		return WorkerSearch
-	case slices.Contains(deps.Routes.AudienceQueues, queue):
-		return WorkerAudience
-	case deps.Notifier != nil && slices.Contains(deps.Routes.MentionQueues, queue):
-		return WorkerMentions
-	case queue == deps.Routes.ImportQueue:
-		return WorkerImports
-	case deps.MCPTasks != nil && queue == deps.MCPTasks.Work:
-		return WorkerMCPTasks
-	case deps.MCPEvents != nil && deps.MCPEvents.Deliveries != "" && queue == deps.MCPEvents.Deliveries:
-		return WorkerMCPDeliveries
 	}
-	return ""
+	return handler
 }
 
 // RuntimeEntry is the entry of the HTTP runtime that deps.ts and

@@ -137,12 +137,16 @@ use superschematic_rules::{
     Row, SchemaIssue, Side, SubRow, TypeSpec, ValidationIssue, Veto, View, Written, CONCERNED_PAGE,
 };
 
+use crate::computed::{self, bounded_text, fields_issues, row_of};
 use crate::declared;
 use crate::derived::{
-    constants_of, js_keys, list_issues, output_issues, output_of, params_closed, relation_names,
-    stringify, strings, unknown_keys, whole,
+    constants_of, js_keys, list_issues, output_issues, output_of, params_closed, stringify,
+    strings, unknown_keys, whole,
 };
+use crate::linked;
+pub use crate::linked::LinkedInput;
 use crate::ordered::{OrderedConfig, NAME as ORDERED, POSITION};
+use crate::overrides::Write;
 use crate::paging::{base64url_decode, base64url_encode, DEFAULT_PAGE_SIZE};
 use crate::rollups::{number_json, number_of, MAX_ROLLUP_READ};
 use crate::schema::{self, Issues};
@@ -185,7 +189,6 @@ const INVALID_CLASS: &str = "invalid";
 // The configSchema's and the paramsSchemas' bounds.
 const MAX_FIELDS: usize = 64;
 const MAX_FROM: usize = 16;
-const MAX_NAME: usize = 64;
 const MAX_FUNCTION: usize = 200;
 const MAX_SOURCE: usize = 8192;
 const MAX_REVISION: usize = 64;
@@ -268,23 +271,6 @@ pub struct FormulaField {
     pub type_name: String,
     /// Whether its values are instants, which `output` says the form of.
     pub date_time: bool,
-}
-
-/// An input a path of to-one relations reaches (#1315): `customer.tier`,
-/// the tier of the row the customer relation holds the key of.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LinkedInput {
-    /// The path as `from` gives it, which names the input.
-    pub path: String,
-    /// The own field that holds the first relation's key.
-    pub key_field: String,
-    /// The type the first relation points at.
-    pub target_type: String,
-    /// The relations after the first, each of the type the one before
-    /// reaches, by name.
-    pub hops: Vec<String>,
-    /// The field read of the last row reached.
-    pub field: String,
 }
 
 /// An input read of one row the config names (#1315): `price.unit`, the
@@ -619,7 +605,8 @@ impl FormulasConfig {
                     continue;
                 }
                 if input.contains('.') {
-                    let (path, formula) = linked_input(type_name, own, given, name, input)?;
+                    let (path, formula) =
+                        linked::parse(linked::Reader::Formula, target, given, name, input)?;
                     if let Some(formula) = formula {
                         across.push((name.to_owned(), formula));
                     }
@@ -917,87 +904,6 @@ fn across_and_before(
         }
     }
     Ok(())
-}
-
-// linked_input reads one path of a field's from: relations of to-one rows,
-// then a field. The first relation is the type's own. While the relations
-// stay on the type, each is held to it, and so is the field: one that is
-// the reading field itself is refused, and one that is a formula of the
-// type is given back, for the circle check. What another type holds is not
-// seen here.
-fn linked_input(
-    type_name: &str,
-    own: &[FieldSpec],
-    given: &Map<String, Value>,
-    name: &str,
-    input: &str,
-) -> Result<(LinkedInput, Option<String>), ConfigError> {
-    let segments: Vec<&str> = input.split('.').collect();
-    if segments.iter().any(|segment| segment.is_empty()) {
-        return Err(format!(
-            "fields: {name} reads {input}, which is no path of to-one relations to a field"
-        )
-        .into());
-    }
-    let (leaf, relations) = segments.split_last().unwrap_or((&"", &[]));
-    let related = |hop: &str| {
-        own.iter().find(|field| {
-            field
-                .relation
-                .as_ref()
-                .is_some_and(|relation| relation.name == hop)
-        })
-    };
-    let no_relation = |hop: &str| -> ConfigError {
-        format!(
-            "fields: {name} reads {input}: {hop} is not a to-one relation of {type_name} (its relations: {})",
-            relation_names(own)
-        )
-        .into()
-    };
-    let first = related(relations[0]).ok_or_else(|| no_relation(relations[0]))?;
-    let target_of = |field: &FieldSpec| {
-        field
-            .relation
-            .as_ref()
-            .map(|relation| relation.type_name.clone())
-            .unwrap_or_default()
-    };
-    let target_type = target_of(first);
-    let mut at = target_type.clone();
-    for hop in &relations[1..] {
-        if at != type_name {
-            break;
-        }
-        at = target_of(related(hop).ok_or_else(|| no_relation(hop))?);
-    }
-    let mut formula = None;
-    if at == type_name {
-        if *leaf == name {
-            return Err(format!(
-                "fields: {name} reads {input}, which is the field itself on another {type_name}"
-            )
-            .into());
-        }
-        if !own.iter().any(|field| field.name == *leaf) {
-            return Err(
-                format!("fields: {name} reads {input}: {type_name} has no field {leaf}").into(),
-            );
-        }
-        if given.contains_key(*leaf) {
-            formula = Some((*leaf).to_owned());
-        }
-    }
-    Ok((
-        LinkedInput {
-            path: input.to_owned(),
-            key_field: first.name.clone(),
-            target_type,
-            hops: relations[1..].iter().map(|hop| (*hop).to_owned()).collect(),
-            field: (*leaf).to_owned(),
-        },
-        formula,
-    ))
 }
 
 // sets_of reads the config's sets, in its order, each held to what the
@@ -1434,44 +1340,17 @@ fn record_overrides(cx: &Cx<'_, FormulasConfig>, change: &Change<'_>) -> Hook<()
     if !config.fields.iter().any(|field| field.overridable) {
         return Ok(());
     }
-    let empty = Map::new();
-    let (before, create): (&Map<String, Value>, bool) = match change {
-        Change::Create => (&empty, true),
-        Change::Update { before, .. } | Change::Restore { before } => (before, false),
-        Change::Operation {
-            before: Some(before),
-            ..
-        } => (before, false),
-        _ => return Ok(()),
-    };
-    let subject = cx.caller().subject.clone();
-    // Who wrote a field: the caller, or for an operation the behavior
-    // whose handler wrote it last, the operation's use when none is named.
-    let writer = |field: &str| -> String {
-        match change {
-            Change::Operation {
-                use_id,
-                attribution,
-                ..
-            } => attribution
-                .and_then(|attribution| attribution.get(field))
-                .and_then(|entry| entry.get("behavior"))
-                .and_then(Value::as_str)
-                .map_or_else(|| (*use_id).to_owned(), str::to_owned),
-            _ => subject.clone(),
-        }
+    let Some(write) = Write::of(change, &cx.caller().subject) else {
+        return Ok(());
     };
     let own = cx.own();
     let mut settled = settled_of(cx.get(SETTLED).as_ref());
     let mut moved = false;
     for field in config.fields.iter().filter(|field| field.overridable) {
         let name = field.name.as_str();
-        let written = !values::equal(before.get(name), own.get(name))
-            && !(create && !values::held(&own, name));
-        if !written {
+        let Some(by) = write.writer(&own, name) else {
             continue;
-        }
-        let by = writer(name);
+        };
         if by == NAME || by == cx.use_id() {
             continue;
         }
@@ -1917,34 +1796,10 @@ fn linked_value(
     own: &Map<String, Value>,
     linked: &LinkedInput,
 ) -> Hook<Option<Value>> {
-    let Some(mut key) = own.get(&linked.key_field).and_then(key_of) else {
+    let Some((at, row)) = linked.route().resolve(view, own)? else {
         return Ok(None);
     };
-    let mut at = linked.target_type.clone();
-    let Some(mut row) = view.row_of(&at, &key)? else {
-        return Ok(None);
-    };
-    for hop in &linked.hops {
-        let Some(spec) = view.read_spec(&at)? else {
-            return Ok(None);
-        };
-        let Some(field) = spec.relation(hop) else {
-            return Ok(None);
-        };
-        let Some(relation) = &field.relation else {
-            return Ok(None);
-        };
-        let Some(next) = row.own.get(&field.name).and_then(key_of) else {
-            return Ok(None);
-        };
-        at = relation.type_name.clone();
-        key = next;
-        let Some(reached) = view.row_of(&at, &key)? else {
-            return Ok(None);
-        };
-        row = reached;
-    }
-    field_of(view, &at, &row.own, &linked.field)
+    field_of(view, at, &row.own, &linked.field)
 }
 
 // field_of is what a field of a row of another type gives a function; None
@@ -1999,14 +1854,9 @@ fn set_value(
     let linking = view.read_spec(&set.schema)?;
     let field = linking.and_then(|linking| {
         linking
-            .relation(&set.link)
-            .filter(|field| {
-                field
-                    .relation
-                    .as_ref()
-                    .is_some_and(|relation| relation.type_name == view.type_name())
-            })
-            .map(|field| field.name.clone())
+            .to_one(&set.link)
+            .filter(|(_, relation)| relation.type_name == view.type_name())
+            .map(|(field, _)| field.name.clone())
     });
     let judge = match linking {
         Some(linking) if field.is_some() => Judge::of(view, set, linking)?,
@@ -2083,6 +1933,16 @@ struct JudgedPath {
     field: String,
 }
 
+impl JudgedPath {
+    fn route(&self) -> linked::Path<'_> {
+        linked::Path {
+            key_field: &self.key_field,
+            target_type: &self.type_name,
+            hops: &[],
+        }
+    }
+}
+
 /// What a date-time's or a date's value is compared as.
 #[derive(Clone, Copy)]
 enum Moment {
@@ -2143,10 +2003,7 @@ impl Judge {
             }
         }
         for (member, relation, field) in set.paths() {
-            let Some(held) = linking.relation(relation) else {
-                continue;
-            };
-            let Some(target) = &held.relation else {
+            let Some((held, target)) = linking.to_one(relation) else {
                 continue;
             };
             if let Some(moment) = view
@@ -2203,18 +2060,12 @@ impl Judge {
 
     // prefetch asks at once for the rows the paths of a page's rows reach.
     fn prefetch(&self, view: &View<'_, FormulasConfig>, rows: &[KeyedRow]) -> Hook<()> {
-        let mut reads: Vec<ReadRequest> = Vec::new();
-        for path in &self.paths {
-            for key in rows
-                .iter()
-                .filter_map(|keyed| keyed.row.own.get(&path.key_field).and_then(key_of))
-            {
-                let read = ReadRequest::row(&path.type_name, &key);
-                if !reads.contains(&read) {
-                    reads.push(read);
-                }
-            }
-        }
+        let reads = linked::first_reads(
+            view.type_name(),
+            None,
+            self.paths.iter().map(JudgedPath::route),
+            rows.iter().map(|keyed| &keyed.row.own),
+        );
         if !reads.is_empty() {
             view.read_many(&reads)?;
         }
@@ -2228,10 +2079,7 @@ impl Judge {
         }
         let mut held = own.clone();
         for path in &self.paths {
-            let Some(key) = own.get(&path.key_field).and_then(key_of) else {
-                continue;
-            };
-            let Some(row) = view.row_of(&path.type_name, &key)? else {
+            let Some((_, row)) = path.route().resolve(view, own)? else {
                 continue;
             };
             if values::held(&row.own, &path.field) {
@@ -2258,36 +2106,29 @@ impl Judge {
 // prefetch asks the host at once for what the formulas of several rows of
 // the view's type read first beyond them: each path's first row, the specs
 // its later relations, the lookups and the sets are read through, then each
-// lookup's row, the row before each and each set's first page. What a later relation reaches is read as it is followed.
+// lookup's row, the row before each and each set's first page. What a later
+// relation reaches is read as it is followed.
 fn prefetch(view: &View<'_, FormulasConfig>, rows: &[KeyedRow]) -> Hook<()> {
     let config = view.config();
     if !config.has_far() || rows.is_empty() {
         return Ok(());
     }
     let own_type = view.type_name();
-    let mut reads: Vec<ReadRequest> = Vec::new();
-    let mut push = |read: ReadRequest| {
-        if !reads.contains(&read) {
-            reads.push(read);
-        }
-    };
-    for linked in config.fields.iter().flat_map(|field| &field.linked) {
-        if !linked.hops.is_empty() && linked.target_type != own_type {
-            push(ReadRequest::spec(&linked.target_type));
-        }
-        for keyed in rows {
-            if let Some(key) = keyed.row.own.get(&linked.key_field).and_then(key_of) {
-                push(ReadRequest::row(&linked.target_type, &key));
-            }
-        }
-    }
-    for set in config.sets.iter().filter(|set| set.schema != own_type) {
-        push(ReadRequest::spec(&set.schema));
+    let mut reads = linked::first_reads(
+        own_type,
+        None,
+        config
+            .fields
+            .iter()
+            .flat_map(|field| &field.linked)
+            .map(LinkedInput::route),
+        rows.iter().map(|keyed| &keyed.row.own),
+    );
+    for set in &config.sets {
+        linked::push_spec(&mut reads, own_type, &set.schema);
     }
     for lookup in &config.lookups {
-        if lookup.schema != own_type {
-            push(ReadRequest::spec(&lookup.schema));
-        }
+        linked::push_spec(&mut reads, own_type, &lookup.schema);
     }
     if !reads.is_empty() {
         view.read_many(&reads)?;
@@ -2662,24 +2503,8 @@ fn items_json(pending: &[Pending<'_>], seen: &Seen) -> Value {
     Value::Array(pending.iter().map(|one| item_json(one, seen)).collect())
 }
 
-// require refuses a caller without the config's permission.
 fn require(cx: &Cx<'_, FormulasConfig>, what: &str) -> Hook<()> {
-    let permission = &cx.config().permission;
-    if cx.can(permission)? {
-        return Ok(());
-    }
-    Err(cx.forbidden(format!(
-        "{} may not {what} the formulas of {}: it needs {permission}",
-        cx.caller().subject,
-        cx.type_name()
-    )))
-}
-
-fn row_of<C>(view: &View<'_, C>) -> String {
-    match view.key() {
-        Some(key) => format!("{} {key}", view.type_name()),
-        None => view.type_name().to_owned(),
-    }
+    computed::require(cx, what, "formulas", &cx.config().permission)
 }
 
 // pending lists the row's stale fields, each after the fields it reads,
@@ -3072,7 +2897,7 @@ fn config_issues(raw: &Value) -> Issues {
         schema::text_issues("/permission", permission, &mut issues);
     }
     if let Some(fields) = config.get("fields") {
-        fields_issues(fields, &mut issues);
+        fields_issues(fields, MAX_FIELDS, field_issues, &mut issues);
     }
     if let Some(before) = config.get("before") {
         named_issues(
@@ -3380,42 +3205,6 @@ fn tests_issues(at: &str, value: &Value, issues: &mut Issues) {
     }
 }
 
-fn fields_issues(fields: &Value, issues: &mut Issues) {
-    let at = "/fields";
-    let Some(named) = fields.as_object() else {
-        issues.push(at, "type", "must be object");
-        return;
-    };
-    if named.is_empty() {
-        issues.push(at, "minProperties", "must NOT have fewer than 1 properties");
-    }
-    if named.len() > MAX_FIELDS {
-        issues.push(
-            at,
-            "maxProperties",
-            format!("must NOT have more than {MAX_FIELDS} properties"),
-        );
-    }
-    for (name, entry) in named {
-        // A name its propertyNames refuses fails at the object, after the
-        // name's own failures.
-        let length = schema::length(name);
-        if !(1..=MAX_NAME).contains(&length) {
-            if length < 1 {
-                issues.push(at, "minLength", "must NOT have fewer than 1 characters");
-            } else {
-                issues.push(
-                    at,
-                    "maxLength",
-                    format!("must NOT have more than {MAX_NAME} characters"),
-                );
-            }
-            issues.push(at, "propertyNames", "property name must be valid");
-        }
-        field_issues(&schema::member(at, name), entry, issues);
-    }
-}
-
 fn field_issues(at: &str, entry: &Value, issues: &mut Issues) {
     let Some(members) = entry.as_object() else {
         issues.push(at, "type", "must be object");
@@ -3439,30 +3228,6 @@ fn field_issues(at: &str, entry: &Value, issues: &mut Issues) {
     }
     if let Some(overridable) = members.get("overridable") {
         schema::boolean_issues(&schema::member(at, "overridable"), overridable, issues);
-    }
-}
-
-// bounded_text lists what a value breaks of `{ type: string, minLength,
-// maxLength }`.
-fn bounded_text(at: &str, value: &Value, min: usize, max: usize, issues: &mut Issues) {
-    let Some(text) = value.as_str() else {
-        issues.push(at, "type", "must be string");
-        return;
-    };
-    let length = schema::length(text);
-    if length < min {
-        issues.push(
-            at,
-            "minLength",
-            format!("must NOT have fewer than {min} characters"),
-        );
-    }
-    if length > max {
-        issues.push(
-            at,
-            "maxLength",
-            format!("must NOT have more than {max} characters"),
-        );
     }
 }
 

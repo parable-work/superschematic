@@ -973,6 +973,8 @@ def test_two_graphs_in_one_file_keep_apart(setup: Callable[..., Setup]) -> None:
     own = a.engine.sweep(SweepOptions(COOK))
     assert (own.collected_refs, own.collected_rows) == (1, {"step": 1})
     assert rows_of("recipe", a_draft.id) == 0
+    for storage in (a.storage, b):
+        assert storage.transact(lambda tx: tx.discarded_refs(timedelta(days=7))) == []
 
 
 def test_the_name_function_names_every_table_and_index(setup: Callable[..., Setup]) -> None:

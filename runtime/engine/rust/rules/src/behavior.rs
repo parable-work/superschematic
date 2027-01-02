@@ -38,7 +38,7 @@ use crate::context::{ConfigCx, Cx, View};
 use crate::core::Core;
 use crate::reads::{LockKey, ReadRequest, Row, SubRow};
 use crate::refusal::{Refusal, SchemaIssue, ValidationIssue, Veto};
-use crate::spec::{Anchor, FieldSpec, TypeSpec, UseSpec};
+use crate::spec::{Anchor, FieldSpec, RelationSpec, TypeSpec, UseSpec};
 
 /// What a hook returns: its value, or why the run stops here.
 pub type Hook<T> = Result<T, Stop>;
@@ -850,6 +850,53 @@ impl<'a> ConfigTarget<'a> {
     pub fn fields(&self) -> &'a [FieldSpec] {
         &self.spec.fields
     }
+
+    /// The names of the type's to-one relations in declaration order,
+    /// or `none` for a type without any.
+    pub fn relation_names(&self) -> String {
+        let names: Vec<_> = self
+            .fields()
+            .iter()
+            .filter_map(|field| {
+                field
+                    .relation
+                    .as_ref()
+                    .map(|relation| relation.name.as_str())
+            })
+            .collect();
+        if names.is_empty() {
+            "none".to_owned()
+        } else {
+            names.join(", ")
+        }
+    }
+
+    /// Resolves a path segment by relation name and lists the available
+    /// relations on a miss. The caller supplies the config path or rule.
+    pub fn to_one(&self, name: &str) -> Result<(&'a FieldSpec, &'a RelationSpec), String> {
+        self.spec.to_one(name).ok_or_else(|| {
+            format!(
+                "{name} is not a to-one relation of {} (its relations: {})",
+                self.type_name(),
+                self.relation_names(),
+            )
+        })
+    }
+
+    /// As [Self::to_one], with the wording used by a config's link.
+    pub fn to_one_link(&self, name: &str) -> Result<(&'a FieldSpec, &'a RelationSpec), String> {
+        self.spec.to_one(name).ok_or_else(|| {
+            let listed = if self.fields().iter().any(|field| field.relation.is_some()) {
+                format!("its to-one relations: {}", self.relation_names())
+            } else {
+                "it has none".to_owned()
+            };
+            format!(
+                "{name} is not a to-one relation of {} ({listed})",
+                self.type_name()
+            )
+        })
+    }
 }
 
 /// What a guard is asked to allow. The row before the change is the
@@ -1249,10 +1296,12 @@ pub trait Behavior: Send + Sync + 'static {
     /// behavior is added to it.
     fn declaration(&self) -> Declaration;
 
-    /// Parses and checks a use's config at define, and whenever the core
-    /// runs a command on the type, so it returns the same value for the
-    /// same config and target. `raw` is the config the use gives, or `{}`
-    /// when it gives none. A config it refuses is refused for its shape
+    /// Parses and checks a use's config at define and whenever the core
+    /// binds its type. The parsed value can serve every round of a command
+    /// and every row of a read page. It must depend only on the config and
+    /// target and must hold no row or caller state.
+    /// `raw` is the config the use gives, or `{}` when it gives none.
+    /// A config it refuses is refused for its shape
     /// ([`ConfigError::Schema`]) or for a rule ([`ConfigError::Rule`], a
     /// reason the core prefixes with the type and the behavior); a
     /// `String` or a `&str` converts to a rule's reason.
@@ -1607,6 +1656,38 @@ pub trait Behavior: Send + Sync + 'static {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn config_relations_resolve_only_the_declared_name_and_list_in_field_order() {
+        let mut spec = TypeSpec::new("Line");
+        let target = ConfigTarget::new(&spec, 0);
+        assert_eq!(
+            target.to_one("order").unwrap_err(),
+            "order is not a to-one relation of Line (its relations: none)"
+        );
+        assert_eq!(
+            target.to_one_link("order").unwrap_err(),
+            "order is not a to-one relation of Line (it has none)"
+        );
+        spec.fields = vec![
+            FieldSpec::relation("projectId", "string", "project", "Project"),
+            FieldSpec::new("title", "string"),
+            FieldSpec::relation("accountId", "string", "account", "Account"),
+        ];
+        let target = ConfigTarget::new(&spec, 0);
+        let (key, relation) = target.to_one("account").unwrap();
+        assert_eq!(key.name, "accountId");
+        assert_eq!(relation.type_name, "Account");
+        assert_eq!(spec.relation("account"), Some(key));
+        assert_eq!(
+            target.to_one("accountId").unwrap_err(),
+            "accountId is not a to-one relation of Line (its relations: project, account)"
+        );
+        assert_eq!(
+            target.to_one_link("title").unwrap_err(),
+            "title is not a to-one relation of Line (its to-one relations: project, account)"
+        );
+    }
 
     #[test]
     fn a_declaration_finds_what_it_declares() {

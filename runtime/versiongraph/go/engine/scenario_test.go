@@ -219,6 +219,7 @@ type sweepOptions struct {
 	DiscardGraceSeconds int64 `json:"discardGraceSeconds"`
 	AbandonAfterSeconds int64 `json:"abandonAfterSeconds"`
 	PruneBatch          int   `json:"pruneBatch"`
+	BackfillSnapshots   bool  `json:"backfillSnapshots"`
 }
 
 type sqlArg struct {
@@ -798,6 +799,7 @@ func (r *runner) run(t *testing.T, st step) {
 			opts.DiscardGrace = time.Duration(o.DiscardGraceSeconds) * time.Second
 			opts.AbandonAfter = time.Duration(o.AbandonAfterSeconds) * time.Second
 			opts.PruneBatch = o.PruneBatch
+			opts.BackfillSnapshots = o.BackfillSnapshots
 		}
 		report, err = eng.Sweep(ctx, opts)
 	case "holdSweepLock":

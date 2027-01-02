@@ -404,6 +404,18 @@ impl transport::Host for Registry {
         .await
     }
 
+    async fn tool(
+        &self,
+        namespace: String,
+        caller: Caller,
+        name: String,
+    ) -> Result<Option<Value>, Refusal> {
+        blocking(self, namespace.clone(), false, move |runtime| {
+            runtime.tool_in(&namespace, &caller, &name)
+        })
+        .await
+    }
+
     async fn call_tool(
         &self,
         namespace: String,

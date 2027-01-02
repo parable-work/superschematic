@@ -1,0 +1,265 @@
+{
+  "memory": [
+    {
+      "name": "memory_delete",
+      "description": "Soft-deletes a durable memory entry (defaults to \"ask\" autonomy unless overridden by policy).",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "slug"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "expectedVersion": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    {
+      "name": "memory_get",
+      "description": "Reads a durable memory entry by slug, returning its body and optimistic _version.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "slug"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string",
+            "description": "Memory slug (e.g. \"core\" or \"billing/refund-rules\")."
+          }
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "memory_list",
+      "description": "Lists available durable memory slugs (metadata only: slug, tier, bytes, version, updatedAt, source).",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "memory_patch",
+      "description": "Applies a targeted text replacement to an existing durable memory entry with optimistic _version CAS.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "slug",
+          "find",
+          "replace"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string"
+          },
+          "find": {
+            "type": "string",
+            "description": "Exact substring to replace."
+          },
+          "replace": {
+            "type": "string",
+            "description": "Replacement text."
+          },
+          "source": {
+            "type": "string"
+          },
+          "expectedVersion": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    {
+      "name": "memory_set",
+      "description": "Creates or updates a durable memory entry. Pass expectedVersion to guard against concurrent edits. Core memory defaults to a 65,535-byte limit.",
+      "inputSchema": {
+        "type": "object",
+        "required": [
+          "slug",
+          "body"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string",
+            "description": "Memory slug (\"core\" or hierarchical cold slug like \"billing/refund-rules\")."
+          },
+          "body": {
+            "type": "string",
+            "description": "Full Markdown/text content."
+          },
+          "tier": {
+            "type": "string",
+            "enum": [
+              "core",
+              "cold"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "description": "Optional provenance URI, row ref, or run ID."
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "description": "Optional optimistic concurrency _version check (0 for create-only)."
+          }
+        }
+      }
+    }
+  ],
+  "calendar": {
+    "name": "calendar",
+    "title": "Calendar",
+    "description": "Reads the dates of every calendar source, rows and recurrence occurrences, in a window, as the caller reads them.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to"
+      ],
+      "properties": {
+        "from": {
+          "type": "string",
+          "description": "The earliest start, an ISO 8601 date or instant."
+        },
+        "to": {
+          "type": "string",
+          "description": "The start every entry falls before."
+        },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only these sources, by name."
+        },
+        "scope": {
+          "enum": [
+            "all",
+            "mine"
+          ],
+          "description": "mine: only rows the caller owns."
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "idempotentHint": true
+    }
+  },
+  "search": {
+    "name": "search",
+    "title": "Search",
+    "description": "Finds the rows of every searchable table that hold all the given words, best first, of those the caller may read: each hit names its table and key, with its title and a snippet.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "q"
+      ],
+      "properties": {
+        "q": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The words to find; a row matches when it holds every one."
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only these tables, by name."
+        },
+        "scope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only rows in this scope, the app's filter: a workspace or a project."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "At most this many hits; 20 unless set."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "Hits to skip, for the next page."
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "idempotentHint": true
+    }
+  },
+  "environmentSearch": {
+    "name": "search",
+    "title": "Search",
+    "description": "Finds the rows of every searchable table across the environment's databases that hold all the given words, best first, of those the caller may read: each hit names its database, table and key, with its title and a snippet.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "q"
+      ],
+      "properties": {
+        "q": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The words to find; a row matches when it holds every one."
+        },
+        "databases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only these databases, by name."
+        },
+        "tables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only these tables, by name."
+        },
+        "scope": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Only rows in this scope, the app's filter: a workspace or a project."
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100,
+          "description": "At most this many hits; 20 unless set."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "description": "Hits to skip, for the next page."
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "idempotentHint": true
+    }
+  }
+}

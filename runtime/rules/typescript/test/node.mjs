@@ -2,8 +2,8 @@
 // bundled wasm file by default (a file: URL, which Node's fetch does not
 // read). The contract's cases run under Bun (test/*.test.ts); this checks
 // that the package loads and runs in Node, and that importing it resolves
-// no module but its own entry: a resolve hook records every specifier, so
-// a static import of node: or of a driver anywhere in its graph fails the
+// only its own entry and shared core. A resolve hook records each specifier
+// so a static import of node: or of a driver anywhere in its graph fails the
 // script, as a Worker that bundles it would.
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
@@ -17,7 +17,7 @@ registerHooks({
 });
 
 const { init, initSync, RulesError } = await import("../dist/index.js");
-assert.deepEqual(resolved, ["../dist/index.js"], `importing the package resolved ${resolved.join(", ")}`);
+assert.deepEqual(resolved, ["../dist/index.js", "./core.js"], `importing the package resolved ${resolved.join(", ")}`);
 
 const order = {
   name: "Order",
@@ -35,4 +35,4 @@ for (const core of [await init(), initSync()]) {
     (error) => error instanceof RulesError && error.code === "invalid_input",
   );
 }
-console.log("node: @superschematic/rules loads and runs, and its entry imports nothing");
+console.log("node: @superschematic/rules loads and runs, and its entry imports only the shared core");

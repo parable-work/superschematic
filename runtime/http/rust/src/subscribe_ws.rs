@@ -8,7 +8,7 @@
 //! Emits server JSON frames (`SubscriptionFrame`):
 //! - `item`, `snapshot`, `gone` (zero row fields), `eose`, `reset`, `closed`, `pong`.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,11 +24,11 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::subscribe::{
-    extract_delta_items, hash_result, is_delta_cursor_expired, matches_watch, now_unix_millis,
-    sleep_until_rerun, take_run_request, CloseGuard, OperationSubscribable, RecheckAuthFn,
-    SlotGuard, SubscribableMode, SubscriptionCaller, SubscriptionErrorEvent, SubscriptionFrame,
-    SubscriptionGuard, SubscriptionHub, DEFAULT_MAX_QUEUE_BYTES, DEFAULT_MAX_QUEUE_FRAMES,
-    DEFAULT_MAX_SUBS_PER_CONNECTION, DEFAULT_MAX_TRACKED_VISIBLE_IDS,
+    hash_result, matches_watch, now_unix_millis, sleep_until_rerun, take_run_request, CloseGuard,
+    DeltaState, OperationSubscribable, RecheckAuthFn, SlotGuard, SubscribableMode,
+    SubscriptionCaller, SubscriptionErrorEvent, SubscriptionFrame, SubscriptionGuard,
+    SubscriptionHub, DEFAULT_MAX_QUEUE_BYTES, DEFAULT_MAX_QUEUE_FRAMES,
+    DEFAULT_MAX_SUBS_PER_CONNECTION,
 };
 use crate::subscribe_outbound::{outbound_queue, OutboundReceiver, OutboundSender, PushError};
 
@@ -175,6 +175,15 @@ struct ActiveSub {
     cancel: CancellationToken,
     _sub_guard: SubscriptionGuard,
     _slot_guard: SlotGuard,
+}
+
+enum SubState {
+    Delta(DeltaState),
+    Snapshot {
+        cursor: String,
+        seq: u64,
+        last_hash: Option<String>,
+    },
 }
 
 struct SessionState {
@@ -623,25 +632,18 @@ impl MultiplexSession {
         wakeup: Arc<Notify>,
         cancel: CancellationToken,
     ) {
-        let mut cursor = init_cursor;
-        let mut seq: u64 = 0;
-        let mut last_hash: Option<String> = None;
-        let mut visible_rows: HashMap<String, String> = HashMap::new();
-        let mut visible_order: VecDeque<String> = VecDeque::new();
+        let mut state = match op.config.mode {
+            SubscribableMode::Delta => SubState::Delta(DeltaState::new(init_cursor, 0)),
+            SubscribableMode::Snapshot => SubState::Snapshot {
+                cursor: init_cursor,
+                seq: 0,
+                last_hash: None,
+            },
+        };
 
         // Step 3: Backfill AFTER registering listener (#927).
         if !self
-            .execute_sub(
-                &sub_id,
-                &op,
-                &params,
-                true,
-                &mut cursor,
-                &mut seq,
-                &mut last_hash,
-                &mut visible_rows,
-                &mut visible_order,
-            )
+            .execute_sub(&sub_id, &op, &params, true, &mut state)
             .await
         {
             return;
@@ -650,17 +652,7 @@ impl MultiplexSession {
         // Step 4: Drain notices buffered during backfill before live loop (#927).
         if dirty.swap(false, Ordering::AcqRel)
             && !self
-                .execute_sub(
-                    &sub_id,
-                    &op,
-                    &params,
-                    false,
-                    &mut cursor,
-                    &mut seq,
-                    &mut last_hash,
-                    &mut visible_rows,
-                    &mut visible_order,
-                )
+                .execute_sub(&sub_id, &op, &params, false, &mut state)
                 .await
         {
             return;
@@ -700,17 +692,7 @@ impl MultiplexSession {
                     }
                 }
                 if !self
-                    .execute_sub(
-                        &sub_id,
-                        &op,
-                        &params,
-                        false,
-                        &mut cursor,
-                        &mut seq,
-                        &mut last_hash,
-                        &mut visible_rows,
-                        &mut visible_order,
-                    )
+                    .execute_sub(&sub_id, &op, &params, false, &mut state)
                     .await
                 {
                     return;
@@ -731,18 +713,13 @@ impl MultiplexSession {
         }
     }
 
-    #[allow(clippy::too_many_arguments, clippy::cognitive_complexity)]
     async fn execute_sub(
         &self,
         sub_id: &str,
         op: &MultiplexOperation,
         params: &BTreeMap<String, Value>,
         is_backfill: bool,
-        cursor: &mut String,
-        seq: &mut u64,
-        last_hash: &mut Option<String>,
-        visible_rows: &mut HashMap<String, String>,
-        visible_order: &mut VecDeque<String>,
+        state: &mut SubState,
     ) -> bool {
         if !is_backfill {
             if let Some(recheck) = self.recheck_auth.as_ref() {
@@ -769,178 +746,58 @@ impl MultiplexSession {
             }
         }
 
-        let is_delta = op.config.mode == SubscribableMode::Delta;
-        let mut resume_from = if is_backfill && !cursor.is_empty() {
-            Some(cursor.clone())
-        } else {
-            None
+        let read = || {
+            let caller = self.caller.lock().map(|g| g.clone()).unwrap_or_default();
+            (op.run)(caller, params.clone())
         };
-
-        if is_backfill && is_delta {
-            if let Some(ref cur) = resume_from {
-                if is_delta_cursor_expired(
-                    cur,
-                    op.config.retention_window_seconds,
-                    now_unix_millis(),
-                ) {
-                    if !self.send_frame(&SubscriptionFrame::Reset {
-                        sub_id: sub_id.to_owned(),
-                        reason: "cursor_expired".to_owned(),
-                    }) {
-                        return false;
-                    }
-                    visible_rows.clear();
-                    visible_order.clear();
-                    cursor.clear();
-                    resume_from = None;
-                }
+        let result = match state {
+            SubState::Delta(delta) => {
+                delta
+                    .execute(
+                        sub_id,
+                        &op.config,
+                        is_backfill,
+                        now_unix_millis,
+                        read,
+                        |frame| self.send_frame(&frame),
+                    )
+                    .await
             }
-        }
-
-        let caller = self.caller.lock().map(|g| g.clone()).unwrap_or_default();
-        let val = match (op.run)(caller, params.clone()).await {
-            Ok(v) => v,
-            Err(err) => {
-                if !is_backfill && err.status == 404 && !visible_rows.is_empty() {
-                    let ids: Vec<String> = visible_rows.keys().cloned().collect();
-                    visible_rows.clear();
-                    visible_order.clear();
-                    for id in ids {
-                        *seq += 1;
-                        let cur = if cursor.is_empty() {
-                            format!("{}|{seq}", now_unix_millis())
-                        } else {
-                            cursor.clone()
-                        };
-                        if !self.send_frame(&SubscriptionFrame::Gone {
-                            sub_id: sub_id.to_owned(),
-                            cursor: cur,
-                            id,
-                        }) {
-                            return false;
-                        }
-                    }
-                    return true;
-                }
-                self.close_sub(sub_id, &err.code, Some(err.status), Some(err.message));
-                return false;
-            }
-        };
-
-        if is_delta {
-            let cursor_field = op.config.cursor_field.unwrap_or("updatedAt");
-            let max_rows = if is_backfill {
-                op.config.effective_max_backfill_rows()
-            } else {
-                0
-            };
-            let items = extract_delta_items(&val, cursor_field, max_rows);
-            let max_tracked =
-                DEFAULT_MAX_TRACKED_VISIBLE_IDS.max(op.config.effective_max_backfill_rows() * 4);
-            let mut present_ids = HashSet::with_capacity(items.len());
-            let mut watermark = cursor.clone();
-
-            for item in items {
-                present_ids.insert(item.id.clone());
-                if item.cursor > watermark {
-                    watermark = item.cursor.clone();
-                }
-                let prev = visible_rows.get(&item.id).cloned();
-                if prev.is_none() {
-                    if visible_rows.len() >= max_tracked {
-                        if let Some(oldest) = visible_order.pop_front() {
-                            visible_rows.remove(&oldest);
-                        }
-                    }
-                    visible_order.push_back(item.id.clone());
-                }
-                visible_rows.insert(item.id.clone(), item.hash.clone());
-                if is_backfill {
-                    if let Some(ref resume) = resume_from {
-                        if item.cursor.as_str() <= resume.as_str() {
-                            continue;
-                        }
-                    }
-                    if !self.send_frame(&SubscriptionFrame::Item {
-                        sub_id: sub_id.to_owned(),
-                        cursor: item.cursor,
-                        data: item.data,
-                    }) {
-                        return false;
-                    }
-                } else if prev.as_deref() != Some(item.hash.as_str())
-                    && !self.send_frame(&SubscriptionFrame::Item {
-                        sub_id: sub_id.to_owned(),
-                        cursor: item.cursor,
-                        data: item.data,
-                    })
-                {
-                    return false;
-                }
-            }
-
-            if !is_backfill {
-                let gone_ids: Vec<String> = visible_rows
-                    .keys()
-                    .filter(|id| !present_ids.contains(*id))
-                    .cloned()
-                    .collect();
-                for id in gone_ids {
-                    visible_rows.remove(&id);
+            SubState::Snapshot {
+                cursor,
+                seq,
+                last_hash,
+            } => read().await.map(|val| {
+                // Snapshot mode over multiplex WebSocket.
+                let hash = hash_result(&val);
+                if last_hash.as_deref() != Some(hash.as_str()) {
+                    *last_hash = Some(hash.clone());
                     *seq += 1;
-                    let cur = if watermark.is_empty() {
-                        format!("{}|{seq}", now_unix_millis())
-                    } else {
-                        watermark.clone()
-                    };
-                    if !self.send_frame(&SubscriptionFrame::Gone {
+                    *cursor = format!("{seq}:{hash}");
+                    if !self.send_frame(&SubscriptionFrame::Snapshot {
                         sub_id: sub_id.to_owned(),
-                        cursor: cur,
-                        id,
+                        cursor: cursor.clone(),
+                        data: val,
                     }) {
                         return false;
                     }
                 }
-            }
-
-            if !watermark.is_empty() {
-                *cursor = watermark;
-            }
-            if is_backfill {
-                if cursor.is_empty() {
-                    *cursor = format!("{}|0", now_unix_millis());
+                if is_backfill {
+                    return self.send_frame(&SubscriptionFrame::Eose {
+                        sub_id: sub_id.to_owned(),
+                        cursor: cursor.clone(),
+                    });
                 }
-                if !self.send_frame(&SubscriptionFrame::Eose {
-                    sub_id: sub_id.to_owned(),
-                    cursor: cursor.clone(),
-                }) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        // Snapshot mode over multiplex WebSocket.
-        let hash = hash_result(&val);
-        if last_hash.as_deref() != Some(hash.as_str()) {
-            *last_hash = Some(hash.clone());
-            *seq += 1;
-            *cursor = format!("{seq}:{hash}");
-            if !self.send_frame(&SubscriptionFrame::Snapshot {
-                sub_id: sub_id.to_owned(),
-                cursor: cursor.clone(),
-                data: val,
-            }) {
-                return false;
+                true
+            }),
+        };
+        match result {
+            Ok(open) => open,
+            Err(err) => {
+                self.close_sub(sub_id, &err.code, Some(err.status), Some(err.message));
+                false
             }
         }
-        if is_backfill {
-            return self.send_frame(&SubscriptionFrame::Eose {
-                sub_id: sub_id.to_owned(),
-                cursor: cursor.clone(),
-            });
-        }
-        true
     }
 }
 

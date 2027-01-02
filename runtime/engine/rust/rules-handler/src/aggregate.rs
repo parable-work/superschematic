@@ -48,7 +48,7 @@ pub const MAX_MEASURES: usize = 16;
 
 /// One field a grouping is keyed by, and for a date-time or a date the
 /// bucket its values fall in.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GroupBy {
     pub field: String,
@@ -57,7 +57,7 @@ pub struct GroupBy {
 }
 
 /// The span of time a date-time's or a date's key is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Bucket {
     Day,
@@ -85,7 +85,7 @@ impl Bucket {
 }
 
 /// How a measure folds a group's rows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Op {
     Count,
@@ -120,7 +120,7 @@ impl Op {
 
 /// One measure a request asks for: the name its answer goes by, how it
 /// folds, and the field it folds, which a count may leave out.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Measure {
     pub name: String,

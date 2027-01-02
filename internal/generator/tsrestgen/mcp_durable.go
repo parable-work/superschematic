@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/parable-work/superschematic/internal/generator/apigen"
+	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	"github.com/parable-work/superschematic/internal/generator/tsgen"
 )
 
@@ -36,11 +37,11 @@ import (
 
 // WorkerMCPTasks is a worker of the @mcpTasks("work") queue, whose
 // handler runs the endpoint's durable tasks (mcpTaskRunner).
-const WorkerMCPTasks = "mcpTasks"
+const WorkerMCPTasks = sqlutil.RuntimeMCPTasks
 
 // WorkerMCPDeliveries is a worker of the @mcpEvents("deliveries") queue,
 // whose handler POSTs each webhook delivery (mcpWebhookDeliverer).
-const WorkerMCPDeliveries = "mcpDeliveries"
+const WorkerMCPDeliveries = sqlutil.RuntimeMCPDeliveries
 
 // DepsMCPTasks are the @mcpTasks tables of the API's database: the task
 // table's names and the work queue's class.

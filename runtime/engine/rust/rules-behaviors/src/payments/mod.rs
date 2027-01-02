@@ -110,12 +110,13 @@ use std::sync::OnceLock;
 use serde_json::{json, Map, Value};
 use superschematic_rules::{
     Behavior, Change, ConfigCx, ConfigError, ConfigTarget, Cx, Declaration, GuardRequest, Hook,
-    Row, SchemaIssue, SubRow, UseSpec, Veto, View,
+    Row, SchemaIssue, SubRow, Veto, View,
 };
 
 use crate::ajv;
 use crate::currency;
 use crate::declared;
+use crate::flow::{self, Status};
 use crate::holds;
 use crate::supply::{self, integer, RowRef};
 use crate::workflow;
@@ -380,21 +381,22 @@ impl PaymentsConfig {
             && void_on.is_empty()
             && capture_on.is_empty()
             && issue_on.is_empty());
-        let workflow = workflow_use(uses, named)?;
+        // A config that names no states can run without a unique Workflow.
+        let status = Status::of(uses);
+        let workflow = if named {
+            Some(status.require(
+                || "the config names states of Workflow, which the type does not list".to_owned(),
+                |ids| format!("the type has several Workflows ({ids}), and Payments reads the states of one"),
+            )?)
+        } else {
+            status.entry()
+        }.map(|entry| entry.id().to_owned());
         let flow = workflow
             .as_ref()
             .and_then(|id| uses.iter().find(|entry| entry.id() == id))
-            .map(UseSpec::config_or_empty);
-        let states: Option<Vec<String>> = flow.as_ref().and_then(|flow| {
-            flow.get("states")?.as_array().map(|states| {
-                states
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-        });
-        if let Some(states) = &states {
+            .and_then(|entry| entry.config.as_ref());
+        if let Some((flow, states)) = flow.and_then(|flow| Some((flow, flow::state_strings(flow)?)))
+        {
             let lists: [(&str, Vec<&String>); 4] = [
                 ("require", require.iter().map(|(state, _)| state).collect()),
                 ("voidOn", void_on.iter().collect()),
@@ -412,11 +414,7 @@ impl PaymentsConfig {
                     }
                 }
             }
-            let initial = flow
-                .as_ref()
-                .and_then(|flow| flow.get("initial"))
-                .and_then(Value::as_str)
-                .or_else(|| states.first().map(String::as_str));
+            let initial = flow::initial(flow, &states);
             if let Some((state, _)) = require
                 .iter()
                 .find(|(state, _)| Some(state.as_str()) == initial)
@@ -439,7 +437,10 @@ impl PaymentsConfig {
                     "a refund's amount is an own field: amount { field } with refundOf".into(),
                 );
             }
-            refund_of_field = Some(relation_field(target, link)?);
+            let (field, _) = target.to_one_link(link).map_err(|missing| {
+                format!("refundOf.link {missing}, so a refund has no one row to refund")
+            })?;
+            refund_of_field = Some(field.name.clone());
             for key in ["refunds", "require", "voidOn", "capture", "afterRelease"] {
                 if raw.get(key).is_some() {
                     return Err(format!(
@@ -491,68 +492,6 @@ fn strings(value: Option<&Value>) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-// workflow_use is the id of the type's Workflow use, which the config's
-// states name: its one Workflow; a type with several takes the config
-// only when it names no state. `named` says whether the config names any.
-fn workflow_use(uses: &[UseSpec], named: bool) -> Result<Option<String>, ConfigError> {
-    let workflows: Vec<&UseSpec> = uses
-        .iter()
-        .filter(|entry| entry.behavior == workflow::NAME)
-        .collect();
-    match workflows.as_slice() {
-        [] if named => {
-            Err("the config names states of Workflow, which the type does not list".into())
-        }
-        [] => Ok(None),
-        [one] => Ok(Some(one.id().to_owned())),
-        several if named => Err(format!(
-            "the type has several Workflows ({}), and Payments reads the states of one",
-            several
-                .iter()
-                .map(|entry| entry.id())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-        .into()),
-        _ => Ok(None),
-    }
-}
-
-// relation_field is the own field holding the key of a to-one relation of
-// the type by the relation's name, which refundOf names on a table.
-fn relation_field(target: &ConfigTarget<'_>, link: &str) -> Result<String, ConfigError> {
-    let relations: Vec<(&str, &str)> = target
-        .fields()
-        .iter()
-        .filter_map(|field| {
-            field
-                .relation
-                .as_ref()
-                .map(|relation| (relation.name.as_str(), field.name.as_str()))
-        })
-        .collect();
-    if let Some((_, field)) = relations.iter().find(|(name, _)| *name == link) {
-        return Ok((*field).to_owned());
-    }
-    let listed = if relations.is_empty() {
-        "it has none".to_owned()
-    } else {
-        format!(
-            "its to-one relations: {}",
-            relations
-                .iter()
-                .map(|(name, _)| *name)
-                .collect::<Vec<_>>()
-                .join(", ")
-        )
-    };
-    Err(format!(
-        "refundOf.link {link} is not a to-one relation of {} ({listed}), so a refund has no one row to refund",
-        target.type_name()
-    )
-    .into())
 }
 
 // ---------------------------------------------------------------------------
@@ -1298,6 +1237,39 @@ pub(crate) fn row_ref(view: &View<'_, PaymentsConfig>) -> RowRef {
 mod tests {
     use super::*;
     use superschematic_rules::{FieldSpec, TypeSpec, UseSpec};
+
+    #[test]
+    fn a_payment_needs_a_unique_workflow_only_when_it_names_states() {
+        let config = json!({
+            "amount": {"field":"amountCents"}, "currency":"GBP",
+            "record": {"permission":"payments.record"}
+        });
+        let mut gated = config.clone();
+        gated["voidOn"] = json!(["void"]);
+        let spec = TypeSpec::new("Order")
+            .with(UseSpec::on_type(NAME, config.clone()))
+            .with_field(FieldSpec::new("amountCents", "Finance.Money"));
+        let parse =
+            |raw: &Value, spec: &TypeSpec| PaymentsConfig::parse(raw, &ConfigTarget::new(spec, 0));
+        assert_eq!(parse(&config, &spec).unwrap().workflow, None);
+        assert_eq!(
+            parse(&gated, &spec).unwrap_err().to_string(),
+            "the config names states of Workflow, which the type does not list"
+        );
+        let spec = spec.with(UseSpec::on_field(
+            "stage",
+            workflow::NAME,
+            json!({"states":["new","void"]}),
+        ));
+        assert_eq!(
+            parse(&gated, &spec).unwrap().workflow.as_deref(),
+            Some("stage")
+        );
+        let spec = spec.with(UseSpec::on_type(workflow::NAME, None));
+        assert_eq!(parse(&config, &spec).unwrap().workflow, None);
+        assert_eq!(parse(&gated, &spec).unwrap_err().to_string(),
+            "the type has several Workflows (stage, Workflow), and Payments reads the states of one");
+    }
 
     #[test]
     fn amount_field_accepts_finance_money_and_currency_field() {

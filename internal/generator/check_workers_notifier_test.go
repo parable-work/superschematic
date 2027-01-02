@@ -67,14 +67,14 @@ func TestCheckWorkersSkipsNotifierHandledBehaviorEvents(t *testing.T) {
 
 	t.Run("accepts API without NewWorkers when notifier handles all events", func(t *testing.T) {
 		r, workers, services := makeRun(t, notifierDB)
-		if err := r.checkWorkers("app-stack", workers, services, nil, nil, nil); err != nil {
+		if err := r.checkWorkers("app-stack", workers, services, nil); err != nil {
 			t.Fatalf("checkWorkers refused notifier-only behavior worker: %v", err)
 		}
 	})
 
 	t.Run("refuses API without NewWorkers when database declares no notifier", func(t *testing.T) {
 		r, workers, services := makeRun(t, plainDB)
-		err := r.checkWorkers("app-stack", workers, services, nil, nil, nil)
+		err := r.checkWorkers("app-stack", workers, services, nil)
 		if err == nil || !strings.Contains(err.Error(), "NewWorkers") {
 			t.Fatalf("checkWorkers without notifier = %v, want NewWorkers refusal", err)
 		}

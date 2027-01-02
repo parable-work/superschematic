@@ -7,6 +7,7 @@
 !runtime/http/rust
 !runtime/migrate/rust
 !runtime/schema/rust
+!runtime/versiongraph/rust/order-keys
 !schemas/dist/Cargo.lock*
 !schemas/dist/Cargo.toml
 !schemas/dist/api/*/Cargo.toml

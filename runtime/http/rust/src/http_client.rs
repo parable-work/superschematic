@@ -6,43 +6,171 @@
 
 use crate::{HttpGetter, KeyFetcher};
 use async_trait::async_trait;
+use std::fmt;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// A request gives up after this long.
-const TIMEOUT: Duration = Duration::from_secs(10);
-/// A larger answer is refused: a JWKS or an ID token is a few kilobytes.
-const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// Runtime-owned clients never follow redirects automatically. A protocol
+/// that supports redirects (CIMD) validates each hop itself. A caller's
+/// injected client retains its transport settings, including its timeout.
+/// Buffered answers are limited in either case.
+#[derive(Clone, Copy)]
+pub(crate) struct Policy {
+    /// Only streaming object transfers use per-read and connection
+    /// timeouts instead of a total deadline.
+    pub(crate) timeout: Option<Duration>,
+    pub(crate) max_body: usize,
+}
+
+pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
+pub(crate) const DEFAULT: Policy = Policy {
+    timeout: Some(DEFAULT_TIMEOUT),
+    max_body: 1024 * 1024,
+};
+
+pub(crate) fn builder(policy: Policy) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    match policy.timeout {
+        Some(timeout) => builder.timeout(timeout),
+        None => builder,
+    }
+}
+
+/// A configured PEM bundle is the entire set of trust roots for this
+/// client. In particular the token POST trusts exactly what discovery does.
+pub(crate) fn builder_trusting(
+    policy: Policy,
+    ca: &[u8],
+) -> Result<reqwest::ClientBuilder, String> {
+    let certificates = reqwest::Certificate::from_pem_bundle(ca).map_err(|err| err.to_string())?;
+    if certificates.is_empty() {
+        return Err("the file holds no PEM certificate".to_owned());
+    }
+    Ok(builder(policy).tls_certs_only(certificates))
+}
+
+#[derive(Debug)]
+pub(crate) enum ReadError {
+    TooLarge,
+    Read(reqwest::Error),
+}
+
+impl fmt::Display for ReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLarge => f.write_str("the answer is too large"),
+            Self::Read(err) => err.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ReadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TooLarge => None,
+            Self::Read(err) => Some(err),
+        }
+    }
+}
+
+impl Policy {
+    /// Count the chunks as they arrive, even when the server omits the
+    /// length. Never reserve the size announced by the remote endpoint.
+    pub(crate) async fn read(self, mut response: reqwest::Response) -> Result<Vec<u8>, ReadError> {
+        if response
+            .content_length()
+            .is_some_and(|n| n > self.max_body as u64)
+        {
+            return Err(ReadError::TooLarge);
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(ReadError::Read)? {
+            if chunk.len() > self.max_body - body.len() {
+                return Err(ReadError::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
+    pub(crate) async fn text(self, response: reqwest::Response) -> Result<String, ReadError> {
+        let body = self.read(response).await?;
+        Ok(String::from_utf8(body)
+            .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
+    }
+}
+
+struct PinnedClient {
+    ca: Vec<u8>,
+    client: reqwest::Client,
+}
 
 /// An HTTP client for JWKS fetches and the metadata server. [`HttpFetcher::new`]
 /// trusts the system's roots; a JWKS served under a private CA (a Kubernetes
 /// API server's) needs a client that trusts it, passed to
 /// [`HttpFetcher::from_client`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct HttpFetcher {
     client: Result<reqwest::Client, String>,
+    pinned: Arc<Mutex<Option<PinnedClient>>>,
+}
+
+impl fmt::Debug for HttpFetcher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpFetcher")
+            .field("client", &self.client)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpFetcher {
     pub fn new() -> Self {
         Self {
-            client: reqwest::Client::builder()
-                .timeout(TIMEOUT)
+            client: builder(DEFAULT)
                 .build()
                 .map_err(|err| format!("building the HTTP client: {err}")),
+            pinned: Arc::default(),
         }
     }
 
     pub fn from_client(client: reqwest::Client) -> Self {
-        Self { client: Ok(client) }
+        Self {
+            client: Ok(client),
+            pinned: Arc::default(),
+        }
     }
 
-    async fn request(&self, url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>, String> {
-        let client = self.client.as_ref().map_err(Clone::clone)?;
+    /// Keep only the last pinned client. Compare the actual bundle on each
+    /// call so rotating a CA file never reuses its previous connections.
+    fn trusting(&self, ca: &[u8]) -> Result<reqwest::Client, String> {
+        let mut held = self
+            .pinned
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(pinned) = held.as_ref().filter(|pinned| pinned.ca == ca) {
+            return Ok(pinned.client.clone());
+        }
+        let client = builder_trusting(DEFAULT, ca)
+            .map_err(|err| format!("jwksCaFile: {err}"))?
+            .build()
+            .map_err(|err| format!("building the HTTP client for jwksCaFile: {err}"))?;
+        *held = Some(PinnedClient {
+            ca: ca.to_vec(),
+            client: client.clone(),
+        });
+        Ok(client)
+    }
+
+    async fn request(
+        client: &reqwest::Client,
+        url: &str,
+        headers: &[(&str, &str)],
+    ) -> Result<Vec<u8>, String> {
         let mut request = client.get(url);
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        let mut response = request
+        let response = request
             .send()
             .await
             .map_err(|err| format!("GET {url}: {err}"))?;
@@ -50,18 +178,24 @@ impl HttpFetcher {
         if !status.is_success() {
             return Err(format!("GET {url}: {status}"));
         }
-        let mut body = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
+        DEFAULT
+            .read(response)
             .await
-            .map_err(|err| format!("GET {url}: {err}"))?
-        {
-            if body.len() + chunk.len() > MAX_BODY_BYTES {
-                return Err(format!("GET {url}: the answer is too large"));
+            .map_err(|err| format!("GET {url}: {err}"))
+    }
+
+    async fn fetch_with(
+        client: &reqwest::Client,
+        url: &str,
+        bearer: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        match bearer {
+            Some(token) => {
+                let authorization = format!("Bearer {token}");
+                Self::request(client, url, &[("authorization", &authorization)]).await
             }
-            body.extend_from_slice(&chunk);
+            None => Self::request(client, url, &[]).await,
         }
-        Ok(body)
     }
 }
 
@@ -74,14 +208,7 @@ impl Default for HttpFetcher {
 #[async_trait]
 impl KeyFetcher for HttpFetcher {
     async fn fetch(&self, url: &str, bearer: Option<&str>) -> Result<Vec<u8>, String> {
-        match bearer {
-            Some(token) => {
-                let authorization = format!("Bearer {token}");
-                self.request(url, &[("authorization", &authorization)])
-                    .await
-            }
-            None => self.request(url, &[]).await,
-        }
+        Self::fetch_with(self.client.as_ref().map_err(Clone::clone)?, url, bearer).await
     }
 
     /// Fetches with a client of its own that trusts the certificates of
@@ -94,26 +221,14 @@ impl KeyFetcher for HttpFetcher {
         bearer: Option<&str>,
         ca: &[u8],
     ) -> Result<Vec<u8>, String> {
-        let certificates = reqwest::Certificate::from_pem_bundle(ca)
-            .map_err(|err| format!("jwksCaFile: {err}"))?;
-        if certificates.is_empty() {
-            return Err("jwksCaFile holds no PEM certificate".to_string());
-        }
-        let trusting = Self {
-            client: reqwest::Client::builder()
-                .timeout(TIMEOUT)
-                .tls_certs_only(certificates)
-                .build()
-                .map_err(|err| format!("building the HTTP client for jwksCaFile: {err}")),
-        };
-        trusting.fetch(url, bearer).await
+        Self::fetch_with(&self.trusting(ca)?, url, bearer).await
     }
 }
 
 #[async_trait]
 impl HttpGetter for HttpFetcher {
     async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<Vec<u8>, String> {
-        self.request(url, headers).await
+        Self::request(self.client.as_ref().map_err(Clone::clone)?, url, headers).await
     }
 }
 
@@ -121,12 +236,130 @@ impl HttpGetter for HttpFetcher {
 mod tests {
     use super::*;
     use crate::jws::testing::Signer;
+    use crate::keysig::{HttpJwksFetcher, JwksFetcher};
+    use crate::oidc::{OidcTokenClient, ReqwestOidcTokenClient};
+    use crate::perceptions::{PerceptionsTransport, ReqwestPerceptionsTransport};
     use crate::{JwtServiceAuthenticator, ServiceAuthConfig, ServiceCaller, SERVICE_AUTHORIZATION};
     use axum::http::{HeaderMap, StatusCode};
     use axum::routing::get;
     use axum::Router;
     use serde_json::{json, Value};
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[tokio::test]
+    async fn runtime_clients_limit_bodies_and_do_not_follow_redirects() {
+        use axum::response::Redirect;
+        use axum::routing::any;
+
+        let app = Router::new()
+            .route("/redirect", any(|| async { Redirect::temporary("/ok") }))
+            .route("/ok", any(|| async { r#"{"access_token":"ok"}"# }))
+            .route("/limit", any(|| async { vec![0u8; DEFAULT.max_body] }))
+            .route("/over", any(|| async { vec![0u8; DEFAULT.max_body + 1] }))
+            .route("/slow", get(std::future::pending::<()>));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let redirect = format!("{base}/redirect");
+        let over = format!("{base}/over");
+        let fetcher = HttpFetcher::new();
+        let bytes = fetcher.fetch(&format!("{base}/limit"), None).await.unwrap();
+        assert_eq!(bytes.len(), DEFAULT.max_body);
+        assert!(fetcher
+            .fetch(&over, None)
+            .await
+            .unwrap_err()
+            .contains("too large"));
+        assert!(fetcher
+            .fetch(&redirect, Some("k8s"))
+            .await
+            .unwrap_err()
+            .contains("307"));
+
+        let token = ReqwestOidcTokenClient::new(None).unwrap();
+        assert!(token
+            .exchange_token(&redirect, None, &[])
+            .await
+            .unwrap_err()
+            .contains("307"));
+        assert!(token
+            .exchange_token(&over, None, &[])
+            .await
+            .unwrap_err()
+            .contains("too large"));
+
+        let transport = ReqwestPerceptionsTransport::new(None).unwrap();
+        assert_eq!(
+            transport
+                .send("GET", &redirect, "k8s", None)
+                .await
+                .unwrap()
+                .status,
+            307
+        );
+        let err = transport
+            .send("POST", &over, "k8s", None)
+            .await
+            .unwrap_err();
+        assert_eq!((err.status, err.code.as_str()), (200, "read_error"));
+        assert!(err.message.contains("too large"));
+
+        // Injected clients retain their transport settings. Their reads
+        // are still limited by the caller's protocol.
+        let custom = reqwest::Client::new();
+        assert!(HttpFetcher::from_client(custom.clone())
+            .fetch(&redirect, None)
+            .await
+            .is_ok());
+        assert!(HttpJwksFetcher::new(custom)
+            .fetch_jwks(&over)
+            .await
+            .unwrap_err()
+            .contains("too large"));
+
+        let short = Policy {
+            timeout: Some(Duration::from_millis(50)),
+            ..DEFAULT
+        };
+        let client = builder(short).build().unwrap();
+        let err = client.get(format!("{base}/slow")).send().await.unwrap_err();
+        assert!(err.is_timeout());
+    }
+
+    #[tokio::test]
+    async fn chunked_answers_cannot_exceed_the_limit_even_without_a_length() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0; 1024];
+            assert!(socket.read(&mut buf).unwrap() > 0);
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+                3\r\nabc\r\n3\r\ndef\r\n0\r\n\r\n",
+                )
+                .unwrap();
+        });
+        let policy = Policy {
+            max_body: 5,
+            ..DEFAULT
+        };
+        let response = builder(policy)
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.content_length(), None);
+        assert!(matches!(
+            policy.read(response).await,
+            Err(ReadError::TooLarge)
+        ));
+        server.join().unwrap();
+    }
 
     /// A CA and a certificate for 127.0.0.1 it signed, as a Kubernetes
     /// cluster's CA signs its API server's, made in `dir` with the openssl
@@ -229,7 +462,7 @@ mod tests {
         let base = serve_tls(
             &cert,
             &key,
-            json!({ "keys": [signer.jwk("ed-1")] }).to_string(),
+            json!({ "keys": [signer.jwk("ed-1")], "access_token": "ok" }).to_string(),
         );
         let url = format!("{base}/openid/v1/jwks");
         let fetcher = HttpFetcher::new();
@@ -241,6 +474,42 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("jwksCaFile"), "{err}");
+
+        // A changed CA must create a new client. A PEM bundle may put
+        // the root that signed the server's certificate last.
+        let (other, _, _) = cluster_tls(&dir.join("other")).unwrap();
+        assert!(fetcher
+            .fetch_trusting(&url, Some("k8s"), &other)
+            .await
+            .is_err());
+        assert!(fetcher.fetch_trusting(&url, Some("k8s"), &ca).await.is_ok());
+        let path = dir.join("bundle.crt");
+        std::fs::write(&path, [&other[..], &ca[..]].concat()).unwrap();
+        let token_client = ReqwestOidcTokenClient::new(path.to_str()).unwrap();
+        let token = token_client
+            .exchange_token(&url, Some("Bearer k8s"), &[])
+            .await
+            .unwrap();
+        assert_eq!(token.access_token, "ok");
+        let transport = ReqwestPerceptionsTransport::new(path.to_str()).unwrap();
+        assert_eq!(
+            transport
+                .send("GET", &url, "k8s", None)
+                .await
+                .unwrap()
+                .status,
+            200
+        );
+
+        std::fs::write(&path, &other).unwrap();
+        let token_client = ReqwestOidcTokenClient::new(path.to_str()).unwrap();
+        assert!(token_client
+            .exchange_token(&url, Some("Bearer k8s"), &[])
+            .await
+            .is_err());
+        std::fs::write(&path, b"no certificate").unwrap();
+        assert!(ReqwestOidcTokenClient::new(path.to_str()).is_err());
+        assert!(ReqwestPerceptionsTransport::new(path.to_str()).is_err());
 
         // Through the authenticator: the issuer's CA file and token file.
         std::fs::write(dir.join("token"), "k8s\n").unwrap();

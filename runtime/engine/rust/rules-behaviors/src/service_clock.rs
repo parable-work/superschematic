@@ -16,7 +16,7 @@ use superschematic_rules::{
 };
 
 use self::calendar::Policy;
-use crate::{ajv, declared, supply::integer, timers::parse_date_time, workflow};
+use crate::{ajv, declared, flow::Status, supply::integer, timers::parse_date_time, workflow};
 
 pub const NAME: &str = "ServiceClock";
 pub const DECLARATION: &str = include_str!("../declarations/ServiceClock.behavior.json");
@@ -55,15 +55,10 @@ impl ServiceClockConfig {
             return Err(ConfigError::Schema(issues));
         }
         let named = raw.get("status").and_then(Value::as_str);
-        let mut workflows = target.uses().iter().filter(|entry| {
-            entry.behavior == workflow::NAME && named.is_none_or(|id| id == entry.id())
-        });
-        let use_spec = workflows
-            .next()
-            .ok_or("status must name a Workflow of the type")?;
-        if workflows.next().is_some() {
-            return Err("status is required when the type has several Workflows".into());
-        }
+        let use_spec = Status::matching(target.uses(), named).require(
+            || "status must name a Workflow of the type",
+            |_| "status is required when the type has several Workflows",
+        )?;
         let flow = workflow::WorkflowConfig::parse(&use_spec.config_or_empty(), target)?;
         let mut states = BTreeMap::new();
         for (key, phase) in [

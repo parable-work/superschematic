@@ -513,6 +513,7 @@ impl Counting<'_> {
 
 impl HostTx for Counting<'_> {
     fn query(&mut self, sql: &str, args: &[SqlValue]) -> Result<Vec<Vec<SqlValue>>, ClientError> {
+        self.executed.push(sql.to_owned());
         self.host.query(sql, args)
     }
 
@@ -741,4 +742,107 @@ fn patches_a_snapshot_and_released_rows_are_written_a_hundred_to_a_statement_on_
         },
     );
     tx.commit().expect("commit");
+}
+
+/// Every tree here has just one kind with images. Each immutable commit
+/// requires one history walk and one image read within an operation. A later
+/// operation must read it again even on the same host transaction.
+#[cfg(feature = "rusqlite")]
+#[test]
+fn immutable_commit_images_are_shared_only_within_one_operation() {
+    use superschematic_versiongraph_engine::sqlite;
+    use support::hosts::RusqliteHost;
+
+    let mut connection = rusqlite::Connection::open_in_memory().expect("open a database");
+    for statement in sqlite::layout(&fixed::default_table_name).expect("the layout") {
+        connection
+            .execute_batch(&statement)
+            .expect("create the layout");
+    }
+    let tx = connection.transaction().expect("the host's transaction");
+    let mut host = RusqliteHost { connection: &tx };
+    let adapter = adapter(Dialect::Sqlite);
+    let engine = engine();
+    let (main, draft) = first_call(&adapter, &engine, &mut host);
+    let options = CommitOptions::default();
+    let mut counting = Counting {
+        host: &mut host,
+        executed: Vec::new(),
+    };
+    let check = |counting: &mut Counting<'_>, count, operation| {
+        assert_eq!(
+            counting.count("WITH RECURSIVE chain", "graph_commit"),
+            count,
+            "walks for {operation}"
+        );
+        assert_eq!(
+            counting.count("SELECT h.data", "graph_member_history"),
+            count,
+            "images for {operation}"
+        );
+        counting.executed.clear();
+    };
+
+    let (main, concurrent, ready_to_commit) = {
+        let storage = adapter.bind(HostClient::new(&mut counting));
+        let main = engine
+            .run_on(&storage, |e| {
+                e.merge(COOK, &draft.id, &main.id, main.version, &[], &options)
+            })
+            .expect("initial merge")
+            .ref_;
+        let concurrent = engine
+            .run_on(&storage, |e| e.branch(COOK, &main.id, "concurrent"))
+            .expect("branch without a head");
+        let next = engine
+            .run_on(&storage, |e| e.branch(COOK, &main.id, "next"))
+            .expect("next branch");
+        let edits = step("Bake", 2);
+        let saved = engine
+            .run_on(&storage, |e| e.save(COOK, &next.id, next.version, &edits))
+            .expect("save");
+        (main, concurrent, saved.ref_)
+    };
+    counting.executed.clear();
+    let next = {
+        let storage = adapter.bind(HostClient::new(&mut counting));
+        engine
+            .run_on(&storage, |e| {
+                e.commit(COOK, &ready_to_commit.id, ready_to_commit.version, &options)
+            })
+            .expect("first commit")
+            .ref_
+    };
+    check(&mut counting, 1, "first commit with the base as its parent");
+    let merged = {
+        let storage = adapter.bind(HostClient::new(&mut counting));
+        engine
+            .run_on(&storage, |e| {
+                e.merge(COOK, &next.id, &main.id, main.version, &[], &options)
+            })
+            .expect("merge onto the base")
+    };
+    check(&mut counting, 2, "merge of a source into its base");
+    {
+        let storage = adapter.bind(HostClient::new(&mut counting));
+        let result = engine
+            .run_on(&storage, |e| {
+                e.rebase(COOK, &concurrent.id, concurrent.version, &[])
+            })
+            .expect("rebase");
+        assert!(result.conflicts.is_empty());
+        assert_eq!(result.ref_.base, merged.ref_.head);
+    }
+    check(&mut counting, 2, "rebase without a draft head");
+    let head = merged.ref_.head.expect("merged head");
+    for _ in 0..2 {
+        {
+            let storage = adapter.bind(HostClient::new(&mut counting));
+            let changes = engine
+                .run_on(&storage, |e| e.diff(&head, &head))
+                .expect("same tree");
+            assert!(changes.is_empty());
+        }
+        check(&mut counting, 1, "identical diff inputs");
+    }
 }

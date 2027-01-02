@@ -94,7 +94,8 @@ pub struct OidcConfig {
     /// as `issuer_url`. [`google_oidc`] sets it; no other issuer is known to
     /// need it.
     pub issuer_aliases: Vec<String>,
-    /// Optional PEM CA file path trusted when fetching JWKS or calling token endpoints (Premises clusters).
+    /// Optional PEM bundle for Premises clusters. When configured, only
+    /// its CAs are trusted for discovery, JWKS and token endpoints.
     pub jwks_ca_file: Option<String>,
     /// OAuth scopes requested during login. Defaults to `["openid", "profile", "email"]`.
     pub scopes: Vec<String>,
@@ -1243,15 +1244,14 @@ pub struct ReqwestOidcTokenClient {
 #[cfg(feature = "http-client")]
 impl ReqwestOidcTokenClient {
     pub fn new(ca_file: Option<&str>) -> Result<Self, String> {
-        let mut builder = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(10))
-            .redirect(reqwest::redirect::Policy::none());
-        if let Some(path) = ca_file {
+        use crate::http_client::{builder, builder_trusting, DEFAULT};
+        let builder = if let Some(path) = ca_file {
             let pem = std::fs::read(path).map_err(|e| format!("read jwks_ca_file {path}: {e}"))?;
-            let cert = reqwest::Certificate::from_pem(&pem)
-                .map_err(|e| format!("parse jwks_ca_file {path}: {e}"))?;
-            builder = builder.add_root_certificate(cert);
-        }
+            builder_trusting(DEFAULT, &pem)
+                .map_err(|e| format!("parse jwks_ca_file {path}: {e}"))?
+        } else {
+            builder(DEFAULT)
+        };
         let client = builder
             .build()
             .map_err(|e| format!("build OIDC HTTP client: {e}"))?;
@@ -1283,13 +1283,13 @@ impl OidcTokenClient for ReqwestOidcTokenClient {
             .await
             .map_err(|e| format!("POST {token_url}: {e}"))?;
         let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|e| format!("read {token_url} body: {e}"))?;
         if !status.is_success() {
             return Err(format!("POST {token_url} returned {status}"));
         }
+        let bytes = crate::http_client::DEFAULT
+            .read(resp)
+            .await
+            .map_err(|e| format!("read {token_url} body: {e}"))?;
         serde_json::from_slice(&bytes).map_err(|e| format!("decode token response: {e}"))
     }
 

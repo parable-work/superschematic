@@ -871,6 +871,55 @@ async fn seed_and_start_run(
     (run_id, token)
 }
 
+async fn listed_tools(router: &Router, token: &str) -> Vec<Value> {
+    let (st_list, mut mcp_list) = post_json(
+        router,
+        "/api/agents/mcp",
+        token,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(st_list, StatusCode::OK, "mcp_list={mcp_list}");
+    serde_json::from_value(mcp_list["result"]["tools"].take()).unwrap()
+}
+
+// agents-resilience.test.ts writes this fixture with MCP_TOOLS_PARITY_WRITE=1.
+#[tokio::test]
+async fn mcp_tools_match_the_shared_descriptors() {
+    use superschematic_http_runtime::orm::{calendar, search_tables};
+
+    let h = setup_harness(|a| a.with_memory_store(Arc::new(InMemoryAgentMemoryStore::new())));
+    let (_, token) =
+        seed_and_start_run(&h, "mem-bot", "Stay accurate.", json!({}), None, None).await;
+    let mut memory = listed_tools(&h.agents.routes(None), &token).await;
+    memory.retain(|tool| {
+        tool["name"]
+            .as_str()
+            .is_some_and(|n| n.starts_with("memory_"))
+    });
+    memory.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    let got = json!({
+        "memory": memory,
+        "calendar": calendar::calendar_mcp_tool(),
+        "search": search_tables::search_mcp_tool(),
+        "environmentSearch": search_tables::environment_search_mcp_tool(),
+    });
+    let want: Value =
+        serde_json::from_str(include_str!("../../testdata/mcp_tools_parity.json")).unwrap();
+    assert_eq!(got, want);
+}
+
 async fn post_json(router: &Router, path: &str, token: &str, body: Value) -> (StatusCode, Value) {
     let mut builder = Request::builder()
         .method(Method::POST)
@@ -1270,31 +1319,8 @@ async fn issue_941_hooks_hidden_timeout_reply_guard_and_tri_state_usage() {
     let router = h.agents.routes(None);
 
     // 1. MCP tools/list omits _Stop; calling _Stop directly is refused!
-    let (st_list, mcp_list) = post_json(
-        &router,
-        "/api/agents/mcp",
-        &token,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/list",
-            "params": {
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                    "io.modelcontextprotocol/clientInfo": { "name": "test", "version": "1" },
-                    "io.modelcontextprotocol/clientCapabilities": {}
-                }
-            }
-        }),
-    )
-    .await;
-    assert_eq!(st_list, StatusCode::OK, "mcp_list={mcp_list}");
-    let listed_names: Vec<&str> = mcp_list["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
+    let listed = listed_tools(&router, &token).await;
+    let listed_names: Vec<&str> = listed.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(!listed_names.contains(&"_Stop"));
     assert!(listed_names.contains(&"reply"));
 

@@ -310,3 +310,101 @@ async fn peek_is_read_only_and_matches_store_state() {
         Begin::Started
     );
 }
+
+/// The read-only server check passes through without taking a key. Once
+/// the direct handler has answered, both server modes replay it verbatim.
+#[tokio::test]
+async fn checks_and_runs_replay_the_same_bytes_across_transports() {
+    use axum::body::{to_bytes, Bytes};
+    use http::header::{CACHE_CONTROL, CONTENT_TYPE};
+    use superschematic_http_runtime::idempotency::{run_bytes, DEFAULT_IN_FLIGHT, DEFAULT_TTL};
+
+    let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
+    let check = RouteControls::new().idempotent_check(store.clone(), "test.put", 0, false);
+    let run = RouteControls::new().idempotent(store.clone(), "test.put", 0, false);
+    let app = |controls: RouteControls| {
+        Router::new().route(
+            "/put",
+            controls.apply(post(|body: String| async move { body })),
+        )
+    };
+    let (check, run) = (app(check), app(run));
+    let request = || {
+        Request::post("/put?a=b")
+            .header(KEY_HEADER, "k")
+            .body(Bytes::from_static(b"hello"))
+            .unwrap()
+    };
+    let passed = check
+        .clone()
+        .oneshot(request().map(Body::from))
+        .await
+        .unwrap();
+    assert_eq!(to_bytes(passed.into_body(), 64).await.unwrap(), "hello");
+
+    let (parts, body) = request().into_parts();
+    let reply = Bytes::from_static(b"{ \"n\": 1 }\n");
+    run_bytes(
+        store,
+        "test.put",
+        DEFAULT_TTL,
+        false,
+        DEFAULT_IN_FLIGHT,
+        &parts,
+        &body,
+        None,
+        None,
+        || async { http::Response::new(reply.clone()) },
+    )
+    .await;
+    for router in [check, run] {
+        let response = router.oneshot(request().map(Body::from)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[REPLAY_HEADER], "true");
+        assert_eq!(response.headers()[CONTENT_TYPE], "application/json");
+        assert_eq!(response.headers()[CACHE_CONTROL], "no-store");
+        assert_eq!(to_bytes(response.into_body(), 64).await.unwrap(), reply);
+    }
+}
+
+#[tokio::test]
+async fn disconnecting_the_caller_does_not_cancel_settlement() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let handler = {
+        let (entered, release) = (entered.clone(), release.clone());
+        move || async move {
+            entered.notify_one();
+            release.notified().await;
+            (StatusCode::CREATED, "{}")
+        }
+    };
+    let route = RouteControls::new()
+        .idempotent(Arc::new(MemoryStore::new()), "test.put", 0, true)
+        .apply(post(handler));
+    let app = Router::new().route("/put", route);
+    let request = || {
+        Request::post("/put")
+            .header(KEY_HEADER, "k")
+            .body(Body::empty())
+            .unwrap()
+    };
+    let caller = tokio::spawn(app.clone().oneshot(request()));
+    entered.notified().await;
+    caller.abort();
+    assert!(caller.await.unwrap_err().is_cancelled());
+    release.notify_one();
+    let replay = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let response = app.clone().oneshot(request()).await.unwrap();
+            if response.status() != StatusCode::CONFLICT {
+                break response;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the detached handler should finish");
+    assert_eq!(replay.status(), StatusCode::CREATED);
+    assert_eq!(replay.headers()[REPLAY_HEADER], "true");
+}

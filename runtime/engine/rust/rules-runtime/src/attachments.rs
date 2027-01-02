@@ -315,7 +315,6 @@ impl RuntimeStore {
         let Some(bucket) = self.bucket.clone().filter(|_| pass.rounds.is_none()) else {
             return Ok(false);
         };
-        self.refresh()?;
         let types = self.types();
         let mut worked = false;
         for name in &types.features.released {

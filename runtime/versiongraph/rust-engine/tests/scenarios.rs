@@ -142,6 +142,8 @@ struct StepSweep {
     abandon_after_seconds: u64,
     #[serde(rename = "pruneBatch")]
     prune_batch: i64,
+    #[serde(rename = "backfillSnapshots")]
+    backfill_snapshots: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -1043,6 +1045,7 @@ impl Runner {
                     options.discard_grace = Duration::from_secs(o.discard_grace_seconds);
                     options.abandon_after = Duration::from_secs(o.abandon_after_seconds);
                     options.prune_batch = o.prune_batch;
+                    options.backfill_snapshots = o.backfill_snapshots;
                 }
                 engine
                     .sweep(&options)

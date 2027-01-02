@@ -1012,8 +1012,8 @@ func (g *RecipeGraph) Discard(ctx context.Context, ref types.IdentityUUID, versi
 // lock it does nothing and reports Skipped. It discards change sets idle
 // past opts.AbandonAfter, deletes the member rows of refs discarded longer
 // ago than opts.DiscardGrace, prunes each kind's history past its retention
-// while keeping every pinned row version, and writes missing snapshots.
-// Nothing calls it unless a service does.
+// while keeping every pinned row version. Set opts.BackfillSnapshots to
+// scan commit history and repair missing snapshots.
 func (g *RecipeGraph) Sweep(ctx context.Context, opts GraphSweepOptions) (*GraphSweepReport, error) {
 	var report *GraphSweepReport
 	err := g.sweepGraph(recipeGraphRuntime, g.walkCeiling, func(e *engine.Engine) error {

@@ -354,11 +354,15 @@ impl TypeSpec {
     /// The own field that holds the key of the to-one relation with a name
     /// (`projectId` for `project`).
     pub fn relation(&self, name: &str) -> Option<&FieldSpec> {
-        self.fields.iter().find(|field| {
-            field
-                .relation
-                .as_ref()
-                .is_some_and(|relation| relation.name == name)
+        self.to_one(name).map(|(field, _)| field)
+    }
+
+    /// A to-one relation by its declared name, with the field holding
+    /// its key. Use the first declaration if a partial spec has duplicates.
+    pub fn to_one(&self, name: &str) -> Option<(&FieldSpec, &RelationSpec)> {
+        self.fields.iter().find_map(|field| {
+            let relation = field.relation.as_ref()?;
+            (relation.name == name).then_some((field, relation))
         })
     }
 

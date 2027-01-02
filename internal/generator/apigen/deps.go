@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/generator/apideps"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/goutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -129,56 +130,34 @@ type DepsInfo struct {
 	Wiring *DepsWiring
 }
 
+// Core returns the dependencies shared by all server targets. DepsInfo
+// keeps direct fields for callers using keyed struct literals.
+func (d DepsInfo) Core() apideps.Core {
+	return apideps.Core{
+		Database: d.Database, FormulaSource: d.FormulaSource, Calls: d.Calls,
+		Buckets: d.Buckets, MemoryStores: d.MemoryStores, RateLimitStore: d.RateLimitStore,
+	}
+}
+
+// SetCore installs shared dependencies without replacing target wiring.
+func (d *DepsInfo) SetCore(c apideps.Core) {
+	d.Database, d.FormulaSource = c.Database, c.FormulaSource
+	d.Calls, d.Buckets, d.MemoryStores = c.Calls, c.Buckets, c.MemoryStores
+	d.RateLimitStore = c.RateLimitStore
+}
+
 // DepsMemoryStore is a memory store in Deps: the HTTP runtime's
 // provider-neutral memorystore.Store, which the entrypoint opens on Redis,
 // or disabled (D75).
-type DepsMemoryStore struct {
-	// Service is the MemoryStore service.
-	Service string
-
-	// Field is the Deps field that holds the store.
-	Field string
-
-	// Definitions is the module of the store's Go definitions, which an
-	// implementation imports to name a channel or a key, empty when its
-	// outputs write none; Modules are the Go types modules they reach,
-	// which a server's go.mod replaces.
-	Definitions string
-	Modules     []string
-}
+type DepsMemoryStore = apideps.MemoryStore
 
 // DepsBucket is a bucket in Deps: the HTTP runtime's provider-neutral
 // bucket.Bucket, which the entrypoint opens on the bucket's provider
 // (D54).
-type DepsBucket struct {
-	// Service is the Bucket service.
-	Service string
-
-	// Field is the Deps field that holds the bucket.
-	Field string
-
-	// ContentAddressed is the Bucket service's contentAddressed (D142):
-	// Deps then holds a content bucket over it, which puts at most
-	// MaxBytes.
-	ContentAddressed bool
-	MaxBytes         int64
-}
+type DepsBucket = apideps.Bucket
 
 // DepsCall is a Go SDK client in Deps.
-type DepsCall struct {
-	// Service is the called API service.
-	Service string
-
-	// Field is the Deps field that holds the client.
-	Field string
-
-	// Module is the service's Go SDK module, imported as Alias.
-	Module string
-	Alias  string
-
-	// Client is the SDK's root client type, which its New returns.
-	Client string
-}
+type DepsCall = apideps.Call
 
 // depsFields are the fields every Deps may hold beside its clients, its
 // buckets and its memory stores.
@@ -186,17 +165,7 @@ var depsFields = []string{"Config", "DB", "Logger"}
 
 // JobInfo is a job of the API (D52): a method of the generated Jobs
 // interface.
-type JobInfo struct {
-	// Name is the job's `@job` class.
-	Name string
-
-	// Method is the Jobs method that runs it.
-	Method string
-
-	// Schedule is the decorator's schedule, for the method's comment;
-	// empty for a job that runs only on demand.
-	Schedule string
-}
+type JobInfo = apideps.Job
 
 // SortedJobs returns the schema's jobs, sorted by name: the order each
 // generator declares them in.
@@ -214,13 +183,18 @@ func SortedWorkers(schema *ir.Schema) []*ir.Worker {
 	return workers
 }
 
-// jobsOf reads the API's jobs, sorted by name.
-func jobsOf(schema *ir.Schema) []JobInfo {
+// JobsFor declares each job's method in the target's spelling. The input
+// is SortedJobs, also used by Rust to attach the runner policy (D65).
+func JobsFor(sorted []*ir.Job, method func(string) string) []JobInfo {
 	var jobs []JobInfo
-	for _, job := range SortedJobs(schema) {
-		jobs = append(jobs, JobInfo{Name: job.Name, Method: goutil.GoPublicIdentifier(job.Name), Schedule: job.Schedule})
+	for _, job := range sorted {
+		jobs = append(jobs, JobInfo{Name: job.Name, Method: method(job.Name), Schedule: job.Schedule})
 	}
 	return jobs
+}
+
+func jobsOf(schema *ir.Schema) []JobInfo {
+	return JobsFor(SortedJobs(schema), goutil.GoPublicIdentifier)
 }
 
 // HasJobs reports whether the API declares a job, for which deps.go
@@ -592,6 +566,20 @@ func ArmingBehaviors(schema *ir.Schema, deps map[string]*ir.Schema, table string
 	return nil
 }
 
+// WorkerOf builds the shared worker facts. Only ordinary workers expose
+// a method. A behavior worker's generated handler serves its queues.
+func WorkerOf(schema *ir.Schema, deps map[string]*ir.Schema, w *ir.Worker, method string) WorkerInfo {
+	info := WorkerInfo{Name: w.Name, Method: method, Queue: w.Queue, Concurrency: w.Concurrency}
+	if info.Concurrency <= 0 {
+		info.Concurrency = ir.DefaultWorkerConcurrency
+	}
+	if w.BehaviorWorker != nil {
+		info.Method = ""
+		info.Behavior = BehaviorWorkerOf(schema, deps, w)
+	}
+	return info
+}
+
 // workersOf reads the API's workers, sorted by name: a behavior worker
 // with what it runs (BehaviorWorkerOf: its table, its queues as the loader
 // filled them, the subject its commands run as and their permissions, the
@@ -603,15 +591,8 @@ func workersOf(schema *ir.Schema, deps map[string]*ir.Schema) []WorkerInfo {
 		dbSchema = deps[db]
 	}
 	for _, worker := range SortedWorkers(schema) {
-		concurrency := worker.Concurrency
-		if concurrency <= 0 {
-			concurrency = ir.DefaultWorkerConcurrency
-		}
-		info := WorkerInfo{Name: worker.Name, Method: goutil.GoPublicIdentifier(worker.Name), Queue: worker.Queue, Concurrency: concurrency}
-		if worker.BehaviorWorker != nil {
-			info.Method = ""
-			info.Behavior = BehaviorWorkerOf(schema, deps, worker)
-		} else if dbSchema != nil && dbSchema.HasTenancy() {
+		info := WorkerOf(schema, deps, worker, goutil.GoPublicIdentifier(worker.Name))
+		if info.Behavior == nil && dbSchema != nil && dbSchema.HasTenancy() {
 			if td := dbSchema.Types[worker.Queue]; td != nil && td.TenantScoped {
 				info.TenantScoped = true
 			}
@@ -807,27 +788,9 @@ func (o *APIOutput) HasBackgroundWork() bool { return o.HasJobs() || o.HasWorker
 // SetDeps sets what Deps holds, refusing a client or a bucket whose field
 // would take the name of another of its fields.
 func (o *APIOutput) SetDeps(deps DepsInfo) error {
-	seen := map[string]string{}
-	for _, name := range depsFields {
-		seen[name] = "Deps." + name
-	}
-	for _, call := range deps.Calls {
-		if prev, clash := seen[call.Field]; clash {
-			return fmt.Errorf("apigen: %s calls %s, whose client would be Deps.%s, the field of %s", o.SchemaName, call.Service, call.Field, prev)
-		}
-		seen[call.Field] = call.Service
-	}
-	for _, b := range deps.Buckets {
-		if prev, clash := seen[b.Field]; clash {
-			return fmt.Errorf("apigen: %s lists bucket %s, which would be Deps.%s, the field of %s", o.SchemaName, b.Service, b.Field, prev)
-		}
-		seen[b.Field] = b.Service
-	}
-	for _, m := range deps.MemoryStores {
-		if prev, clash := seen[m.Field]; clash {
-			return fmt.Errorf("apigen: %s lists memory store %s, which would be Deps.%s, the field of %s", o.SchemaName, m.Service, m.Field, prev)
-		}
-		seen[m.Field] = m.Service
+	seen, err := deps.Core().CheckFields("apigen", o.SchemaName, "field", depsFields)
+	if err != nil {
+		return err
 	}
 	if deps.Wiring.Builds() {
 		// Deps holds the notifier, the dispatcher and the inbound path

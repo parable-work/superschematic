@@ -26,6 +26,9 @@ type SweepOptions struct {
 	// PruneBatch caps how many history images of each kind the pass
 	// prunes; 0 is no cap.
 	PruneBatch int
+	// BackfillSnapshots scans commit history to repair missing snapshots.
+	// Normal commits write their own snapshots.
+	BackfillSnapshots bool
 }
 
 // SweepReport is what one pass did. Each count is keyed by kind and holds
@@ -53,8 +56,8 @@ type SweepReport struct {
 // deletes the member rows of refs discarded longer ago than DiscardGrace,
 // keeping their ref rows and commits as the audit trail; prunes each
 // kind's history past its declared retention, keeping every row version a
-// patch or a snapshot pins; and writes each snapshot the graph's rules
-// call for and it lacks. Nothing calls Sweep unless a service does.
+// patch or a snapshot pins. BackfillSnapshots adds an explicit repair
+// pass over commit history.
 func (e *Engine) Sweep(ctx context.Context, opts SweepOptions) (*SweepReport, error) {
 	actor, err := actorID(opts.Actor)
 	if err != nil {
@@ -122,8 +125,11 @@ func (e *Engine) Sweep(ctx context.Context, opts SweepOptions) (*SweepReport, er
 				report.Pruned[k.Kind] = n
 			}
 		}
-		report.Snapshots, err = e.backfill(ctx, tx)
-		return err
+		if opts.BackfillSnapshots {
+			report.Snapshots, err = e.backfill(ctx, tx)
+			return err
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, err
