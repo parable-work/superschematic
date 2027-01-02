@@ -12,6 +12,7 @@
  * - Uses Web-standard APIs only so it bundles cleanly for Cloudflare Workers
  *   (`workerd`), Bun, Node, and Deno.
  */
+import { timingSafeEqual } from './encoding.js';
 import { Hono } from 'hono';
 
 import type { SqlDatabase, SqlValue } from './d1.js';
@@ -288,18 +289,6 @@ export function pgPoolLakeExecutor(pool: {
   };
 }
 
-function constantTimeEqual(a: string, b: string): boolean {
-  const enc = new TextEncoder();
-  const ab = enc.encode(a);
-  const bb = enc.encode(b);
-  const maxLen = Math.max(ab.length, bb.length);
-  let diff = ab.length ^ bb.length;
-  for (let i = 0; i < maxLen; i++) {
-    diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
-  }
-  return diff === 0;
-}
-
 /**
  * Creates a Hono sub-app serving `GET /.well-known/superschematic-lake` and
  * `POST /_lake/query` (or configured custom paths) with Bearer authentication
@@ -326,7 +315,7 @@ export function createLakeRoutes(options: LakeRoutesOptions): Hono {
     if (!options.bearerToken) {
       return false;
     }
-    return constantTimeEqual(token, options.bearerToken);
+    return timingSafeEqual(token, options.bearerToken);
   };
 
   app.get(manifestPath, async c => {

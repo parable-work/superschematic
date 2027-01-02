@@ -1,0 +1,14 @@
+[
+  {"at": 0, "served": null, "token": 0, "status": 503, "fetches": 1},
+  {"at": 59, "served": 0, "token": 0, "status": 503, "fetches": 1},
+  {"at": 60, "served": 0, "token": 0, "status": 200, "fetches": 2},
+  {"at": 119, "served": 1, "token": 1, "status": 401, "fetches": 2},
+  {"at": 120, "served": 1, "token": 1, "status": 200, "fetches": 3},
+  {"at": 121, "served": 1, "token": 0, "status": 401, "fetches": 3},
+  {"at": 3719, "served": null, "token": 1, "status": 200, "fetches": 3},
+  {"at": 3720, "served": null, "token": 1, "status": 200, "fetches": 4},
+  {"at": 3721, "served": null, "token": 1, "status": 200, "fetches": 4},
+  {"at": 3779, "served": 0, "token": 0, "status": 401, "fetches": 4},
+  {"at": 3780, "served": 0, "token": 0, "status": 200, "fetches": 5},
+  {"at": 3781, "served": 0, "token": 1, "status": 401, "fetches": 5}
+]

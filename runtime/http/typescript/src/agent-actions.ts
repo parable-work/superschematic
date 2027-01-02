@@ -1,3 +1,4 @@
+import { base64 as bytesToBase64, decodeBase64Any as base64ToBytes, decodeHex } from './encoding.js';
 import { covers, type Principal } from './auth.js';
 import { ObjectNotFoundError, type Bucket } from './bucket.js';
 import type { MemoryStore } from './memorystore.js';
@@ -1172,23 +1173,6 @@ export function createEphemeralCredentialProvider(
 
 // ---- Multi-replica / Cloudflare Workers durable ActionStore & EphemeralSecretStore ----
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  }
-  return btoa(bin);
-}
-
-function base64ToBytes(encoded: string): Uint8Array {
-  const norm = encoded.replace(/-/gu, '+').replace(/_/gu, '/');
-  const padded = norm.length % 4 === 0 ? norm : norm + '='.repeat(4 - (norm.length % 4));
-  const bin = atob(padded);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
-
 /**
  * Parses a 32-byte AES-256-GCM key from a raw Uint8Array, a 64-char hex string,
  * a base64/base64url-encoded 32-byte string, or a Revealable<string> (SecretValue).
@@ -1201,12 +1185,7 @@ export function parseAes256Key(input: Uint8Array | string | Revealable<string>):
     return new Uint8Array(input);
   }
   const raw = (typeof input === 'string' ? input : input.reveal()).trim();
-  if (/^[0-9a-fA-F]{64}$/u.test(raw)) {
-    const out = new Uint8Array(32);
-    for (let i = 0; i < 32; i++) out[i] = parseInt(raw.slice(i * 2, i * 2 + 2), 16);
-    return out;
-  }
-  const decoded = base64ToBytes(raw);
+  const decoded = (raw.length === 64 ? decodeHex(raw) : undefined) ?? base64ToBytes(raw);
   if (decoded.byteLength !== 32) {
     throw new Error('AES-256-GCM key must decode to exactly 32 bytes (64 hex chars or base64 of 32 bytes)');
   }

@@ -1,3 +1,4 @@
+import { base64 } from '../encoding.js';
 import { parseFieldScopedRef } from '../agent-actions.js';
 import type { AgentSandboxTool } from '../agents.js';
 import type { SandboxToolContext, SandboxToolHandler } from './agent-runner.js';
@@ -392,14 +393,6 @@ export interface BrowserToolPack extends SandboxToolPack {
   close(): Promise<void>;
 }
 
-function uint8ToBase64(bytes: Uint8Array): string {
-  let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    bin += String.fromCharCode(...bytes.subarray(i, Math.min(i + 0x8000, bytes.length)));
-  }
-  return btoa(bin);
-}
-
 async function createPlaywrightDriver(options?: {
   readonly cdpUrl?: string;
   readonly cdpHeaders?: Readonly<Record<string, string>>;
@@ -556,7 +549,7 @@ async function createPlaywrightDriver(options?: {
       const viewport = typeof page.viewportSize === 'function' ? (page.viewportSize() as { width?: number; height?: number } | null) : null;
       return {
         mediaType,
-        dataBase64: uint8ToBase64(buf instanceof Uint8Array ? buf : new Uint8Array(buf)),
+        dataBase64: base64(buf instanceof Uint8Array ? buf : new Uint8Array(buf)),
         ...(viewport?.width ? { width: viewport.width } : {}),
         ...(viewport?.height ? { height: viewport.height } : {}),
       };

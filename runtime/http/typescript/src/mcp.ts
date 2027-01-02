@@ -1,3 +1,4 @@
+import { base64 } from './encoding.js';
 import type { Context, Env, Hono } from 'hono';
 import { isHiddenLifecycleHookName } from './agents-lifecycle.js';
 import { authorize } from './auth.js';
@@ -2196,12 +2197,6 @@ function isJsonMedia(type: string): boolean {
 
 function isTextMedia(type: string): boolean {
   return type === '' || type.startsWith('text/') || type === 'application/xml' || type.endsWith('+xml');
-}
-
-function base64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(binary);
 }
 
 /**

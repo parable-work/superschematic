@@ -10,6 +10,7 @@ use crate::auth::{
     has_any_permission, ActingFor, Authenticator, Credential, CredentialKind, Principal,
     PrincipalKind,
 };
+use crate::jws::jwks::{Jwks, JwksCache, LookupError, Policy};
 use crate::jws::{self, Jws, JwsAlgorithm, PublicKey as JwsPublicKey};
 use crate::memorystore::{MemoryStore, MemoryStoreError, Ref as MemoryRef};
 use crate::ApiError;
@@ -575,23 +576,26 @@ impl HttpJwksFetcher {
 #[async_trait]
 impl JwksFetcher for HttpJwksFetcher {
     async fn fetch_jwks(&self, url: &str) -> Result<String, String> {
-        let resp = self
-            .client
-            .get(url)
-            .header(http::header::ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(|e| format!("keysig: fetch JWKS {url}: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!(
-                "keysig: JWKS {url} returned HTTP {}",
-                resp.status()
-            ));
-        }
-        crate::http_client::DEFAULT
-            .text(resp)
-            .await
-            .map_err(|e| format!("keysig: read JWKS {url}: {e}"))
+        jws::jwks::bounded(async {
+            let resp = self
+                .client
+                .get(url)
+                .header(http::header::ACCEPT, "application/json")
+                .send()
+                .await
+                .map_err(|e| format!("keysig: fetch JWKS {url}: {e}"))?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "keysig: JWKS {url} returned HTTP {}",
+                    resp.status()
+                ));
+            }
+            crate::http_client::DEFAULT
+                .text(resp)
+                .await
+                .map_err(|e| format!("keysig: read JWKS {url}: {e}"))
+        })
+        .await
     }
 }
 
@@ -601,17 +605,11 @@ pub struct VoucherError {
     pub message: String,
 }
 
-struct CachedJwksState {
-    keys: Option<HashMap<String, JwsPublicKey>>,
-    fetched_at_secs: i64,
-    attempted_at_secs: i64,
-}
-
 pub struct VoucherVerifier {
     cfg: FederatedIssuerConfig,
     fetcher: Arc<dyn JwksFetcher>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
-    cache: Mutex<CachedJwksState>,
+    cache: JwksCache,
 }
 
 impl VoucherVerifier {
@@ -626,14 +624,14 @@ impl VoucherVerifier {
             );
         }
         Ok(Self {
+            cache: JwksCache::new(
+                cfg.jwks_max_age,
+                cfg.refresh_min_interval,
+                Some(cfg.stale_while_revalidate),
+            ),
             cfg,
             fetcher,
             clock: clock.unwrap_or_else(|| Arc::new(system_unix_secs)),
-            cache: Mutex::new(CachedJwksState {
-                keys: None,
-                fetched_at_secs: 0,
-                attempted_at_secs: 0,
-            }),
         })
     }
 
@@ -791,112 +789,26 @@ impl VoucherVerifier {
         })
     }
 
-    async fn lookup_key(&self, kid: &str) -> Result<JwsPublicKey, VoucherError> {
-        let now = (self.clock)();
-        let max_age = self.cfg.jwks_max_age.as_secs() as i64;
-        let stale_limit = max_age + self.cfg.stale_while_revalidate.as_secs() as i64;
-        let min_int = self.cfg.refresh_min_interval.as_secs() as i64;
-
-        {
-            let guard = self.cache.lock().unwrap();
-            let age = now.saturating_sub(guard.fetched_at_secs);
-            let existing = guard.keys.as_ref().and_then(|m| m.get(kid)).cloned();
-            if let Some(ref k) = existing {
-                if guard.keys.is_some() && age < max_age {
-                    return Ok(k.clone());
-                }
-            }
-            if guard.attempted_at_secs > 0 && now.saturating_sub(guard.attempted_at_secs) < min_int
-            {
-                if let Some(k) = existing {
-                    if age < stale_limit {
-                        return Ok(k);
-                    }
-                }
-                if guard.keys.is_none() {
-                    return Err(VoucherError {
-                        unavailable: true,
-                        message: "keysig: no cached JWKS".to_string(),
-                    });
-                }
-                return Err(VoucherError {
-                    unavailable: false,
-                    message: format!("keysig: unknown voucher kid {kid:?}"),
-                });
-            }
-        }
-
-        {
-            let mut guard = self.cache.lock().unwrap();
-            guard.attempted_at_secs = now;
-        }
-
-        let fetched = self.fetcher.fetch_jwks(&self.cfg.jwks_url).await;
-        let parsed = fetched.and_then(|body| parse_jwks_json(&body));
-
-        let mut guard = self.cache.lock().unwrap();
-        match parsed {
-            Ok(map) => {
-                guard.keys = Some(map);
-                guard.fetched_at_secs = now;
-                guard
-                    .keys
-                    .as_ref()
-                    .and_then(|m| m.get(kid))
-                    .cloned()
-                    .ok_or_else(|| VoucherError {
-                        unavailable: false,
-                        message: format!("keysig: unknown voucher kid {kid:?}"),
-                    })
-            }
-            Err(err) => {
-                let age = now.saturating_sub(guard.fetched_at_secs);
-                if let Some(k) = guard.keys.as_ref().and_then(|m| m.get(kid)).cloned() {
-                    if age < stale_limit {
-                        return Ok(k);
-                    }
-                }
-                Err(VoucherError {
-                    unavailable: true,
-                    message: err,
-                })
-            }
-        }
+    async fn lookup_key(&self, kid: &str) -> Result<Arc<JwsPublicKey>, VoucherError> {
+        let now = u64::try_from((self.clock)()).unwrap_or_default();
+        self.cache
+            .lookup(kid, Duration::from_secs(now), Policy::Voucher, async {
+                let body = self.fetcher.fetch_jwks(&self.cfg.jwks_url).await?;
+                Ok(Jwks::Document(body.into_bytes()))
+            })
+            .await
+            .map_err(|err| VoucherError {
+                unavailable: true,
+                message: match err {
+                    LookupError::Cold => "keysig: no cached JWKS".to_string(),
+                    LookupError::Fetch(message) => message,
+                },
+            })?
+            .ok_or_else(|| VoucherError {
+                unavailable: false,
+                message: format!("keysig: unknown voucher kid {kid:?}"),
+            })
     }
-}
-
-fn parse_jwks_json(raw: &str) -> Result<HashMap<String, JwsPublicKey>, String> {
-    let doc: Value =
-        serde_json::from_str(raw).map_err(|e| format!("keysig: parse JWKS JSON: {e}"))?;
-    let keys = doc
-        .get("keys")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "keysig: JWKS missing keys array".to_string())?;
-    let mut out = HashMap::new();
-    for item in keys {
-        let Some(obj) = item.as_object() else {
-            continue;
-        };
-        let Some(kid) = obj
-            .get("kid")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if let Some(use_val) = obj.get("use").and_then(Value::as_str) {
-            if !use_val.is_empty() && use_val != "sig" {
-                continue;
-            }
-        }
-        if out.contains_key(kid) {
-            continue;
-        }
-        if let Ok(pk) = JwsPublicKey::from_jwk(obj) {
-            out.insert(kid.to_string(), pk);
-        }
-    }
-    Ok(out)
 }
 
 fn extract_voucher_pubkey(payload: &Map<String, Value>) -> Result<String, String> {

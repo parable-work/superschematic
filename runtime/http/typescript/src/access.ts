@@ -1,3 +1,4 @@
+import { base64url } from './encoding.js';
 import type { Authenticator, GrantReach, Principal, PrincipalKind } from './auth.js';
 import { armSeam, hashConformanceLabel } from './conformance.js';
 import type { RequestContext } from './operation.js';
@@ -108,12 +109,6 @@ function system(orm: object): object {
 
 /** The prefix of a grant's token, which tells a person and a secret scanner what it is. */
 export const GRANT_TOKEN_PREFIX = 'grant_';
-
-function base64url(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
-}
 
 /** The SHA-256 of a token's text, as the grant's tokenHash holds it: lowercase hex. */
 export function grantTokenHash(token: string): string {

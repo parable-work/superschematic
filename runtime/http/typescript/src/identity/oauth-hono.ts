@@ -1,3 +1,4 @@
+import { base64url } from '../encoding.js';
 import { randomBytes } from 'node:crypto';
 import type { Context, Env, Hono } from 'hono';
 import { mountManualOperation, type RouterRuntimeOptions } from '../hono.js';
@@ -216,7 +217,7 @@ export function mountOAuthRoutes<E extends Env = Env>(app: Hono<E>, service: Ide
   if (oauth.consentPath === undefined) {
     mount(routeSpec('consent', 'GET', OAUTH_CONSENT_PATH, OAUTH_AUTHORIZE_RATE_LIMIT), c => {
       const base = oauthBaseOf(service, c.req.raw);
-      const nonce = randomBytes(16).toString('base64url');
+      const nonce = base64url(randomBytes(16));
       const api = `${base}${routesPrefix}/${oauth.sessionsPath}`;
       return new Response(consentPage(nonce, api, oauth.consentSignIn(base)), { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', ...pageHeaders(nonce) } });
     });

@@ -18,6 +18,7 @@ use crate::auth::{
 use crate::identity::{
     DirectorySettings, ExternalCaller, ExternalSignIn, ExternalSubject, ExternalUsers, Transport,
 };
+use crate::jws::jwks::{Jwks, JwksCache, Policy};
 use crate::jws::{self, Jws, JwsAlgorithm, PublicKey};
 use crate::jwt::KeyFetcher;
 use crate::ApiError;
@@ -34,9 +35,13 @@ use http::request::Parts;
 use http::{HeaderMap, StatusCode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::BTreeSet;
+#[cfg(test)]
+use std::collections::HashMap;
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod discovery;
 #[cfg(all(test, feature = "server"))]
@@ -55,8 +60,6 @@ pub use sign_in::{
 };
 
 const DEFAULT_LEEWAY_SECS: i64 = 60;
-const JWKS_MAX_AGE_SECS: u64 = 60 * 60;
-const JWKS_MIN_INTERVAL_SECS: u64 = 60;
 const TX_COOKIE_TTL_SECS: i64 = 600;
 const SESSION_COOKIE_MAX_AGE_SECS: i64 = 30 * 24 * 60 * 60;
 const COOKIE_VERSION: &str = "v1";
@@ -488,62 +491,12 @@ fn default_key_fetcher() -> Arc<dyn KeyFetcher> {
     }
 }
 
-/// A key set's usable keys, by the one algorithm each verifies and its
-/// `kid`, so a token's `alg` reaches no key of another type.
-type KeySet = HashMap<(JwsAlgorithm, String), Arc<PublicKey>>;
-
-#[derive(Default)]
-struct JwksCache {
-    keys: Option<KeySet>,
-    fetched_at: u64,
-    attempted_at: Option<u64>,
-}
-
 type Clock = Arc<dyn Fn() -> SystemTime + Send + Sync>;
 
 fn unix_secs(clock: &Clock) -> i64 {
     clock()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
-}
-
-/// Reads a key set. A key of an algorithm that is not accepted, one whose
-/// own `alg` or `use` says otherwise, and one [`PublicKey::from_jwk`] refuses
-/// are left out.
-fn parse_jwks(body: &[u8], algorithms: &[JwsAlgorithm]) -> Result<KeySet, String> {
-    let doc: Value = serde_json::from_slice(body).map_err(|e| format!("parse JWKS JSON: {e}"))?;
-    let keys = doc
-        .get("keys")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "JWKS missing keys array".to_string())?;
-    let mut map = HashMap::new();
-    for entry in keys {
-        let Some(obj) = entry.as_object() else {
-            continue;
-        };
-        let Some(kid) = obj
-            .get("kid")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        else {
-            continue;
-        };
-        if obj.get("use").is_some_and(|value| value != "sig") {
-            continue;
-        }
-        let Ok(key) = PublicKey::from_jwk(obj) else {
-            continue;
-        };
-        let (algorithm, name) = match &key {
-            PublicKey::P256(_) => (JwsAlgorithm::Es256, "ES256"),
-            PublicKey::Rsa { .. } => (JwsAlgorithm::Rs256, "RS256"),
-            PublicKey::Ed25519(_) => continue,
-        };
-        if algorithms.contains(&algorithm) && obj.get("alg").is_none_or(|value| value == name) {
-            map.insert((algorithm, kid.to_string()), Arc::new(key));
-        }
-    }
-    Ok(map)
 }
 
 /// Verifies access tokens (`typ: at+jwt`) and ID tokens (`typ: JWT`), signed
@@ -564,7 +517,7 @@ pub struct OidcVerifier {
     role_permission_prefix: String,
     fetcher: Arc<dyn KeyFetcher>,
     clock: Clock,
-    cache: Mutex<JwksCache>,
+    cache: JwksCache,
 }
 
 impl OidcVerifier {
@@ -600,7 +553,7 @@ impl OidcVerifier {
             role_permission_prefix: config.role_permission_prefix,
             fetcher: default_key_fetcher(),
             clock: Arc::new(SystemTime::now),
-            cache: Mutex::new(JwksCache::default()),
+            cache: JwksCache::default(),
         })
     }
 
@@ -667,12 +620,12 @@ impl OidcVerifier {
         }
     }
 
-    async fn fetch_keys(&self) -> Result<KeySet, String> {
+    async fn fetch_keys(&self) -> Result<Jwks, String> {
         let url = match &self.jwks_url {
             Some(url) => url.clone(),
             None => self.endpoints().await.map_err(|err| err.message)?.jwks_uri,
         };
-        parse_jwks(&self.fetch(&url).await?, &self.algorithms)
+        self.fetch(&url).await.map(Jwks::Document)
     }
 
     pub async fn verify_access_token(&self, token: &str) -> Result<OidcClaims, ApiError> {
@@ -753,56 +706,25 @@ impl OidcVerifier {
         algorithm: JwsAlgorithm,
         kid: &str,
     ) -> Result<Option<Arc<PublicKey>>, ApiError> {
-        let id = (algorithm, kid.to_string());
         let now = u64::try_from(unix_secs(&self.clock)).unwrap_or(0);
-        let should_fetch = {
-            let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            let stale =
-                guard.keys.is_none() || now.saturating_sub(guard.fetched_at) >= JWKS_MAX_AGE_SECS;
-            let missing = !stale
-                && guard
-                    .keys
-                    .as_ref()
-                    .is_some_and(|keys| !keys.contains_key(&id));
-            let can_refetch = guard
-                .attempted_at
-                .is_none_or(|t| now.saturating_sub(t) >= JWKS_MIN_INTERVAL_SECS);
-            stale || (missing && can_refetch)
-        };
-
-        if should_fetch {
-            {
-                let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                guard.attempted_at = Some(now);
-            }
-            match self.fetch_keys().await {
-                Ok(parsed) => {
-                    let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.keys = Some(parsed);
-                    guard.fetched_at = now;
-                }
-                Err(_) => {
-                    let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-                    if guard.keys.is_none() {
-                        return Err(ApiError::new(
-                            StatusCode::SERVICE_UNAVAILABLE,
-                            "service_unavailable",
-                            "OIDC key set unavailable",
-                        ));
-                    }
-                }
-            }
-        }
-
-        let guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(keys) = guard.keys.as_ref() else {
-            return Err(ApiError::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "service_unavailable",
-                "OIDC key set unavailable",
-            ));
-        };
-        Ok(keys.get(&id).cloned())
+        self.cache
+            .lookup(
+                kid,
+                Duration::from_secs(now),
+                Policy::Oidc {
+                    requested: algorithm,
+                    allowed: &self.algorithms,
+                },
+                self.fetch_keys(),
+            )
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "service_unavailable",
+                    "OIDC key set unavailable",
+                )
+            })
     }
 
     async fn verify_token(
@@ -2056,6 +1978,82 @@ mod tests {
             self.fetches.fetch_add(1, Ordering::SeqCst);
             let keys = self.jwks.lock().unwrap().clone();
             Ok(serde_json::to_vec(&serde_json::json!({ "keys": keys })).unwrap())
+        }
+    }
+
+    #[tokio::test]
+    async fn oidc_jwks_matches_typescript_on_outages_and_rotation() {
+        use std::sync::atomic::AtomicU64;
+
+        // Seconds from the epoch. A null response simulates a failed request.
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Step {
+            at: u64,
+            served: Option<usize>,
+            token: usize,
+            status: u16,
+            fetches: usize,
+        }
+
+        #[derive(Default)]
+        struct Issuer {
+            response: Mutex<Option<Vec<u8>>>,
+            fetches: AtomicUsize,
+        }
+
+        #[async_trait]
+        impl KeyFetcher for Issuer {
+            async fn fetch(&self, _: &str, _: Option<&str>) -> Result<Vec<u8>, String> {
+                self.fetches.fetch_add(1, Ordering::SeqCst);
+                self.response
+                    .lock()
+                    .unwrap()
+                    .clone()
+                    .ok_or_else(|| "issuer unavailable".to_owned())
+            }
+        }
+
+        let steps: Vec<Step> =
+            serde_json::from_str(include_str!("../../testdata/oidc_jwks_parity.json")).unwrap();
+        let keys = ["first", "second"].map(TestSigningKey::generate);
+        let tokens = keys.each_ref().map(|key| {
+            key.sign(
+                "at+jwt",
+                serde_json::json!({
+                    "iss":TEST_ISSUER, "sub":"user", "aud":TEST_CLIENT_ID, "exp":7200,
+                }),
+            )
+        });
+        let now = Arc::new(AtomicU64::new(0));
+        let clock = Arc::clone(&now);
+        let issuer = Arc::new(Issuer::default());
+        let verifier = OidcVerifier::new(OidcConfig {
+            issuer_url: TEST_ISSUER.to_owned(),
+            client_id: TEST_CLIENT_ID.to_owned(),
+            ..OidcConfig::default()
+        })
+        .unwrap()
+        .with_key_fetcher(issuer.clone())
+        .with_clock(Arc::new(move || {
+            SystemTime::UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst))
+        }));
+        for step in steps {
+            now.store(step.at, Ordering::SeqCst);
+            *issuer.response.lock().unwrap() = step.served.map(|i| {
+                serde_json::to_vec(&serde_json::json!({"keys":[keys[i].jwk_json]})).unwrap()
+            });
+            let status = verifier
+                .verify_access_token(&tokens[step.token])
+                .await
+                .map_or_else(|e| e.status.as_u16(), |_| 200);
+            let calls = issuer.fetches.load(Ordering::SeqCst);
+            assert_eq!(
+                (status, calls),
+                (step.status, step.fetches),
+                "at {}s",
+                step.at
+            );
         }
     }
 

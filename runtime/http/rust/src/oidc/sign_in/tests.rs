@@ -200,6 +200,7 @@ async fn honours_a_keys_alg_and_use_and_leaves_out_a_private_or_a_small_one() {
     for (extra, expected) in [
         (json!({}), 200),
         (json!({ "alg": "RS256", "use": "sig" }), 200),
+        (json!({ "e": "Ag" }), 401),
         (json!({ "alg": "RS512" }), 401),
         (json!({ "alg": "ES256" }), 401),
         (json!({ "alg": 1 }), 401),
@@ -213,11 +214,13 @@ async fn honours_a_keys_alg_and_use_and_leaves_out_a_private_or_a_small_one() {
     }
     // The key set itself leaves a small key out, whatever its padding.
     let n: Vec<u8> = [vec![0; 128], vec![0xff; 128]].concat();
-    let small =
-        json!({ "keys": [{ "kty": "RSA", "kid": "k", "e": "AQAB", "n": jws::encode(&n) }] });
-    let accepted = [crate::JwsAlgorithm::Rs256];
-    let keys = super::super::parse_jwks(small.to_string().as_bytes(), &accepted).unwrap();
-    assert!(keys.is_empty());
+    let small = json!({ "kty": "RSA", "kid": "k", "e": "AQAB", "n": jws::encode(&n) });
+    let verifier = over(&["RS256"], &[small]);
+    assert!(verifier
+        .resolve_key(crate::JwsAlgorithm::Rs256, "k")
+        .await
+        .unwrap()
+        .is_none());
 }
 
 #[test]

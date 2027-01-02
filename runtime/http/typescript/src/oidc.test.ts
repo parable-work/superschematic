@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { Hono } from 'hono';
 import {
   base64UrlEncode,
@@ -184,6 +185,35 @@ describe('oidc', () => {
     const claims = await verifier.verifyAccessToken(t2);
     expect(claims.sub).toBe('u1');
     expect(fetches).toBe(2);
+  });
+
+  it('matches Rust on JWKS outages, the refresh boundary and replacing rotated keys', async () => {
+    // Seconds from the epoch. A null response simulates a failed request.
+    const steps: { at: number; served: number | null; token: number; status: number; fetches: number }[] =
+      JSON.parse(readFileSync(new URL('../../testdata/oidc_jwks_parity.json', import.meta.url), 'utf8'));
+    const keys = await Promise.all([generateEs256Key('first'), generateEs256Key('second')]);
+    const tokens = await Promise.all(keys.map(key => signJwt(key, { typ: 'at+jwt' }, {
+      iss: ISSUER, sub: 'user', aud: CLIENT_ID, exp: 7200,
+    })));
+    let now = 0;
+    let served: number | null = null;
+    let fetches = 0;
+    const verifier = new OidcTokenVerifier({
+      issuerUrl: ISSUER,
+      clientId: CLIENT_ID,
+      now: () => now,
+      fetchKeys: async () => {
+        fetches++;
+        if (served === null) throw new Error('issuer unavailable');
+        return { keys: [keys[served]!.publicJwk] };
+      },
+    });
+    for (const step of steps) {
+      now = step.at * 1000;
+      served = step.served;
+      const status = await verifier.verifyAccessToken(tokens[step.token]!).then(() => 200, error => error.status);
+      expect({ at: step.at, status, fetches }).toEqual({ at: step.at, status: step.status, fetches: step.fetches });
+    }
   });
 
   it('seals and opens AES-256-GCM session cookies and rejects tampering', async () => {

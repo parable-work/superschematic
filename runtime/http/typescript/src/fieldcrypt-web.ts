@@ -1,6 +1,7 @@
+import { base64, base64url, decodeBase64, decodeCanonicalBase64url, hex } from './encoding.js';
 import { FieldEncryptionError } from './fieldcrypt-error.js';
 import { revealed, type Revealable } from './secret.js';
-import { Sha256, hex, hmacSha256 } from './sha256.js';
+import { Sha256, hmacSha256 } from './sha256.js';
 
 export { FieldEncryptionError, type FieldEncryptionReason } from './fieldcrypt-error.js';
 
@@ -131,44 +132,13 @@ export function fieldKeyId(raw: Uint8Array): string {
 }
 
 const BASE64_KEY = /^[A-Za-z0-9+/]{43}(=)?$/u;
-const BASE64URL = /^[A-Za-z0-9_-]*$/u;
 
-function encodeBase64(bytes: Uint8Array): string {
-  const chunks: string[] = [];
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    chunks.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
-  }
-  return btoa(chunks.join(''));
-}
-
-function decodeBase64(text: string): Uint8Array<ArrayBuffer> {
-  const padded = text.length % 4 === 0 ? text : text + '='.repeat(4 - (text.length % 4));
-  const binary = atob(padded);
-  const out = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) out[i] = binary.charCodeAt(i);
-  return out;
-}
-
-function encodeBase64Url(bytes: Uint8Array): string {
-  return encodeBase64(bytes).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, '');
-}
-
-function decodeBase64Url(text: string): Uint8Array<ArrayBuffer> | undefined {
-  if (!BASE64URL.test(text) || text.length % 4 === 1) return undefined;
-  const standard = text.replace(/-/gu, '+').replace(/_/gu, '/');
-  try {
-    const raw = decodeBase64(standard);
-    return encodeBase64Url(raw) === text ? raw : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function decodeKey(text: string, n: number): Uint8Array<ArrayBuffer> {
+/** Decode the shared Node and WebCrypto key format, including canonical padding bits. */
+export function decodeFieldKey(text: string, n: number): Uint8Array<ArrayBuffer> {
   if (text === '') throw new FieldEncryptionError('bad-keys', undefined, `key ${n} is empty`);
   if (!BASE64_KEY.test(text)) throw new FieldEncryptionError('bad-keys', undefined, `key ${n} is not 32 bytes in base64`);
-  const raw = decodeBase64(text);
-  if (raw.length !== KEY_SIZE || encodeBase64(raw).replace(/=+$/u, '') !== text.replace(/=+$/u, '')) {
+  const raw = decodeBase64(text.padEnd(44, '='));
+  if (raw.length !== KEY_SIZE || base64(raw).replace(/=+$/u, '') !== text.replace(/=+$/u, '')) {
     throw new FieldEncryptionError('bad-keys', undefined, `key ${n} is not 32 bytes in base64`);
   }
   return raw;
@@ -181,7 +151,7 @@ function blindIndexToken(id: string, prk: Uint8Array, table: string, field: stri
   info[infoText.length] = 0x01;
   const subkey = hmacSha256(prk, info);
   const mac = hmacSha256(subkey, payload);
-  return `${FIELD_BLIND_INDEX_VERSION}:${id}:${encodeBase64Url(mac)}`;
+  return `${FIELD_BLIND_INDEX_VERSION}:${id}:${base64url(mac)}`;
 }
 
 /**
@@ -212,7 +182,7 @@ export class WebFieldKeyring implements FieldKeyringLike {
     const prks = new Map<string, Uint8Array>();
     let current = '';
     secret.split(',').forEach((part, i) => {
-      const raw = decodeKey(part.trim(), i + 1);
+      const raw = decodeFieldKey(part.trim(), i + 1);
       const id = fieldKeyId(raw);
       if (keys.has(id)) throw new FieldEncryptionError('bad-keys', undefined, `key ${i + 1} repeats the key id ${id}`);
       keys.set(id, raw);
@@ -272,15 +242,15 @@ export class WebFieldKeyring implements FieldKeyringLike {
         encoder.encode(plaintext)
       )
     );
-    return `${FIELD_ENVELOPE_VERSION}:${this.#current}:${encodeBase64Url(iv)}:${encodeBase64Url(sealed)}`;
+    return `${FIELD_ENVELOPE_VERSION}:${this.#current}:${base64url(iv)}:${base64url(sealed)}`;
   }
 
   /** Decrypts the v1 envelope of cell, under the key its id names. */
   async open(cell: FieldCell, envelope: string): Promise<string> {
     const parts = envelope.split(':');
     if (parts.length !== 4 || parts[0] !== FIELD_ENVELOPE_VERSION) throw new FieldEncryptionError('malformed', cell);
-    const nonce = decodeBase64Url(parts[2]!);
-    const sealed = decodeBase64Url(parts[3]!);
+    const nonce = decodeCanonicalBase64url(parts[2]!);
+    const sealed = decodeCanonicalBase64url(parts[3]!);
     if (!nonce || nonce.length !== NONCE_SIZE || !sealed) throw new FieldEncryptionError('malformed', cell);
     if (!this.#rawKeys.has(parts[1]!)) throw new FieldEncryptionError('unknown-key', cell);
     if (sealed.length < TAG_SIZE) throw new FieldEncryptionError('decrypt', cell);
@@ -310,7 +280,7 @@ export class WebFieldKeyring implements FieldKeyringLike {
         encoder.encode(payload)
       )
     );
-    return `${FIELD_ENVELOPE_TYPED_VERSION}:${this.#current}:${typeTag}:${encodeBase64Url(iv)}:${encodeBase64Url(sealed)}`;
+    return `${FIELD_ENVELOPE_TYPED_VERSION}:${this.#current}:${typeTag}:${base64url(iv)}:${base64url(sealed)}`;
   }
 
   /** Decrypts a v2 typed envelope of cell, verifying its typeTag matches expectedTypeTag. */
@@ -320,8 +290,8 @@ export class WebFieldKeyring implements FieldKeyringLike {
     if (parts.length !== 5 || parts[0] !== FIELD_ENVELOPE_TYPED_VERSION || !isValidTypeTag(parts[2]!)) {
       throw new FieldEncryptionError('malformed', cell);
     }
-    const nonce = decodeBase64Url(parts[3]!);
-    const sealed = decodeBase64Url(parts[4]!);
+    const nonce = decodeCanonicalBase64url(parts[3]!);
+    const sealed = decodeCanonicalBase64url(parts[4]!);
     if (!nonce || nonce.length !== NONCE_SIZE || !sealed) throw new FieldEncryptionError('malformed', cell);
     if (parts[2] !== expectedTypeTag) throw new FieldEncryptionError('type-mismatch', cell);
     if (!this.#rawKeys.has(parts[1]!)) throw new FieldEncryptionError('unknown-key', cell);
