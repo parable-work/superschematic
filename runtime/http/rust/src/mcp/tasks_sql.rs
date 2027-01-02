@@ -32,12 +32,15 @@ use async_trait::async_trait;
 use serde_json::{json, Map, Value};
 
 use super::json::canonical_object;
+use super::sql::{int, optional, scoped, text, transaction, Database, Dialect};
 use super::tasks::{
     rfc3339_ms, system_now_ms, CreateTaskResult, TaskCaller, TaskClock, TaskCreateRequest,
     TaskError, TaskErrorPayload, TaskRecord, TaskSet, TaskStatus, TaskToolConfig,
     DEFAULT_TASK_POLL_INTERVAL_MS, DEFAULT_TASK_TTL_MS,
 };
+use crate::orm::store::{SqlRow, SqlValue};
 use crate::queue::QueueDefinition;
+use crate::sql_text::quote_identifier as quote;
 
 const INTERNAL_ERROR: i64 = -32603;
 
@@ -249,20 +252,6 @@ fn unknown(task_id: &str) -> TaskError {
     TaskError::invalid_params(format!("Unknown task: {task_id:?}"))
 }
 
-/// An error and its sources, as one line: a Postgres error's own text is
-/// only "db error", and its source says what the database refused.
-#[cfg(feature = "postgres")]
-fn chain(err: &(dyn std::error::Error + 'static)) -> String {
-    let mut text = err.to_string();
-    let mut source = err.source();
-    while let Some(next) = source {
-        text.push_str(": ");
-        text.push_str(&next.to_string());
-        source = next.source();
-    }
-    text
-}
-
 // internal is the internal error of a store's failure, which carries
 // what failed: the endpoint logs it, once, and answers "Internal error"
 // (#1170); a worker logs it as its message's failure.
@@ -288,76 +277,6 @@ fn text_of_object(map: Option<&Map<String, Value>>) -> Option<String> {
 /// A task's principal as its column holds it.
 fn principal_json(principal: Option<&TaskCaller>) -> Option<String> {
     principal.and_then(|p| serde_json::to_string(p).ok())
-}
-
-/// The Unix milliseconds of an RFC 3339 time as SQLite holds one and a
-/// [`StoreTx`](crate::orm::store::StoreTx) reads one, 0 for text that is
-/// none.
-pub(super) fn time_of(text: &str) -> u64 {
-    crate::civil::parse_rfc3339(text)
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-use crate::sql_text::{postgres_placeholders as numbered, quote_identifier as quote};
-
-/// How a dialect reads and writes the columns whose types differ: UUIDs,
-/// JSON and times, which Postgres holds as `UUID`, `JSONB` and
-/// `TIMESTAMPTZ` and SQLite as text, a time as RFC 3339 in milliseconds.
-pub(super) struct Dialect {
-    pub(super) postgres: bool,
-}
-
-impl Dialect {
-    pub(super) fn read_uuid(&self, column: &str) -> String {
-        if self.postgres {
-            format!("{column}::text")
-        } else {
-            column.to_owned()
-        }
-    }
-    pub(super) fn write_uuid(&self) -> &'static str {
-        if self.postgres {
-            "?::text::uuid"
-        } else {
-            "?"
-        }
-    }
-    pub(super) fn read_json(&self, column: &str) -> String {
-        if self.postgres {
-            format!("{column}::text")
-        } else {
-            column.to_owned()
-        }
-    }
-    pub(super) fn write_json(&self) -> &'static str {
-        if self.postgres {
-            "?::text::jsonb"
-        } else {
-            "?"
-        }
-    }
-    pub(super) fn read_time(&self, column: &str) -> String {
-        if self.postgres {
-            format!("(EXTRACT(EPOCH FROM {column}) * 1000)::int8")
-        } else {
-            column.to_owned()
-        }
-    }
-    pub(super) fn write_time(&self) -> &'static str {
-        if self.postgres {
-            "to_timestamp(?::float8 / 1000.0)"
-        } else {
-            "?"
-        }
-    }
-    pub(super) fn bind(&self, query: String) -> String {
-        if self.postgres {
-            numbered(&query)
-        } else {
-            query
-        }
-    }
 }
 
 /// The statements of a task set, with the dialect's placeholders. On a
@@ -515,7 +434,42 @@ struct RawRow {
     caller_json: Option<String>,
 }
 
+fn task_of(
+    rows: Result<Vec<RawRow>, crate::orm::Error>,
+    d: Dialect,
+    operation: &str,
+) -> Result<Option<McpTaskRow>, TaskError> {
+    // Keep each driver's original operation label on malformed rows.
+    let decode = if d.postgres { "read" } else { operation };
+    rows.and_then(optional)
+        .map_err(|err| internal(operation, err))?
+        .map(|raw| raw.into_row().map_err(|err| internal(decode, err)))
+        .transpose()
+}
+
 impl RawRow {
+    fn read(row: &SqlRow<'_>, d: Dialect) -> Result<Self, crate::orm::Error> {
+        Ok(Self {
+            id: row.get(0)?,
+            caller: row.get(1)?,
+            tool: row.get(2)?,
+            operation: row.get(3)?,
+            idempotency_key: row.get(4)?,
+            arguments: row.get(5)?,
+            status: row.get(6)?,
+            status_message: row.get(7)?,
+            input_requests: row.get(8)?,
+            input_responses: row.get(9)?,
+            result: row.get(10)?,
+            error: row.get(11)?,
+            poll_interval_ms: row.get(12)?,
+            expires_at_ms: d.millis(row, 13)?,
+            created_at_ms: d.millis(row, 14)?,
+            updated_at_ms: d.millis(row, 15)?,
+            caller_json: row.get(16)?,
+        })
+    }
+
     fn into_row(self) -> Result<McpTaskRow, String> {
         let status = status_of(&self.status)
             .ok_or_else(|| format!("task {} has the status {:?}", self.id, self.status))?;
@@ -551,55 +505,17 @@ impl RawRow {
     }
 }
 
-/// The values a write of a row's mutable columns binds.
-struct Mutable {
-    status: &'static str,
-    status_message: Option<String>,
-    input_requests: Option<String>,
-    input_responses: Option<String>,
-    result: Option<String>,
-    error: Option<String>,
-    updated_at_ms: u64,
-}
-
-impl Mutable {
-    fn of(row: &McpTaskRow) -> Result<Self, String> {
-        Ok(Self {
-            status: row.status.as_str(),
-            status_message: row.status_message.clone(),
-            input_requests: text_of_object(row.input_requests.as_ref()),
-            input_responses: text_of_object(row.input_responses.as_ref()),
-            result: text_of_object(row.result.as_ref()),
-            error: row
-                .error
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()
-                .map_err(|err| err.to_string())?,
-            updated_at_ms: row.updated_at_ms,
-        })
-    }
-}
-
 /// The work message of `action` on `task_id`, as the queue's descriptor
 /// writes its fields.
 fn work_message(task_id: &str, action: McpTaskAction) -> Value {
     json!({"taskId": task_id, "action": action.as_str()})
 }
 
-#[derive(Clone)]
-enum Db {
-    #[cfg(feature = "postgres")]
-    Postgres(crate::postgres::Pool),
-    #[cfg(feature = "sqlite")]
-    Sqlite(Arc<crate::orm::sqlite::Database>),
-}
-
 /// The durable [`TaskSet`] over an `@mcpTasks("tasks")` table, on Postgres
 /// or on a SQLite file.
 #[derive(Clone)]
 pub struct SqlTaskSet {
-    db: Db,
+    db: Database,
     sql: Arc<Statements>,
     work: Option<Arc<QueueDefinition>>,
     clock: TaskClock,
@@ -617,17 +533,17 @@ impl SqlTaskSet {
     /// the table `names` names.
     #[cfg(feature = "postgres")]
     pub fn postgres(pool: crate::postgres::Pool, names: &McpTaskTable) -> Self {
-        Self::of(Db::Postgres(pool), Statements::new(names, true))
+        Self::of(Database::Postgres(pool), Statements::new(names, true))
     }
 
     /// The task set on the API's SQLite file (D116), in the table `names`
     /// names.
     #[cfg(feature = "sqlite")]
     pub fn sqlite(db: Arc<crate::orm::sqlite::Database>, names: &McpTaskTable) -> Self {
-        Self::of(Db::Sqlite(db), Statements::new(names, false))
+        Self::of(Database::Sqlite(db), Statements::new(names, false))
     }
 
-    fn of(db: Db, sql: Statements) -> Self {
+    fn of(db: Database, sql: Statements) -> Self {
         Self {
             db,
             sql: Arc::new(sql),
@@ -707,21 +623,9 @@ impl SqlTaskSet {
         if self.sql.tenant.is_none() {
             return Ok(None);
         }
-        super::events_sql::current_tenant_id()
+        super::sql::current_tenant_id()
             .map(Some)
             .ok_or_else(|| internal(operation, "no tenant context: the tasks are a tenant's"))
-    }
-
-    /// The tenant a message of a `@tenantScoped` work queue is stamped
-    /// with on a SQLite file: the one the call runs as, read here, since
-    /// the file's writes run off the call's task, where the queue would
-    /// find none (#1269).
-    #[cfg(feature = "sqlite")]
-    fn work_tenant(&self) -> Option<crate::tenancy::TenantContext> {
-        self.work
-            .as_ref()
-            .filter(|work| work.tenant_scoped)
-            .and_then(|_| crate::tenancy::current_tenant())
     }
 
     /// A task's row whatever its caller and its TTL, or `None` for a task
@@ -733,12 +637,17 @@ impl SqlTaskSet {
         if !self.valid_id(task_id) {
             return Ok(None);
         }
-        match &self.db {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => pg::load(pool, &self.sql, task_id, tenant.as_deref()).await,
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => lite::load(db, &self.sql, task_id, tenant).await,
-        }
+        let d = self.db.dialect();
+        let rows = self
+            .db
+            .query(
+                &self.sql.select,
+                &scoped(vec![text(task_id)], tenant.as_deref()),
+                tenant.as_deref(),
+                move |row| RawRow::read(row, d),
+            )
+            .await;
+        task_of(rows, d, "get")
     }
 
     /// Updates a working task's `statusMessage`. A task that has ended
@@ -829,12 +738,21 @@ impl SqlTaskSet {
     pub async fn prune(&self, limit: usize) -> Result<u64, TaskError> {
         let now = self.now();
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
-        match &self.db {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => pg::prune(pool, &self.sql, now, limit).await,
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => lite::prune(db, &self.sql, now, limit).await,
+        let failed = |err| internal("prune", err);
+        let mut client = self.db.client().await.map_err(failed)?;
+        let params = [self.db.dialect().time(now), int(limit)];
+        if self.sql.tenant.is_none() || !self.db.postgres() {
+            return client
+                .db()
+                .execute(&self.sql.prune, &params)
+                .await
+                .map_err(failed);
         }
+        let tx = client.transaction().await.map_err(failed)?;
+        tx.apply_system_bypass().await.map_err(failed)?;
+        let deleted = tx.execute(&self.sql.prune, &params).await.map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(deleted)
     }
 
     /// Enqueues a prune of the expired tasks on the work queue, which its
@@ -843,32 +761,34 @@ impl SqlTaskSet {
     /// of none, as it does any message (#923); the prune it starts sweeps
     /// every tenant's tasks all the same.
     pub async fn enqueue_prune(&self) -> Result<(), TaskError> {
-        let Some(work) = self.work.clone() else {
+        let Some(work) = &self.work else {
             return Ok(());
         };
         let message = json!({"taskId": uuid::Uuid::nil().to_string(), "action": "prune"});
-        match &self.db {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => {
-                let client = pool
-                    .get()
-                    .await
-                    .map_err(|err| internal("enqueue prune", err))?;
-                crate::queue::enqueue(&client, &work, &message)
-                    .await
-                    .map_err(|err| internal("enqueue prune", err))
-            }
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => lite::enqueue_prune(db, work, message, self.work_tenant()).await,
+        let failed = |err| internal("enqueue prune", err);
+        let mut client = self.db.client().await.map_err(failed)?;
+        // A held SQLite write keeps the queue on the task's connection
+        // and in its tenant scope. Postgres inserts directly on the pool.
+        if self.db.postgres() {
+            return client
+                .db()
+                .enqueue(work, &message, std::time::Duration::ZERO)
+                .await
+                .map_err(|err| internal("enqueue prune", err));
         }
+        let tx = client.transaction().await.map_err(failed)?;
+        tx.db()
+            .enqueue(work, &message, std::time::Duration::ZERO)
+            .await
+            .map_err(|err| internal("enqueue prune", err))?;
+        tx.commit().await.map_err(failed)
     }
 
     fn valid_id(&self, task_id: &str) -> bool {
-        match &self.db {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(_) => uuid::Uuid::parse_str(task_id).is_ok(),
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(_) => !task_id.is_empty(),
+        if self.db.postgres() {
+            uuid::Uuid::parse_str(task_id).is_ok()
+        } else {
+            !task_id.is_empty()
         }
     }
 
@@ -900,25 +820,138 @@ impl SqlTaskSet {
         if !self.valid_id(task_id) {
             return Ok(None);
         }
-        match &self.db {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => {
-                pg::transition(
-                    pool,
-                    &self.sql,
-                    self.work.as_deref(),
-                    task_id,
-                    tenant.as_deref(),
-                    change,
+        let failed = |err| internal("update", err);
+        let tenant = tenant.as_deref();
+        let d = self.db.dialect();
+        let mut client = self.db.client().await.map_err(failed)?;
+        let tx = transaction(&mut client, tenant).await.map_err(failed)?;
+        // SELECT FOR UPDATE on Postgres, the file's IMMEDIATE writer on
+        // SQLite. A refused transition drops the transaction untouched.
+        let rows = tx
+            .query(
+                &self.sql.select_for_update,
+                &scoped(vec![text(task_id)], tenant),
+                |row| RawRow::read(row, d),
+            )
+            .await;
+        let Some(mut row) = task_of(rows, d, "update")? else {
+            return Ok(None);
+        };
+        let Transition::Write(action) = change(&mut row)? else {
+            return Ok(Some(row));
+        };
+        let error = row
+            .error
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|err| internal("update", err))?;
+        let params = scoped(
+            vec![
+                text(row.status.as_str()),
+                SqlValue::Text(row.status_message.clone()),
+                SqlValue::Text(text_of_object(row.input_requests.as_ref())),
+                SqlValue::Text(text_of_object(row.input_responses.as_ref())),
+                SqlValue::Text(text_of_object(row.result.as_ref())),
+                SqlValue::Text(error),
+                d.time(row.updated_at_ms),
+                text(task_id),
+            ],
+            tenant,
+        );
+        tx.execute(&self.sql.update, &params)
+            .await
+            .map_err(failed)?;
+        if let (Some(work), Some(action)) = (&self.work, action) {
+            tx.db()
+                .enqueue(
+                    work,
+                    &work_message(task_id, action),
+                    std::time::Duration::ZERO,
                 )
                 .await
+                .map_err(|err| internal("update", err))?;
+        }
+        tx.commit().await.map_err(failed)?;
+        Ok(Some(row))
+    }
+
+    /// The idempotency check, insert, and work message share one
+    /// transaction. On SQLite the held write also holds the task's tenant.
+    async fn insert(
+        &self,
+        row: McpTaskRow,
+        now: u64,
+        tenant: Option<&str>,
+    ) -> Result<Created, TaskError> {
+        let failed = |err| internal("create", err);
+        let mut client = self.db.client().await.map_err(failed)?;
+        let tx = transaction(&mut client, tenant).await.map_err(failed)?;
+        let d = self.db.dialect();
+        if let Some(key) = &row.idempotency_key {
+            if d.postgres {
+                // One create of a tenant's caller's key at a time.
+                // Text holds no NUL, so the parts are a JSON array.
+                let lock = match tenant {
+                    Some(tenant) => json!([row.caller, row.tool, key, tenant]),
+                    None => json!([row.caller, row.tool, key]),
+                };
+                tx.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext($1))",
+                    &[text(lock.to_string())],
+                )
+                .await
+                .map_err(failed)?;
             }
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => {
-                let work = (self.work.clone(), self.work_tenant());
-                lite::transition(db, &self.sql, work, task_id, tenant, change).await
+            let params = scoped(
+                vec![text(&row.caller), text(&row.tool), text(key), d.time(now)],
+                tenant,
+            );
+            let rows = tx
+                .query(&self.sql.find_idempotent, &params, |row| {
+                    RawRow::read(row, d)
+                })
+                .await;
+            if let Some(existing) = task_of(rows, d, "create")? {
+                tx.commit().await.map_err(failed)?;
+                return Ok(Created::Existing(existing));
             }
         }
+        let mut prune = scoped(vec![d.time(now)], tenant);
+        prune.push(int(PRUNE_ON_CREATE));
+        tx.execute(&self.sql.prune_own, &prune)
+            .await
+            .map_err(failed)?;
+        let params = scoped(
+            vec![
+                text(&row.task_id),
+                text(&row.caller),
+                text(&row.tool),
+                text(&row.operation),
+                SqlValue::Text(row.idempotency_key.clone()),
+                text(canonical_object(&row.arguments)),
+                text(row.status.as_str()),
+                SqlValue::Text(row.status_message.clone()),
+                int(i64::try_from(row.poll_interval_ms).unwrap_or(i64::MAX)),
+                d.time(row.expires_at_ms),
+                d.time(row.created_at_ms),
+                d.time(row.updated_at_ms),
+                SqlValue::Text(principal_json(row.caller_principal.as_ref())),
+            ],
+            tenant,
+        );
+        tx.execute(&self.sql.insert, &params)
+            .await
+            .map_err(failed)?;
+        if let Some(work) = &self.work {
+            let message = work_message(&row.task_id, McpTaskAction::Start);
+            tx.db()
+                .enqueue(work, &message, std::time::Duration::ZERO)
+                .await
+                .map_err(|err| internal("create", err))?;
+        }
+        tx.commit().await.map_err(failed)?;
+        Ok(Created::Inserted(row))
     }
 }
 
@@ -964,25 +997,7 @@ impl TaskSet for SqlTaskSet {
             updated_at_ms: now,
             caller_principal: req.caller_principal,
         };
-        let created = match &self.db {
-            #[cfg(feature = "postgres")]
-            Db::Postgres(pool) => {
-                pg::create(
-                    pool,
-                    &self.sql,
-                    self.work.as_deref(),
-                    row,
-                    now,
-                    tenant.as_deref(),
-                )
-                .await?
-            }
-            #[cfg(feature = "sqlite")]
-            Db::Sqlite(db) => {
-                let work = (self.work.clone(), self.work_tenant());
-                lite::create(db, &self.sql, work, row, now, tenant).await?
-            }
-        };
+        let created = self.insert(row, now, tenant.as_deref()).await?;
         match created {
             Created::Inserted(row) => Ok(row.to_created()),
             Created::Existing(existing) => {
@@ -1094,550 +1109,6 @@ impl TaskSet for SqlTaskSet {
             .await?;
         row.map(|row| row.to_record())
             .ok_or_else(|| unknown(task_id))
-    }
-}
-
-#[cfg(feature = "postgres")]
-mod pg {
-    use super::chain;
-    use super::{
-        internal, work_message, Created, McpTaskRow, Mutable, RawRow, Statements, Transition,
-        PRUNE_ON_CREATE,
-    };
-    use crate::mcp::events_sql::pg::{ms, set_tenant, with_tenant};
-    use crate::mcp::tasks::TaskError;
-    use crate::postgres::Pool;
-    use crate::queue::QueueDefinition;
-    use tokio_postgres::Row;
-
-    fn row_of(row: &Row) -> Result<McpTaskRow, TaskError> {
-        let time = |i: usize| u64::try_from(row.get::<_, i64>(i)).unwrap_or(0);
-        RawRow {
-            id: row.get(0),
-            caller: row.get(1),
-            tool: row.get(2),
-            operation: row.get(3),
-            idempotency_key: row.get(4),
-            arguments: row.get(5),
-            status: row.get(6),
-            status_message: row.get(7),
-            input_requests: row.get(8),
-            input_responses: row.get(9),
-            result: row.get(10),
-            error: row.get(11),
-            poll_interval_ms: row.get(12),
-            expires_at_ms: time(13),
-            created_at_ms: time(14),
-            updated_at_ms: time(15),
-            caller_json: row.get(16),
-        }
-        .into_row()
-        .map_err(|err| internal("read", err))
-    }
-
-    /// The task `id`, of `tenant` on a tenant's table, read with the
-    /// transaction's tenant set so row-level security admits it (#1269).
-    pub(super) async fn load(
-        pool: &Pool,
-        sql: &Statements,
-        id: &str,
-        tenant: Option<&str>,
-    ) -> Result<Option<McpTaskRow>, TaskError> {
-        let failed = |err: tokio_postgres::Error| internal("get", chain(&err));
-        let mut client = pool
-            .get()
-            .await
-            .map_err(|err| internal("get", chain(&err)))?;
-        let tenant = sql.tenant.and(tenant);
-        let params = with_tenant(vec![&id], &tenant);
-        let row = if tenant.is_some() {
-            let tx = client.transaction().await.map_err(failed)?;
-            set_tenant(&tx, tenant).await.map_err(failed)?;
-            let row = tx
-                .query_opt(sql.select.as_str(), &params)
-                .await
-                .map_err(failed)?;
-            tx.commit().await.map_err(failed)?;
-            row
-        } else {
-            client
-                .query_opt(sql.select.as_str(), &params)
-                .await
-                .map_err(failed)?
-        };
-        row.as_ref().map(row_of).transpose()
-    }
-
-    pub(super) async fn create(
-        pool: &Pool,
-        sql: &Statements,
-        work: Option<&QueueDefinition>,
-        row: McpTaskRow,
-        now: u64,
-        tenant: Option<&str>,
-    ) -> Result<Created, TaskError> {
-        let failed = |err: &dyn std::fmt::Display| internal("create", err);
-        let mut client = pool.get().await.map_err(|err| failed(&chain(&err)))?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let tenant = sql.tenant.and(tenant);
-        set_tenant(&tx, tenant)
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let now_ms = ms(now);
-        if let Some(key) = row.idempotency_key.as_deref() {
-            // One create of a caller's key at a time, so two calls with it
-            // make one task; on a tenant's table, of a tenant's caller's.
-            // Text holds no NUL, so the parts are a JSON array.
-            let lock = match tenant {
-                Some(tenant) => serde_json::json!([row.caller, row.tool, key, tenant]),
-                None => serde_json::json!([row.caller, row.tool, key]),
-            }
-            .to_string();
-            tx.execute("SELECT pg_advisory_xact_lock(hashtext($1))", &[&lock])
-                .await
-                .map_err(|err| failed(&chain(&err)))?;
-            if let Some(found) = tx
-                .query_opt(
-                    sql.find_idempotent.as_str(),
-                    &with_tenant(vec![&row.caller, &row.tool, &key, &now_ms], &tenant),
-                )
-                .await
-                .map_err(|err| failed(&chain(&err)))?
-            {
-                let existing = row_of(&found)?;
-                tx.commit().await.map_err(|err| failed(&chain(&err)))?;
-                return Ok(Created::Existing(existing));
-            }
-        }
-        // The tenant's value comes before the limit's.
-        let mut prune = with_tenant(vec![&now_ms], &tenant);
-        prune.push(&PRUNE_ON_CREATE);
-        tx.execute(sql.prune_own.as_str(), &prune)
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let arguments = super::canonical_object(&row.arguments);
-        let principal = super::principal_json(row.caller_principal.as_ref());
-        let poll = i64::try_from(row.poll_interval_ms).unwrap_or(i64::MAX);
-        let status = row.status.as_str();
-        let (expires_at, created_at, updated_at) = (
-            ms(row.expires_at_ms),
-            ms(row.created_at_ms),
-            ms(row.updated_at_ms),
-        );
-        tx.execute(
-            sql.insert.as_str(),
-            &with_tenant(
-                vec![
-                    &row.task_id,
-                    &row.caller,
-                    &row.tool,
-                    &row.operation,
-                    &row.idempotency_key,
-                    &arguments,
-                    &status,
-                    &row.status_message,
-                    &poll,
-                    &expires_at,
-                    &created_at,
-                    &updated_at,
-                    &principal,
-                ],
-                &tenant,
-            ),
-        )
-        .await
-        .map_err(|err| failed(&chain(&err)))?;
-        // A @tenantScoped work queue stamps the message with the tenant
-        // the call runs as (#923), which its worker runs the task in.
-        if let Some(work) = work {
-            let message = work_message(&row.task_id, super::McpTaskAction::Start);
-            crate::queue::enqueue(&tx, work, &message)
-                .await
-                .map_err(|err| failed(&chain(&err)))?;
-        }
-        tx.commit().await.map_err(|err| failed(&chain(&err)))?;
-        Ok(Created::Inserted(row))
-    }
-
-    pub(super) async fn transition(
-        pool: &Pool,
-        sql: &Statements,
-        work: Option<&QueueDefinition>,
-        id: &str,
-        tenant: Option<&str>,
-        change: impl FnOnce(&mut McpTaskRow) -> Result<Transition, TaskError>,
-    ) -> Result<Option<McpTaskRow>, TaskError> {
-        let failed = |err: &dyn std::fmt::Display| internal("update", err);
-        let mut client = pool.get().await.map_err(|err| failed(&chain(&err)))?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let tenant = sql.tenant.and(tenant);
-        set_tenant(&tx, tenant)
-            .await
-            .map_err(|err| failed(&chain(&err)))?;
-        let Some(found) = tx
-            .query_opt(
-                sql.select_for_update.as_str(),
-                &with_tenant(vec![&id], &tenant),
-            )
-            .await
-            .map_err(|err| failed(&chain(&err)))?
-        else {
-            return Ok(None);
-        };
-        let mut row = row_of(&found)?;
-        let action = match change(&mut row)? {
-            Transition::Unchanged => return Ok(Some(row)),
-            Transition::Write(action) => action,
-        };
-        let m = Mutable::of(&row).map_err(|err| failed(&err))?;
-        let updated_at = ms(m.updated_at_ms);
-        tx.execute(
-            sql.update.as_str(),
-            &with_tenant(
-                vec![
-                    &m.status,
-                    &m.status_message,
-                    &m.input_requests,
-                    &m.input_responses,
-                    &m.result,
-                    &m.error,
-                    &updated_at,
-                    &id,
-                ],
-                &tenant,
-            ),
-        )
-        .await
-        .map_err(|err| failed(&chain(&err)))?;
-        if let (Some(work), Some(action)) = (work, action) {
-            crate::queue::enqueue(&tx, work, &work_message(id, action))
-                .await
-                .map_err(|err| failed(&chain(&err)))?;
-        }
-        tx.commit().await.map_err(|err| failed(&chain(&err)))?;
-        Ok(Some(row))
-    }
-
-    /// Deletes up to `limit` expired tasks, on a tenant's table every
-    /// tenant's, under the bypass a sweep across tenants runs with, as
-    /// the ORM sets it (#923, #1269).
-    pub(super) async fn prune(
-        pool: &Pool,
-        sql: &Statements,
-        now: u64,
-        limit: i64,
-    ) -> Result<u64, TaskError> {
-        let failed = |err: tokio_postgres::Error| internal("prune", chain(&err));
-        let mut client = pool
-            .get()
-            .await
-            .map_err(|err| internal("prune", chain(&err)))?;
-        if sql.tenant.is_none() {
-            return client
-                .execute(sql.prune.as_str(), &[&ms(now), &limit])
-                .await
-                .map_err(failed);
-        }
-        let tx = client.transaction().await.map_err(failed)?;
-        tx.execute("SELECT set_config('app.tenant_bypass', 'on', true)", &[])
-            .await
-            .map_err(failed)?;
-        let deleted = tx
-            .execute(sql.prune.as_str(), &[&ms(now), &limit])
-            .await
-            .map_err(failed)?;
-        tx.commit().await.map_err(failed)?;
-        Ok(deleted)
-    }
-}
-
-#[cfg(feature = "sqlite")]
-mod lite {
-    use std::sync::Arc;
-
-    use rusqlite::OptionalExtension as _;
-
-    use super::{
-        internal, rfc3339_ms, work_message, Created, McpTaskRow, Mutable, RawRow, Statements,
-        Transition, PRUNE_ON_CREATE,
-    };
-    use crate::mcp::tasks::TaskError;
-    use crate::orm::sqlite::Database;
-    use crate::queue::QueueDefinition;
-    use crate::tenancy::TenantContext;
-
-    /// Why a statement on the file failed, or the refusal a transition
-    /// answered, which rolls its write back.
-    pub(super) enum Failed {
-        Db(String),
-        Refused(TaskError),
-    }
-
-    impl From<crate::orm::Error> for Failed {
-        fn from(err: crate::orm::Error) -> Self {
-            Self::Db(err.to_string())
-        }
-    }
-
-    impl From<rusqlite::Error> for Failed {
-        fn from(err: rusqlite::Error) -> Self {
-            Self::Db(err.to_string())
-        }
-    }
-
-    impl Failed {
-        fn into_task(self, operation: &str) -> TaskError {
-            match self {
-                Self::Db(err) => internal(operation, err),
-                Self::Refused(err) => err,
-            }
-        }
-    }
-
-    use super::time_of;
-    use crate::mcp::events_sql::lite::with_tenant;
-
-    fn row_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawRow> {
-        let time = |i: usize| -> rusqlite::Result<u64> { Ok(time_of(&row.get::<_, String>(i)?)) };
-        Ok(RawRow {
-            id: row.get(0)?,
-            caller: row.get(1)?,
-            tool: row.get(2)?,
-            operation: row.get(3)?,
-            idempotency_key: row.get(4)?,
-            arguments: row.get(5)?,
-            status: row.get(6)?,
-            status_message: row.get(7)?,
-            input_requests: row.get(8)?,
-            input_responses: row.get(9)?,
-            result: row.get(10)?,
-            error: row.get(11)?,
-            poll_interval_ms: row.get(12)?,
-            expires_at_ms: time(13)?,
-            created_at_ms: time(14)?,
-            updated_at_ms: time(15)?,
-            caller_json: row.get(16)?,
-        })
-    }
-
-    /// The task `id` a statement reads, of `tenant` when it names one.
-    fn read(
-        connection: &rusqlite::Connection,
-        sql: &str,
-        id: &str,
-        tenant: Option<&str>,
-    ) -> Result<Option<McpTaskRow>, Failed> {
-        let raw = connection
-            .query_row(
-                sql,
-                rusqlite::params_from_iter(with_tenant(vec![&id], &tenant)),
-                row_of,
-            )
-            .optional()?;
-        raw.map(|raw| raw.into_row().map_err(Failed::Db))
-            .transpose()
-    }
-
-    /// The work queue's descriptor, and the tenant a `@tenantScoped`
-    /// queue's message is stamped with (#1269).
-    pub(super) type Work = (Option<Arc<QueueDefinition>>, Option<TenantContext>);
-
-    /// Writes `message` into `work`, stamped with `tenant` when the queue
-    /// is a tenant's; one of no tenant is the queue's to refuse (#923).
-    fn enqueue_message(
-        connection: &rusqlite::Connection,
-        work: &QueueDefinition,
-        message: &serde_json::Value,
-        tenant: Option<&TenantContext>,
-    ) -> Result<(), Failed> {
-        match tenant {
-            Some(tenant) => {
-                crate::queue::enqueue_sqlite_in_tenant(connection, work, message, tenant)
-            }
-            None => crate::queue::enqueue_sqlite(connection, work, message),
-        }
-        .map_err(|err| Failed::Db(err.to_string()))
-    }
-
-    fn enqueue(
-        connection: &rusqlite::Connection,
-        work: &QueueDefinition,
-        id: &str,
-        action: super::McpTaskAction,
-        tenant: Option<&TenantContext>,
-    ) -> Result<(), Failed> {
-        enqueue_message(connection, work, &work_message(id, action), tenant)
-    }
-
-    pub(super) async fn load(
-        db: &Arc<Database>,
-        sql: &Arc<Statements>,
-        id: &str,
-        tenant: Option<String>,
-    ) -> Result<Option<McpTaskRow>, TaskError> {
-        let (sql, id) = (Arc::clone(sql), id.to_owned());
-        db.read_async(move |connection| {
-            let tenant = sql.tenant.and(tenant.as_deref());
-            read(connection, &sql.select, &id, tenant)
-        })
-        .await
-        .map_err(|err: Failed| err.into_task("get"))
-    }
-
-    pub(super) async fn create(
-        db: &Arc<Database>,
-        sql: &Arc<Statements>,
-        (work, work_tenant): Work,
-        row: McpTaskRow,
-        now: u64,
-        tenant: Option<String>,
-    ) -> Result<Created, TaskError> {
-        let sql = Arc::clone(sql);
-        db.write_async(move |connection| {
-            let tenant = sql.tenant.and(tenant.as_deref());
-            let now_text = rfc3339_ms(now);
-            if let Some(key) = row.idempotency_key.as_deref() {
-                let found = connection
-                    .query_row(
-                        &sql.find_idempotent,
-                        rusqlite::params_from_iter(with_tenant(
-                            vec![&row.caller, &row.tool, &key, &now_text],
-                            &tenant,
-                        )),
-                        row_of,
-                    )
-                    .optional()?;
-                if let Some(raw) = found {
-                    return Ok(Created::Existing(raw.into_row().map_err(Failed::Db)?));
-                }
-            }
-            // The tenant's value comes before the limit's.
-            let mut prune = with_tenant(vec![&now_text], &tenant);
-            prune.push(&PRUNE_ON_CREATE);
-            connection.execute(&sql.prune_own, rusqlite::params_from_iter(prune))?;
-            let arguments = super::canonical_object(&row.arguments);
-            let status = row.status.as_str();
-            let poll = i64::try_from(row.poll_interval_ms).unwrap_or(i64::MAX);
-            let (expires_at, created_at, updated_at) = (
-                rfc3339_ms(row.expires_at_ms),
-                rfc3339_ms(row.created_at_ms),
-                rfc3339_ms(row.updated_at_ms),
-            );
-            let principal = super::principal_json(row.caller_principal.as_ref());
-            connection.execute(
-                &sql.insert,
-                rusqlite::params_from_iter(with_tenant(
-                    vec![
-                        &row.task_id,
-                        &row.caller,
-                        &row.tool,
-                        &row.operation,
-                        &row.idempotency_key,
-                        &arguments,
-                        &status,
-                        &row.status_message,
-                        &poll,
-                        &expires_at,
-                        &created_at,
-                        &updated_at,
-                        &principal,
-                    ],
-                    &tenant,
-                )),
-            )?;
-            if let Some(work) = work.as_deref() {
-                enqueue(
-                    connection,
-                    work,
-                    &row.task_id,
-                    super::McpTaskAction::Start,
-                    work_tenant.as_ref(),
-                )?;
-            }
-            Ok(Created::Inserted(row))
-        })
-        .await
-        .map_err(|err: Failed| err.into_task("create"))
-    }
-
-    pub(super) async fn transition(
-        db: &Arc<Database>,
-        sql: &Arc<Statements>,
-        (work, work_tenant): Work,
-        id: &str,
-        tenant: Option<String>,
-        change: impl FnOnce(&mut McpTaskRow) -> Result<Transition, TaskError> + Send + 'static,
-    ) -> Result<Option<McpTaskRow>, TaskError> {
-        let (sql, id) = (Arc::clone(sql), id.to_owned());
-        db.write_async(move |connection| {
-            let tenant = sql.tenant.and(tenant.as_deref());
-            let Some(mut row) = read(connection, &sql.select_for_update, &id, tenant)? else {
-                return Ok(None);
-            };
-            let action = match change(&mut row).map_err(Failed::Refused)? {
-                Transition::Unchanged => return Ok(Some(row)),
-                Transition::Write(action) => action,
-            };
-            let m = Mutable::of(&row).map_err(Failed::Db)?;
-            let updated_at = rfc3339_ms(m.updated_at_ms);
-            connection.execute(
-                &sql.update,
-                rusqlite::params_from_iter(with_tenant(
-                    vec![
-                        &m.status,
-                        &m.status_message,
-                        &m.input_requests,
-                        &m.input_responses,
-                        &m.result,
-                        &m.error,
-                        &updated_at,
-                        &id,
-                    ],
-                    &tenant,
-                )),
-            )?;
-            if let (Some(work), Some(action)) = (work.as_deref(), action) {
-                enqueue(connection, work, &id, action, work_tenant.as_ref())?;
-            }
-            Ok(Some(row))
-        })
-        .await
-        .map_err(|err: Failed| err.into_task("update"))
-    }
-
-    pub(super) async fn enqueue_prune(
-        db: &Arc<Database>,
-        work: Arc<QueueDefinition>,
-        message: serde_json::Value,
-        tenant: Option<TenantContext>,
-    ) -> Result<(), TaskError> {
-        db.write_async(move |connection| {
-            enqueue_message(connection, &work, &message, tenant.as_ref())
-        })
-        .await
-        .map_err(|err: Failed| err.into_task("enqueue prune"))
-    }
-
-    pub(super) async fn prune(
-        db: &Arc<Database>,
-        sql: &Arc<Statements>,
-        now: u64,
-        limit: i64,
-    ) -> Result<u64, TaskError> {
-        let sql = Arc::clone(sql);
-        db.write_async(move |connection| {
-            let deleted =
-                connection.execute(&sql.prune, rusqlite::params![rfc3339_ms(now), limit])?;
-            Ok(deleted as u64)
-        })
-        .await
-        .map_err(|err: Failed| err.into_task("prune"))
     }
 }
 

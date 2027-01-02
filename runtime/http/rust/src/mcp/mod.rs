@@ -67,6 +67,8 @@ mod events_sql;
 mod json;
 mod mount;
 mod route;
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod sql;
 mod tasks;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod tasks_sql;

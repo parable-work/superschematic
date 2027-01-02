@@ -42,18 +42,16 @@ use serde_json::Value;
 
 use super::events::sign_standard_webhook_with;
 use super::events_bridge::McpEventDelivery;
-#[cfg(feature = "sqlite")]
-use super::events_sql::lite::Failed;
 use super::events_sql::SqlEventSet;
-#[cfg(feature = "sqlite")]
-use super::tasks::rfc3339_ms;
-use super::tasks_sql::Dialect;
+use super::sql::{int, one, optional, scoped, text, transaction};
 use super::webhook_endpoints::{WebhookEndpointDisabledReason, WEBHOOK_TEST_EVENT};
 use super::webhook_policy::{
     webhook_http_client, WebhookPolicy, WebhookRefusal, WebhookRefusalReason,
 };
+use crate::orm::store::SqlValue;
 use crate::orm::{FieldCell, FieldKeys};
 use crate::queue::{Claim, QueueDefinition, QueueError, Slot};
+use crate::sql_text::quote_identifier as quote;
 use crate::worker::{Claimed, WorkerQueue};
 use crate::BoxError;
 
@@ -163,10 +161,6 @@ impl std::fmt::Debug for McpWebhookDeliveries {
     }
 }
 
-fn quote(identifier: &str) -> String {
-    format!("\"{}\"", identifier.replace('"', "\"\""))
-}
-
 impl SqlEventSet {
     /// The deliveries worker's handler of the webhook subscriptions this set
     /// keeps (#1106), over `deliveries`, the descriptor of
@@ -188,9 +182,7 @@ impl SqlEventSet {
                 .ok_or_else(|| format!("mcp: the deliveries queue has no {name}"))
         };
         let subscription_column = column("subscriptionId")?;
-        let d = Dialect {
-            postgres: self.on_postgres(),
-        };
+        let d = self.db.dialect();
         let (uuid, time) = (d.write_uuid(), d.write_time());
         let s = quote(table.table);
         let sc = &table.columns;
@@ -524,107 +516,46 @@ impl McpWebhookDeliveries {
         subscription: &str,
         tenant: Option<&str>,
     ) -> Result<Option<Target>, BoxError> {
-        let sql = Arc::clone(&self.sql);
         let named = self.sql.subscription_tenant.then_some(tenant).flatten();
-        let params = scoped(vec![Param::Text(subscription.to_owned())], named);
-        #[cfg(feature = "postgres")]
-        if let Some(pool) = self.set.pool() {
-            let mut client = pool.get().await?;
-            let tx = client.transaction().await?;
-            super::events_sql::pg::set_tenant(&tx, tenant).await?;
-            let values = params.postgres();
-            let row = tx
-                .query_opt(sql.subscription.as_str(), &refs(&values))
-                .await?;
-            tx.commit().await?;
-            return Ok(row.map(|row| Target {
-                callback_url: row.get(0),
-                sealed: row.get(1),
-                expires_at_ms: u64::try_from(row.get::<_, i64>(2)).unwrap_or(0),
-                last_seq: row.get(3),
-                endpoint: row.get(4),
-                disabled: row.get::<_, bool>(4) && row.get::<_, bool>(5),
-                previous: row
-                    .get::<_, Option<String>>(6)
-                    .zip(row.get::<_, Option<i64>>(7))
-                    .map(|(sealed, until)| (sealed, u64::try_from(until).unwrap_or(0))),
-            }));
-        }
-        #[cfg(feature = "sqlite")]
-        if let Some(file) = self.set.file() {
-            use rusqlite::OptionalExtension as _;
-            return file
-                .read_async(move |connection| {
-                    Ok::<_, Failed>(
-                        connection
-                            .query_row(
-                                &sql.subscription,
-                                rusqlite::params_from_iter(params.sqlite()),
-                                |row| {
-                                    Ok(Target {
-                                        callback_url: row.get(0)?,
-                                        sealed: row.get(1)?,
-                                        expires_at_ms: super::tasks_sql::time_of(
-                                            &row.get::<_, String>(2)?,
-                                        ),
-                                        last_seq: row.get(3)?,
-                                        endpoint: row.get(4)?,
-                                        disabled: row.get::<_, bool>(4)?
-                                            && row.get::<_, bool>(5)?,
-                                        previous: row
-                                            .get::<_, Option<String>>(6)?
-                                            .zip(row.get::<_, Option<String>>(7)?)
-                                            .map(|(sealed, until)| {
-                                                (sealed, super::tasks_sql::time_of(&until))
-                                            }),
-                                    })
-                                },
-                            )
-                            .optional()?,
-                    )
+        let params = scoped(vec![text(subscription)], named);
+        let d = self.set.db.dialect();
+        let rows = self
+            .set
+            .db
+            .query(&self.sql.subscription, &params, tenant, move |row| {
+                let endpoint = row.get(4)?;
+                Ok(Target {
+                    callback_url: row.get(0)?,
+                    sealed: row.get(1)?,
+                    expires_at_ms: d.millis(row, 2)?,
+                    last_seq: row.get(3)?,
+                    endpoint,
+                    disabled: endpoint && row.get(5)?,
+                    previous: row
+                        .get::<Option<String>>(6)?
+                        .zip(d.optional_millis(row, 7)?),
                 })
-                .await
-                .map_err(|Failed(err)| err.into());
-        }
-        let _ = (sql, params);
-        Err(NO_DATABASE.into())
+            })
+            .await?;
+        Ok(optional(rows)?)
     }
 
-    /// Runs `statement` with its parameters `pg` on Postgres or `lite` on
-    /// SQLite, in `tenant` for row-level security when there is one: how
-    /// many rows it changed.
+    /// Executes one delivery update in the subscription's or queue's
+    /// tenant, including transaction-local Postgres row-level security.
     async fn execute(
         &self,
-        statement: fn(&DeliveryStatements) -> &str,
-        params: Params,
+        statement: &str,
+        params: Vec<SqlValue>,
         tenant: Option<&str>,
     ) -> Result<u64, BoxError> {
-        let sql = Arc::clone(&self.sql);
-        #[cfg(feature = "postgres")]
-        if let Some(pool) = self.set.pool() {
-            let mut client = pool.get().await?;
-            let tx = client.transaction().await?;
-            super::events_sql::pg::set_tenant(&tx, tenant).await?;
-            let values = params.postgres();
-            let changed = tx.execute(statement(&sql), &refs(&values)).await?;
-            tx.commit().await?;
-            return Ok(changed);
+        let mut client = self.set.client().await?;
+        if !self.set.on_postgres() || tenant.is_none() {
+            return Ok(client.db().execute(statement, &params).await?);
         }
-        #[cfg(feature = "sqlite")]
-        if let Some(file) = self.set.file() {
-            return file
-                .write_async(move |connection| {
-                    let values = params.sqlite();
-                    Ok::<_, Failed>(
-                        connection.execute(statement(&sql), rusqlite::params_from_iter(values))?
-                            as u64,
-                    )
-                })
-                .await
-                .map_err(|Failed(err)| err.into());
-        }
-        let _ = (sql, statement, params, tenant);
-        Err(NO_DATABASE.into())
+        let tx = transaction(&mut client, tenant).await?;
+        let changed = tx.execute(statement, &params).await?;
+        tx.commit().await?;
+        Ok(changed)
     }
 
     /// Records that the subscription took the occurrence at `seq`: its
@@ -632,15 +563,15 @@ impl McpWebhookDeliveries {
     /// which its dead deliveries count from.
     async fn delivered(&self, handled: &Handled, seq: i64, now_ms: u64) -> Result<(), BoxError> {
         let tenant = handled.tenant.as_deref();
-        let mut params = vec![Param::Int(seq), Param::Int(seq)];
-        let statement: fn(&DeliveryStatements) -> &str = match handled.kind {
-            Kind::Endpoint { .. } => |sql| &sql.endpoint_delivered,
+        let mut params = vec![int(seq), int(seq)];
+        let statement = match handled.kind {
+            Kind::Endpoint { .. } => &self.sql.endpoint_delivered,
             Kind::Client => {
-                params.push(Param::Time(now_ms));
-                |sql| &sql.delivered
+                params.push(self.set.db.dialect().time(now_ms));
+                &self.sql.delivered
             }
         };
-        params.push(Param::Text(handled.subscription.clone()));
+        params.push(text(&handled.subscription));
         let named = self.sql.subscription_tenant.then_some(tenant).flatten();
         self.execute(statement, scoped(params, named), tenant)
             .await
@@ -657,13 +588,13 @@ impl McpWebhookDeliveries {
     ) -> Result<(), QueueError> {
         let changed = self
             .execute(
-                |sql| &sql.dead,
+                &self.sql.dead,
                 scoped(
                     vec![
-                        Param::Text(cause.to_owned()),
-                        Param::Time(self.set.now_ms()),
-                        Param::Text(id.to_owned()),
-                        Param::Text(token.to_owned()),
+                        text(cause),
+                        self.set.db.dialect().time(self.set.now_ms()),
+                        text(id),
+                        text(token),
                     ],
                     self.sql.queue_tenant.then_some(tenant).flatten(),
                 ),
@@ -685,45 +616,24 @@ impl McpWebhookDeliveries {
     /// one, or since it was made; of an endpoint's, past its last seq.
     async fn dead_since_delivered(&self, handled: &Handled) -> Result<u64, BoxError> {
         let (subscription, tenant) = (&handled.subscription, handled.tenant.as_deref());
-        let sql = Arc::clone(&self.sql);
-        let count: fn(&DeliveryStatements) -> &str = match handled.kind {
-            Kind::Client => |sql| &sql.dead_count,
-            Kind::Endpoint { .. } => |sql| &sql.endpoint_dead_count,
+        let count = match handled.kind {
+            Kind::Client => &self.sql.dead_count,
+            Kind::Endpoint { .. } => &self.sql.endpoint_dead_count,
         };
         let mut params = scoped(
-            vec![Param::Text(subscription.to_owned())],
+            vec![text(subscription)],
             self.sql.queue_tenant.then_some(tenant).flatten(),
         );
         params.extend(scoped(
-            vec![Param::Text(subscription.to_owned())],
+            vec![text(subscription)],
             self.sql.subscription_tenant.then_some(tenant).flatten(),
         ));
-        #[cfg(feature = "postgres")]
-        if let Some(pool) = self.set.pool() {
-            let mut client = pool.get().await?;
-            let tx = client.transaction().await?;
-            super::events_sql::pg::set_tenant(&tx, tenant).await?;
-            let values = params.postgres();
-            let row = tx.query_one(count(&sql), &refs(&values)).await?;
-            tx.commit().await?;
-            return Ok(u64::try_from(row.get::<_, i64>(0)).unwrap_or(0));
-        }
-        #[cfg(feature = "sqlite")]
-        if let Some(file) = self.set.file() {
-            return file
-                .read_async(move |connection| {
-                    Ok::<_, Failed>(connection.query_row(
-                        count(&sql),
-                        rusqlite::params_from_iter(params.sqlite()),
-                        |row| row.get::<_, i64>(0),
-                    )?)
-                })
-                .await
-                .map(|count| u64::try_from(count).unwrap_or(0))
-                .map_err(|Failed(err)| err.into());
-        }
-        let _ = (sql, count, params);
-        Err(NO_DATABASE.into())
+        let rows = self
+            .set
+            .db
+            .query(count, &params, tenant, |row| row.get::<i64>(0))
+            .await?;
+        Ok(u64::try_from(one(rows)?).unwrap_or(0))
     }
 
     /// Expires the subscription when [`DEFAULT_WEBHOOK_DISABLE_AFTER`] of
@@ -736,85 +646,17 @@ impl McpWebhookDeliveries {
             return Ok(());
         }
         let now_ms = self.set.now_ms();
-        let now = || Param::Time(now_ms);
-        let key = Param::Text(handled.subscription.clone());
-        let (statement, params): (fn(&DeliveryStatements) -> &str, _) = match handled.kind {
-            Kind::Client => (|sql| &sql.disable, vec![now(), now(), key, now()]),
-            Kind::Endpoint { .. } => (|sql| &sql.disable_endpoint, vec![now(), now(), now(), key]),
+        let now = || self.set.db.dialect().time(now_ms);
+        let key = text(&handled.subscription);
+        let (statement, params) = match handled.kind {
+            Kind::Client => (&self.sql.disable, vec![now(), now(), key, now()]),
+            Kind::Endpoint { .. } => (&self.sql.disable_endpoint, vec![now(), now(), now(), key]),
         };
         let tenant = handled.tenant.as_deref();
         let named = self.sql.subscription_tenant.then_some(tenant).flatten();
         self.execute(statement, scoped(params, named), tenant)
             .await
             .map(|_| ())
-    }
-}
-
-/// `params` and, last, `tenant`, when a statement names one.
-fn scoped(mut params: Params, tenant: Option<&str>) -> Params {
-    if let Some(tenant) = tenant {
-        params.push(Param::Text(tenant.to_owned()));
-    }
-    params
-}
-
-/// The values a Postgres statement binds, by reference.
-#[cfg(feature = "postgres")]
-fn refs(
-    values: &[Box<dyn tokio_postgres::types::ToSql + Sync + Send>],
-) -> Vec<&(dyn tokio_postgres::types::ToSql + Sync)> {
-    values
-        .iter()
-        .map(|value| value.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync))
-        .collect()
-}
-
-const NO_DATABASE: &str = "mcp: the webhook deliveries have no database";
-
-/// A statement's parameter, which each dialect binds as its column takes
-/// it.
-#[derive(Clone, Debug)]
-enum Param {
-    Text(String),
-    Int(i64),
-    /// A time, in Unix milliseconds.
-    Time(u64),
-}
-
-type Params = Vec<Param>;
-
-trait Bind {
-    #[cfg(feature = "postgres")]
-    fn postgres(&self) -> Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>>;
-    #[cfg(feature = "sqlite")]
-    fn sqlite(&self) -> Vec<rusqlite::types::Value>;
-}
-
-impl Bind for Params {
-    #[cfg(feature = "postgres")]
-    fn postgres(&self) -> Vec<Box<dyn tokio_postgres::types::ToSql + Sync + Send>> {
-        self.iter()
-            .map(
-                |param| -> Box<dyn tokio_postgres::types::ToSql + Sync + Send> {
-                    match param {
-                        Param::Text(text) => Box::new(text.clone()),
-                        Param::Int(n) => Box::new(*n),
-                        Param::Time(ms) => Box::new(super::events_sql::pg::ms(*ms)),
-                    }
-                },
-            )
-            .collect()
-    }
-
-    #[cfg(feature = "sqlite")]
-    fn sqlite(&self) -> Vec<rusqlite::types::Value> {
-        self.iter()
-            .map(|param| match param {
-                Param::Text(text) => rusqlite::types::Value::Text(text.clone()),
-                Param::Int(n) => rusqlite::types::Value::Integer(*n),
-                Param::Time(ms) => rusqlite::types::Value::Text(rfc3339_ms(*ms)),
-            })
-            .collect()
     }
 }
 

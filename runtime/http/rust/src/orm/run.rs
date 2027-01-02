@@ -930,6 +930,29 @@ impl<C: Client> Runner<'_, C> {
         Ok(grouped)
     }
 
+    /// Whether each grant target remains live. The key is the only
+    /// projected column, so no encrypted payload or field key is needed.
+    pub(crate) async fn live_targets(
+        &self,
+        ids: &[Value],
+        end: &Values,
+    ) -> Result<Vec<bool>, Error> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let key = self.table.key_column();
+        let statement = self.plan.live_targets(ids, end)?;
+        let rows = self.client.cells(self.table, &statement, &[key]).await?;
+        let live: std::collections::BTreeSet<_> = rows
+            .iter()
+            .filter_map(|row| key_text(key, &row[0]))
+            .collect();
+        Ok(ids
+            .iter()
+            .map(|id| key_text(key, id).is_some_and(|id| live.contains(&id)))
+            .collect())
+    }
+
     /// How many live rows `filter` finds, read with no row's value: what a
     /// check of a row's state reads without its encrypted fields' keys.
     pub(crate) async fn count_of(&self, filter: Option<&Values>) -> Result<u64, Error> {

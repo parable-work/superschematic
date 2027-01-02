@@ -35,16 +35,16 @@ use crate::mcp::events::{
     EVENT_DELIVERY_WEBHOOK,
 };
 use crate::mcp::events_bridge::McpEventDelivery;
-use crate::mcp::events_sql::{quote, SqlEventSet};
+use crate::mcp::events_sql::SqlEventSet;
 use crate::mcp::json::canonical_object;
 use crate::mcp::route::caller_of;
+use crate::mcp::sql::time_of;
 use crate::mcp::tasks::rfc3339_ms;
-use crate::mcp::tasks_sql::time_of;
 use crate::orm::store::{SqlValue, StoreClient, StoreTx};
 use crate::orm::{FieldCell, FieldKeys};
 use crate::page::{refused_cursor, Page, PageRequest};
 use crate::queue::QueueDefinition;
-use crate::sql_text::postgres_placeholders;
+use crate::sql_text::{postgres_placeholders, quote_identifier as quote};
 use crate::tenancy::TenantContext;
 use crate::uuid62::{parse_uuid, uuid_to_base62};
 use crate::BoxError;

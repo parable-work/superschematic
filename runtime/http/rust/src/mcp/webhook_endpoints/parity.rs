@@ -32,7 +32,7 @@ use crate::mcp::events_sql::{
     LogRow, McpEventLogTable, McpEventSubscriptionTable, McpWebhookEndpointColumns, SqlEventSet,
 };
 use crate::mcp::route::caller_of;
-use crate::mcp::tasks_sql::time_of;
+use crate::mcp::sql::time_of;
 use crate::orm::notify::RecipientRef;
 use crate::orm::store::{SqlValue, StoreClient, StoreTx};
 use crate::orm::{FieldCell, FieldKeyring};

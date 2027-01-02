@@ -39,9 +39,8 @@ use super::events::{
     event_row_id, EventDefinition, EventOccurrence, EventSubscriber, WebhookBody,
     EVENT_DELIVERY_WEBHOOK,
 };
-use super::events_sql::{
-    current_tenant_id, EventSubjectAuthorizer, LogRow, SqlEventSet, Statements,
-};
+use super::events_sql::{EventSubjectAuthorizer, LogRow, SqlEventSet, Statements};
+use super::sql::{current_tenant_id, one, scoped, set_tenant, text, Dialect};
 use super::tasks::rfc3339_ms;
 use super::tasks_sql::narrow_task_permissions;
 use crate::orm::notify::{Notifier, RecipientRef, RoutedEvent, RoutedEvents, RoutedHost};
@@ -565,50 +564,39 @@ fn recipient_of(subscriber: &EventSubscriber) -> Option<RecipientRef> {
 /// Sets the transaction's tenant for row-level security to `tenant`, on
 /// Postgres: the value it held before, which [`leave_tenant`] sets again;
 /// `None` when there is nothing to set again.
-#[cfg_attr(not(feature = "postgres"), allow(clippy::unused_async))]
 async fn enter_tenant(
     db: Db<'_, PoolTransaction<'_>>,
     tenant: Option<&str>,
 ) -> Result<Option<String>, BoxError> {
-    #[cfg(feature = "postgres")]
-    if let (Some(client), Some(tenant)) = (db.postgres_client(), tenant) {
-        use crate::postgres::deadpool_postgres::GenericClient as _;
-        let failed = |err: tokio_postgres::Error| format!("mcp: set the event's tenant: {err}");
-        let previous: Option<String> = client
-            .query_one("SELECT current_setting('app.tenant_id', true)", &[])
-            .await
-            .map_err(failed)?
-            .get(0);
-        super::events_sql::pg::set_tenant(client, Some(tenant))
-            .await
-            .map_err(failed)?;
-        return Ok(Some(previous.unwrap_or_default()));
+    if db.is_sqlite() || tenant.is_none() {
+        return Ok(None);
     }
-    let _ = (db, tenant);
-    Ok(None)
+    let failed = |err| format!("mcp: set the event's tenant: {err}");
+    let previous = db
+        .query(
+            "SELECT current_setting('app.tenant_id', true)",
+            &[],
+            |row| row.get::<Option<String>>(0),
+        )
+        .await
+        .and_then(one)
+        .map_err(failed)?;
+    set_tenant(db, tenant).await.map_err(failed)?;
+    Ok(Some(previous.unwrap_or_default()))
 }
 
 /// Sets the transaction's tenant back to what [`enter_tenant`] found.
-#[cfg_attr(not(feature = "postgres"), allow(clippy::unused_async))]
 async fn leave_tenant(
     db: Db<'_, PoolTransaction<'_>>,
     previous: Option<String>,
 ) -> Result<(), BoxError> {
-    #[cfg(feature = "postgres")]
-    if let (Some(client), Some(previous)) = (db.postgres_client(), previous.as_deref()) {
-        use crate::postgres::deadpool_postgres::GenericClient as _;
-        client
-            .execute("SELECT set_config('app.tenant_id', $1, true)", &[&previous])
-            .await
-            .map_err(|err| format!("mcp: set the route's tenant again: {err}"))?;
-        return Ok(());
-    }
-    let _ = (db, previous);
-    Ok(())
+    set_tenant(db, previous.as_deref())
+        .await
+        .map_err(|err| format!("mcp: set the route's tenant again: {err}").into())
 }
 
-/// Appends `row` to the log through `db`, in its transaction, `tenant`'s
-/// on a tenant's log.
+/// Appends `row` in the route's own transaction. Its rollback must also
+/// remove the occurrence and any delivery enqueued for it.
 async fn append_on(
     db: Db<'_, PoolTransaction<'_>>,
     sql: &Statements,
@@ -616,22 +604,9 @@ async fn append_on(
     append: &super::events_sql::Append,
     tenant: Option<&str>,
 ) -> Result<(u64, bool), BoxError> {
-    #[cfg(feature = "postgres")]
-    if let Some(client) = db.postgres_client() {
-        return super::events_sql::pg::append_in(client, sql, row, append, tenant)
-            .await
-            .map_err(|err| format!("mcp: append to the event log: {err}").into());
-    }
-    #[cfg(feature = "sqlite")]
-    if let Some(appended) = db.sqlite_write(|connection| {
-        super::events_sql::lite::append_in(connection, sql, row, append, tenant)
-    }) {
-        return appended.map_err(|super::events_sql::lite::Failed(err)| {
-            format!("mcp: append to the event log: {err}").into()
-        });
-    }
-    let _ = (db, sql, row, append, tenant);
-    Err("mcp: the event log has no database".into())
+    super::events_sql::append_in(db, sql, row, append, tenant)
+        .await
+        .map_err(|err| format!("mcp: append to the event log: {err}").into())
 }
 
 /// The live subscriptions to `name` at `now_ms` through `db`, `tenant`'s on
@@ -653,44 +628,15 @@ async fn live_subscriptions(
         );
     }
     let tenant = sql.subscription_tenant.and(tenant);
-    #[cfg(feature = "postgres")]
-    if let Some(client) = db.postgres_client() {
-        use crate::postgres::deadpool_postgres::GenericClient as _;
-        let now = super::events_sql::pg::ms(now_ms);
-        let rows = client
-            .query(
-                live,
-                &super::events_sql::pg::with_tenant(vec![&name, &now], &tenant),
-            )
-            .await
-            .map_err(|err| format!("mcp: read the webhook subscriptions: {err}"))?;
-        return Ok(rows
-            .iter()
-            .map(|row| (row.get(0), row.get(1), row.get(2)))
-            .collect());
-    }
-    #[cfg(feature = "sqlite")]
-    if let Some(rows) = db.sqlite_write(|connection| {
-        let mut statement = connection
-            .prepare(live)
-            .map_err(|err| super::events_sql::lite::Failed(err.to_string()))?;
-        let now = rfc3339_ms(now_ms);
-        let params = super::events_sql::lite::with_tenant(vec![&name, &now], &tenant);
-        let found = statement
-            .query_map(rusqlite::params_from_iter(params), |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .map_err(|err| super::events_sql::lite::Failed(err.to_string()))?;
-        found
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| super::events_sql::lite::Failed(err.to_string()))
-    }) {
-        return rows.map_err(|super::events_sql::lite::Failed(err)| {
-            format!("mcp: read the webhook subscriptions: {err}").into()
-        });
-    }
-    let _ = (db, name, now_ms, live, tenant);
-    Err("mcp: the webhook subscriptions have no database".into())
+    let d = Dialect {
+        postgres: !db.is_sqlite(),
+    };
+    let params = scoped(vec![text(name), d.time(now_ms)], tenant);
+    db.query(live, &params, |row| {
+        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    })
+    .await
+    .map_err(|err| format!("mcp: read the webhook subscriptions: {err}").into())
 }
 
 /// The subject check of an event set whose occurrences the notifier
@@ -876,10 +822,35 @@ mod tenant_tests {
         let sql = set.statements();
         let now = set.now_ms();
         let append = set.append_of("item.changed", now);
+        // A route retry sees the same upstream event ID. Its first
+        // transaction may be rolled back even after a successful append.
+        let retry = row("item.changed");
+        {
+            let tx = client.transaction().await.unwrap();
+            enter_tenant(tx.db(), Some(A)).await.unwrap();
+            assert_eq!(
+                append_on(tx.db(), &sql, &retry, &append, Some(A))
+                    .await
+                    .unwrap(),
+                (1, true)
+            );
+            assert_eq!(
+                append_on(tx.db(), &sql, &retry, &append, Some(A))
+                    .await
+                    .unwrap(),
+                (1, false)
+            );
+            // Drop the route transaction without committing the occurrence.
+        }
         let tx = client.transaction().await.unwrap();
         for (tenant, seq, subscription) in [(A, 1, &at_a), (B, 1, &at_b), (A, 2, &at_a)] {
             let previous = enter_tenant(tx.db(), Some(tenant)).await.unwrap();
-            let appended = append_on(tx.db(), &sql, &row("item.changed"), &append, Some(tenant))
+            let occurrence = if tenant == A && seq == 1 {
+                retry.clone()
+            } else {
+                row("item.changed")
+            };
+            let appended = append_on(tx.db(), &sql, &occurrence, &append, Some(tenant))
                 .await
                 .unwrap();
             assert_eq!(appended, (seq, true), "{tenant}'s seq");

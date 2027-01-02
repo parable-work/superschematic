@@ -252,8 +252,8 @@ fn say(answer: &mut Value, added: &[String], unread: &[&String]) {
 mod sqlite {
     use super::*;
     use crate::orm::run::finish;
-    use crate::orm::sqlite::rusqlite::{params_from_iter, Connection};
-    use crate::orm::sqlite::{failure, Repositories};
+    use crate::orm::sqlite::rusqlite::Connection;
+    use crate::orm::sqlite::Repositories;
     use crate::orm::{FindOptions, Values};
     use crate::share::people::{reader_with, standing_of, team_question, SystemRows};
 
@@ -296,16 +296,7 @@ mod sqlite {
         let Some((sql, values)) = mentioned_sql(true, definition, tenant, table, key)? else {
             return Ok(Vec::new());
         };
-        let failed = |err| failure("read the people a row mentions", &err);
-        let values = values.into_iter().filter_map(|value| match value {
-            SqlValue::Text(text) => text,
-            SqlValue::Int(_) => None,
-        });
-        let mut statement = connection.prepare_cached(&sql).map_err(failed)?;
-        let rows = statement
-            .query_map(params_from_iter(values), |row| row.get(0))
-            .map_err(failed)?;
-        rows.collect::<Result<_, _>>().map_err(failed)
+        crate::orm::store::sqlite_query(connection, &sql, &values, |row| row.get(0))
     }
 
     fn person_reads(

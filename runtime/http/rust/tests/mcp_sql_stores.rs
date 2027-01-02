@@ -1508,6 +1508,78 @@ async fn with_hub(set: SqlEventSet, _db: &Db) -> SqlEventSet {
     set
 }
 
+/// If the work queue refuses a message after the task write, neither a
+/// start nor a cancellation may leave the corresponding task change behind.
+async fn refused_work_rolls_back(db: &Db) {
+    let request = || create_request("user:lee", "export", json!({}), Some("retry"));
+    let tasks = db.tasks();
+    let scoped = tasks.clone().with_work_queue(tenant_work_queue());
+    // This request deliberately has no tenant for the scoped work queue.
+    let error = scoped.create(request()).await.unwrap_err();
+    assert_eq!(error.code, -32603);
+    assert!(
+        error.message.contains("tenant context"),
+        "{}",
+        error.message
+    );
+    assert!(db.column("mcp_task", "status", "id").await.is_empty());
+
+    let task = tasks.create(request()).await.unwrap();
+    let error = scoped.cancel("user:lee", &task.task_id).await.unwrap_err();
+    assert_eq!(error.code, -32603);
+    assert!(
+        error.message.contains("tenant context"),
+        "{}",
+        error.message
+    );
+    assert_eq!(
+        tasks.load(&task.task_id).await.unwrap().unwrap().status,
+        TaskStatus::Working
+    );
+    assert!(db
+        .column("mcp_task_work_queue", "action", "id")
+        .await
+        .is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_refused_work_rolls_back() {
+    let db = Db::sqlite("work-rollback");
+    refused_work_rolls_back(&db).await;
+    db.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_tasks_use_savepoints_inside_the_callers_write() {
+    use superschematic_http_runtime::orm::store::StoreClient;
+    let db = Db::sqlite("held");
+    let mut client = match &db {
+        Db::Sqlite { db, .. } => StoreClient::Sqlite(Arc::clone(db)),
+        #[cfg(feature = "postgres")]
+        Db::Postgres(_) => unreachable!(),
+    };
+    let tx = client.transaction().await.unwrap();
+    let tasks = db.tasks().with_work_queue(work_queue());
+    let task = tasks
+        .create(create_request("user:lee", "export", json!({}), None))
+        .await
+        .unwrap();
+    let cancelled = tasks.cancel("user:lee", &task.task_id).await.unwrap();
+    assert_eq!(cancelled.status, TaskStatus::Cancelled);
+    assert_eq!(
+        tasks.load(&task.task_id).await.unwrap().unwrap().status,
+        TaskStatus::Cancelled
+    );
+    drop(tx);
+    // Rolling back the outer write undoes both task changes and messages.
+    assert!(tasks.load(&task.task_id).await.unwrap().is_none());
+    assert!(db
+        .column("mcp_task_work_queue", "action", "id")
+        .await
+        .is_empty());
+    db.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sqlite_tasks_parity() {
     let db = Db::sqlite("tasks-parity");
@@ -1916,6 +1988,76 @@ async fn sqlite_tenant_tasks() {
 #[cfg(feature = "postgres")]
 mod postgres {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn postgres_refused_work_rolls_back() {
+        let Some(pg) = pg::PgDb::open().await else {
+            return;
+        };
+        let db = Db::Postgres(pg);
+        refused_work_rolls_back(&db).await;
+        db.close().await;
+    }
+
+    /// One connection must keep the prepared task and event statements.
+    /// Changing IDs, payloads or keys never creates another SQL shape.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn postgres_reuses_the_task_and_event_statements() {
+        let Some(pg) = pg::PgDb::open().await else {
+            return;
+        };
+        pg.pool.resize(1);
+        let tasks = SqlTaskSet::postgres(pg.pool.clone(), &McpTaskTable::DEFAULT);
+        let events = SqlEventSet::postgres(pg.pool.clone(), &McpEventLogTable::DEFAULT, Vec::new());
+        let mut previous = None;
+        for key in ["one", "two"] {
+            let task = tasks
+                .create(create_request(
+                    "user:lee",
+                    "export",
+                    json!({"key":key}),
+                    Some(key),
+                ))
+                .await
+                .unwrap();
+            tasks.load(&task.task_id).await.unwrap().unwrap();
+            tasks.set_progress(&task.task_id, key).await.unwrap();
+            let mut event = EventPublish::new("item.changed", json!({"key":key}));
+            event.event_id = Some(uuid::Uuid::new_v4().to_string());
+            let first = events.publish(event.clone()).await.unwrap();
+            assert_eq!(events.publish(event).await.unwrap().cursor, first.cursor);
+
+            let client = pg.pool.get().await.unwrap();
+            let rows = client.query(
+                "SELECT name, statement FROM pg_prepared_statements WHERE statement NOT LIKE '%pg_prepared_statements%' AND (statement LIKE '%mcp_task%' OR statement LIKE '%mcp_event_log%') ORDER BY name",
+                &[],
+            ).await.unwrap();
+            let statements: Vec<(String, String)> = rows
+                .into_iter()
+                .map(|row| (row.get(0), row.get(1)))
+                .collect();
+            for (kind, table) in [
+                ("INSERT", "mcp_task"),
+                ("UPDATE", "mcp_task"),
+                ("SELECT", "mcp_task"),
+                ("INSERT", "mcp_event_log"),
+                ("SELECT", "mcp_event_log"),
+                ("DELETE", "mcp_event_log"),
+            ] {
+                assert!(
+                    statements
+                        .iter()
+                        .any(|(_, sql)| sql.starts_with(kind) && sql.contains(table)),
+                    "missing cached {kind} on {table}: {statements:?}"
+                );
+            }
+            if let Some(prior) = previous {
+                assert_eq!(statements, prior);
+            }
+            previous = Some(statements);
+        }
+        pg.close().await;
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn postgres_tenant_events() {

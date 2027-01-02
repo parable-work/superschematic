@@ -298,3 +298,50 @@ async fn a_text_key_is_matched_as_it_is() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn restriction_plans_never_cache_decisions() {
+    for held in [false, true] {
+        on(tenancy::SCHEMA, held, |store| async move {
+            // Exercise pooled statement reuse with an indexed tenant key.
+            store.execute("CREATE INDEX restriction_lookup ON moderation_restriction (tenant_id, principal_id)").await;
+            store.served_rows("SET plan_cache_mode = force_generic_plan; SET enable_seqscan = off").await;
+            tenancy::restriction_plans_never_cache_decisions(store.clone()).await;
+            let client = store.served.get().await.unwrap();
+            // Only the layout and one restriction statement per connection.
+            assert_eq!(client.statement_cache.size(), 2);
+            let row = client.query_one(
+                "SELECT NULLIF(current_setting('app.tenant_id', true), '')", &[]
+            ).await.unwrap();
+            assert_eq!(row.get::<_, Option<String>>(0), None);
+        }).await;
+    }
+}
+
+#[tokio::test]
+async fn repeated_checks_reuse_the_plan_but_execute_the_read() {
+    on(SCHEMA, false, |store| async move {
+        let (_, [_, reader]) = store.service(Options::default());
+        for subjects in [
+            vec!["ada".to_owned()],
+            vec!["bea".to_owned(), "ada".to_owned()],
+        ] {
+            assert!(reader
+                .active_restriction(&subjects, "", std::time::SystemTime::now())
+                .await
+                .unwrap()
+                .is_none());
+        }
+        // One service connection, with two reads on a single prepared
+        // statement and just one execution of the column lookup.
+        let plans = store
+            .served_rows(
+                "SELECT (generic_plans + custom_plans)::text FROM pg_prepared_statements \
+             WHERE statement LIKE '%FROM pg_attribute%' OR statement LIKE '%revoked_at IS NULL%' \
+             ORDER BY generic_plans + custom_plans",
+            )
+            .await;
+        assert_eq!(plans, [[Some("1".to_owned())], [Some("2".to_owned())]]);
+    })
+    .await;
+}

@@ -168,6 +168,27 @@ fn detached_workspace() -> RootConfig {
 }
 
 #[tokio::test]
+async fn fence_reads_reuse_statements_across_roots() {
+    let Some(fixture) = Fixture::new().await else {
+        return;
+    };
+    let mut root = fixture.root();
+    let before = fixture.pool.get().await.unwrap().statement_cache.size();
+    assert!(!fixture.store.is_root_fenced(&root).await.unwrap());
+    let prepared = fixture.pool.get().await.unwrap().statement_cache.size();
+    // One transaction-local setting and one fence lookup. A new root is
+    // another bind on the same physical connection, with fresh results.
+    assert_eq!(prepared, before + 2);
+    root.root_id = id();
+    assert!(!fixture.store.is_root_fenced(&root).await.unwrap());
+    assert_eq!(
+        fixture.pool.get().await.unwrap().statement_cache.size(),
+        prepared
+    );
+    fixture.close().await;
+}
+
+#[tokio::test]
 async fn the_postgres_store_leases_fences_and_purges() {
     let Some(fixture) = Fixture::new().await else {
         return;

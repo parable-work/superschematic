@@ -16,7 +16,6 @@ use async_trait::async_trait;
 use http::request::Parts;
 use http::Method;
 use rusqlite::Connection;
-use serde_json::Value;
 
 use super::shared::{
     active_filter, admit_grant, ended_by_row, ended_refusal, ends_by_state, grant_principal,
@@ -32,21 +31,7 @@ use crate::orm::{Definition, Error, FindOptions, Values, ACCESS_LOG, ACCESS_ROLE
 use crate::tenancy::{current_tenant, tenant_of, TenantContext};
 use crate::ApiError;
 
-/// Makes a grant (D156) and its token, which only the holder is given, as
-/// the Postgres `issue_grant` does: `grant_` and 43 characters of
-/// base64url, stored as the SHA-256 of the whole text. It writes through
-/// `repositories` as they are, in their connection's transaction.
-pub fn issue_grant(
-    repositories: &Repositories<'_>,
-    input: &IssueGrant,
-) -> Result<IssuedGrant, Error> {
-    let definition = repositories.definition();
-    let grants = repositories.table(grants_of(definition)?)?;
-    let token = new_token()?;
-    let now = repositories.session().now.unwrap_or_else(SystemTime::now);
-    let grant = grants.create_one(&grant_row(input, &token, now))?;
-    Ok(IssuedGrant { grant, token })
-}
+grant_operations!([] [] Repositories<'_>, []);
 
 /// Revokes the grant whose key is `id` at `at`, as the system actor: the
 /// next call its token makes is refused.
@@ -58,21 +43,6 @@ pub fn revoke_grant(
 ) -> Result<(), Error> {
     let system = Repositories::new(connection, definition)?.as_system();
     revoke_grant_as(&system, id, at)
-}
-
-/// Revokes the grant through `system`, the system's repositories, in the
-/// tenant they are kept to.
-pub(crate) fn revoke_grant_as(
-    system: &Repositories<'_>,
-    id: &str,
-    at: SystemTime,
-) -> Result<(), Error> {
-    system.table(grants_of(system.definition())?)?.update_one(
-        &Value::String(id.to_owned()),
-        &revoked_at(at),
-        &Default::default(),
-    )?;
-    Ok(())
 }
 
 /// Why `grant` is not active at `now`, or none when it is (D156): it was
@@ -89,31 +59,6 @@ pub fn grant_ended(
     grant_ended_as(&system, grant, now)
 }
 
-/// Why `grant` is not active, its target counted through `system`, the
-/// system's repositories, in the tenant they are kept to: a tenant's target
-/// is gone to repositories in no tenant.
-pub(crate) fn grant_ended_as(
-    system: &Repositories<'_>,
-    grant: &Values,
-    now: SystemTime,
-) -> Result<Option<&'static str>, Error> {
-    if let Some(ended) = ended_by_row(grant, now) {
-        return Ok(Some(ended));
-    }
-    let Some(ends) = ends_by_state(grant) else {
-        return Ok(None);
-    };
-    let Ok(target) = system.definition().table(&ends.target_type) else {
-        return Ok(Some("target gone"));
-    };
-    let rows = system.table(&target.name)?;
-    match rows.count(Some(&target_filter(&target.key, &ends, false))) {
-        Ok(0) | Err(Error::NoTenant(_)) => return Ok(Some("target gone")),
-        counted => counted?,
-    };
-    Ok((rows.count(Some(&target_filter(&target.key, &ends, true)))? > 0).then_some("target ended"))
-}
-
 /// The read of the active grants (D156): each grant that has started, has
 /// not ended by its date or its target's state, and was not revoked, of a
 /// holder, of a target, or every one, read as the system actor.
@@ -124,24 +69,6 @@ pub fn active_grants(
 ) -> Result<Vec<Values>, Error> {
     let system = Repositories::new(connection, definition)?.as_system();
     active_grants_as(&system, filter)
-}
-
-/// The active grants `filter` reads through `system`, the system's
-/// repositories, in the tenant they are kept to (#923).
-pub(crate) fn active_grants_as(
-    system: &Repositories<'_>,
-    filter: &ActiveGrantsFilter,
-) -> Result<Vec<Values>, Error> {
-    let grants = system.table(grants_of(system.definition())?)?;
-    let now = filter.now.unwrap_or_else(SystemTime::now);
-    let (wanted, options) = active_filter(filter, now);
-    let mut active = Vec::new();
-    for row in grants.find_many(Some(&wanted), &options)?.rows {
-        if grant_ended_as(system, &row, now)?.is_none() {
-            active.push(row);
-        }
-    }
-    Ok(active)
 }
 
 /// The principal the grant whose token is `token` establishes at `now`,
@@ -155,87 +82,6 @@ pub fn authenticate_grant(
 ) -> Result<Principal, ApiError> {
     let system = Repositories::new(connection, definition)?.as_system();
     authenticate_grant_as(&system, token, now, false)
-}
-
-/// [`authenticate_grant`] through `system`, the system's repositories, in
-/// the tenant they are kept to, taking an agent run's token too when
-/// `runs`: the agent dispatcher's (D158, #618), which narrows the run's
-/// permissions and paths and holds its calls to its autonomy. A tenant's
-/// grant is unknown to repositories in no tenant.
-fn authenticate_grant_as(
-    system: &Repositories<'_>,
-    token: &str,
-    now: SystemTime,
-    runs: bool,
-) -> Result<Principal, ApiError> {
-    let mut seam = crate::conformance::arm_seam("grant_check");
-    let definition = system.definition();
-    let found = match system
-        .table(grants_of(definition)?)?
-        .find_one(Some(&token_filter(token)), &FindOptions::default())
-    {
-        Err(Error::NoTenant(_)) => None,
-        found => found?,
-    };
-    let Some(grant) = found else {
-        seam.record(crate::conformance::TraceAction::GrantCheck {
-            grant_id: crate::conformance::hash_label(token),
-            holder_label: crate::conformance::ACTOR_KIND_ANONYMOUS.to_owned(),
-            active_at_check: false,
-            target_ok: false,
-            verdict: crate::conformance::VERDICT_DENY.to_owned(),
-        });
-        return Err(ApiError::unauthorized("Authentication required"));
-    };
-    let grant_id = grant
-        .get("id")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned)
-        .unwrap_or_else(|| crate::conformance::hash_label(token));
-    let holder_label = grant
-        .get("holder")
-        .and_then(|v| v.as_str())
-        .map(crate::conformance::hash_label)
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| crate::conformance::ACTOR_KIND_ANONYMOUS.to_owned());
-    let target_type = match admit_grant(&grant, runs) {
-        Ok(tt) => tt,
-        Err(err) => {
-            seam.record(crate::conformance::TraceAction::GrantCheck {
-                grant_id,
-                holder_label,
-                active_at_check: true,
-                target_ok: false,
-                verdict: crate::conformance::VERDICT_DENY.to_owned(),
-            });
-            return Err(err);
-        }
-    };
-    if let Some(ended) = grant_ended_as(system, &grant, now)? {
-        seam.record(crate::conformance::TraceAction::GrantCheck {
-            grant_id,
-            holder_label,
-            active_at_check: false,
-            target_ok: true,
-            verdict: crate::conformance::VERDICT_DENY.to_owned(),
-        });
-        return Err(ended_refusal(ended));
-    }
-    let roles = definition
-        .access_table(ACCESS_ROLES)
-        .map(|table| table.name.clone())
-        .unwrap_or_default();
-    let role = system
-        .table(&roles)?
-        .find_one(Some(&role_filter(&grant)), &FindOptions::default())?;
-    seam.record(crate::conformance::TraceAction::GrantCheck {
-        grant_id,
-        holder_label,
-        active_at_check: true,
-        target_ok: true,
-        verdict: crate::conformance::VERDICT_ALLOW.to_owned(),
-    });
-    Ok(grant_principal(&grant, role.as_ref(), target_type))
 }
 
 /// The router's [`Authenticator`] for grants on a SQLite file (D156), the

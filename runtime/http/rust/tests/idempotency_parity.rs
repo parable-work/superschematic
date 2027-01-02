@@ -305,6 +305,18 @@ async fn a_tenants_keys(store: Arc<dyn Store>, rows: impl Fn() -> Vec<String>) {
         .unwrap();
     assert_eq!(rows(), vec![format!("{ALPHA}:done")]);
     assert!(store.begin(&attempt(at)).await.is_err(), "no tenant");
+    assert!(
+        store.peek(&attempt(at)).await.is_err(),
+        "peek without tenant"
+    );
+    assert!(
+        store.finish("same-lookup", at, 500, "no").await.is_err(),
+        "finish without tenant"
+    );
+    assert!(
+        store.abandon("same-lookup", at).await.is_err(),
+        "abandon without tenant"
+    );
     scope_tenant(beta(), store.begin(&attempt(at + 3)))
         .await
         .unwrap();
@@ -424,4 +436,131 @@ async fn the_postgres_store_keeps_a_tenants_keys_apart() {
         .batch_execute(&format!("DROP TABLE \"{table}\""))
         .await
         .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn pooled_statements_are_reused_without_leaking_the_tenant_or_bypass() {
+    use superschematic_http_runtime::idempotency::{Peek, PostgresStore};
+    use superschematic_http_runtime::postgres::{connect_with, ConnectOptions};
+    use superschematic_http_runtime::stackconfig::Database;
+    use superschematic_http_runtime::tenancy::{scope_tenant, TenantContext};
+
+    const URL_ENV: &str = "SUPERSCHEMATIC_POSTGRES_TEST_DATABASE_URL";
+    let Some(url) = std::env::var(URL_ENV).ok().filter(|s| !s.is_empty()) else {
+        eprintln!("skipped: {URL_ENV} is unset");
+        return;
+    };
+    let pool = connect_with(
+        &Database::Url(url),
+        ConnectOptions::default().with_max_size(1),
+    )
+    .unwrap();
+    let ddl = tenant_ddl(NAMES.table, "UUID", "DOUBLE PRECISION").replacen(
+        "CREATE TABLE",
+        "CREATE TEMP TABLE",
+        1,
+    );
+    let conn = pool.get().await.unwrap();
+    conn.batch_execute(&ddl).await.unwrap();
+    // Even superusers exempt from row-level security have to set the
+    // tenant for writes. Only the sweep may bypass it.
+    conn.batch_execute(
+        r#"
+        ALTER TABLE idempotency_key ADD CHECK
+          (tenant_id::text = coalesce(current_setting('app.tenant_id', true), ''));
+        CREATE FUNCTION pg_temp.check_sweep() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          IF current_setting('app.tenant_bypass', true) IS DISTINCT FROM 'on' THEN
+            RAISE EXCEPTION 'missing bypass';
+          END IF;
+          RETURN OLD;
+        END $$;
+        CREATE TRIGGER check_sweep BEFORE DELETE ON idempotency_key
+          FOR EACH ROW EXECUTE FUNCTION pg_temp.check_sweep();
+    "#,
+    )
+    .await
+    .unwrap();
+    drop(conn);
+    let names = Table {
+        tenant: Some("tenant_id"),
+        ..NAMES
+    };
+    let store = PostgresStore::new(pool.clone(), &names);
+    let attempt = Attempt {
+        lookup: "lookup".into(),
+        request_hash: "hash".into(),
+        now: 42,
+        expires_at: 100,
+        ..Default::default()
+    };
+    let mut initial = None;
+    for tenant in [
+        "00000000-0000-4000-8000-0000000000a1",
+        "00000000-0000-4000-8000-0000000000b2",
+    ] {
+        scope_tenant(TenantContext::for_test(tenant, None), async {
+            assert_eq!(store.begin(&attempt).await.unwrap(), Begin::Started);
+            store.finish("lookup", 42, 201, "response").await.unwrap();
+            assert_eq!(
+                store.peek(&attempt).await.unwrap(),
+                Peek::Replay {
+                    status: 201,
+                    body: "response".into()
+                }
+            );
+        })
+        .await;
+        assert_eq!(store.sweep(100, 10).await.unwrap(), 1);
+        let conn = pool.get().await.unwrap();
+        // Tenant, bypass, insert, finish, select and sweep. Repeating
+        // with a different tenant must reuse exactly these statements.
+        let prepared = conn.statement_cache.size();
+        assert!(prepared >= 6);
+        assert_eq!(*initial.get_or_insert(prepared), prepared);
+        let settings = conn.query_one(
+            "SELECT nullif(current_setting('app.tenant_id', true), ''), nullif(current_setting('app.tenant_bypass', true), '')", &[]
+        ).await.unwrap();
+        assert_eq!(settings.get::<_, Option<String>>(0), None);
+        assert_eq!(settings.get::<_, Option<String>>(1), None);
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_peek_does_not_take_the_writer() {
+    use superschematic_http_runtime::idempotency::{Peek, SqliteStore};
+    use superschematic_http_runtime::orm::sqlite::{rusqlite, Database};
+
+    let dir = std::env::temp_dir().join(format!(
+        "idempotency-peek-{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("keys.db");
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&ddl(NAMES.table, "REAL"))
+        .unwrap();
+    let db = Arc::new(Database::open(&path).unwrap());
+    let store = SqliteStore::new(Arc::clone(&db), &NAMES);
+    let attempt = Attempt {
+        lookup: "lookup".into(),
+        now: 42,
+        expires_at: 100,
+        ..Default::default()
+    };
+    assert_eq!(store.begin(&attempt).await.unwrap(), Begin::Started);
+    let held = db.begin_async().await.unwrap();
+    let peeked =
+        tokio::time::timeout(std::time::Duration::from_secs(5), store.peek(&attempt)).await;
+    held.commit().unwrap();
+    assert_eq!(
+        peeked.expect("peek waited for the writer").unwrap(),
+        Peek::Running { started_at: 42 }
+    );
+    drop(store);
+    drop(db);
+    std::fs::remove_dir_all(dir).unwrap();
 }
