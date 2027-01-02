@@ -54,8 +54,8 @@ func TestABehaviorFieldLoadsAsAUseOnTheTable(t *testing.T) {
 		"initial": "draft",
 		"transitions": [{"from": "draft", "to": "paid"}, {"from": "paid", "to": "shipped", "permission": "orders.ship"}]
 	}`)}}
-	if !reflect.DeepEqual(order.Behaviors, wantOrder) {
-		t.Fatalf("Order behaviors = %s, want %s", mustJSON(t, order.Behaviors), mustJSON(t, wantOrder))
+	if got, want := mustJSON(t, order.Behaviors), mustJSON(t, wantOrder); got != want {
+		t.Fatalf("Order behaviors = %s, want %s", got, want)
 	}
 	wantShipment := []ir.BehaviorRef{
 		{Name: "Workflow", Field: "status", Config: canonicalConfig(t, `{
@@ -68,8 +68,8 @@ func TestABehaviorFieldLoadsAsAUseOnTheTable(t *testing.T) {
 			"outcomes": {"refunded": "failure"}
 		}`)},
 	}
-	if !reflect.DeepEqual(shipment.Behaviors, wantShipment) {
-		t.Fatalf("Shipment behaviors = %s, want %s", mustJSON(t, shipment.Behaviors), mustJSON(t, wantShipment))
+	if got, want := mustJSON(t, shipment.Behaviors), mustJSON(t, wantShipment); got != want {
+		t.Fatalf("Shipment behaviors = %s, want %s", got, want)
 	}
 	if got, want := fieldNames(order), []string{"id", "title", "placedAt"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("Order fields = %v, want %v: the anchor field is the behavior's to add", got, want)
@@ -220,8 +220,8 @@ export const seen: Seen[] = [];`,
 				t.Fatal(err)
 			}
 			wantUses := []ir.BehaviorRef{{Name: "Workflow", Field: "status", Config: want}}
-			if !reflect.DeepEqual(uses, wantUses) {
-				t.Fatalf("uses = %s\nwant %s", mustJSON(t, uses), mustJSON(t, wantUses))
+			if got, want := mustJSON(t, uses), mustJSON(t, wantUses); got != want {
+				t.Fatalf("uses = %s\nwant %s", got, want)
 			}
 		})
 	}

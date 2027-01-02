@@ -1,24 +1,19 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
 
 // Check the relationships that the individual item schemas cannot express.
 func (checks *behaviorChecks) checkChecklistConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
-	var config struct {
-		Status   *string
-		Items    map[string]struct{ ResetOn []string }
-		Gates    map[string][]string
-		FrozenIn []string
-	}
-	if json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Checklist](ref)
+	if !read {
 		return
 	}
 	fail := func(format string, args ...any) {
@@ -66,21 +61,17 @@ func (checks *behaviorChecks) checkChecklistConfig(td *ir.TypeDef, ref ir.Behavi
 // A reviewer and its sources must share a database. Only an empty Evidence
 // configuration on a source table gives its rows an incarnation identifier.
 func checkEvidenceConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var config struct {
-		Status               *string
-		Schemas, GatedStates []string
-		ReviewPermission     string
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Evidence](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
-	if config.Schemas == nil && config.GatedStates == nil && config.ReviewPermission == "" && config.Status == nil {
+	if config.Schemas == nil && config.GatedStates == nil && behaviorconfig.OrZero(config.ReviewPermission) == "" && config.Status == nil {
 		return
 	}
 	fail := func(format string, args ...any) {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, fmt.Sprintf(format, args...))
 	}
-	if len(config.Schemas) == 0 || len(config.GatedStates) == 0 || config.ReviewPermission == "" {
+	if len(config.Schemas) == 0 || len(config.GatedStates) == 0 || behaviorconfig.OrZero(config.ReviewPermission) == "" {
 		fail("a review needs schemas, gatedStates and reviewPermission together")
 		return
 	}
@@ -112,6 +103,6 @@ func isEvidenceSource(ref ir.BehaviorRef) bool {
 	if ref.Name != "Evidence" || ref.UseID() != "Evidence" {
 		return false
 	}
-	var source map[string]json.RawMessage
-	return len(ref.Config) == 0 || (json.Unmarshal(ref.Config, &source) == nil && len(source) == 0)
+	source := behaviorconfig.Object(ref)
+	return len(ref.Config) == 0 || source != nil && len(source) == 0
 }

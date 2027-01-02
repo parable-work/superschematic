@@ -87,6 +87,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -895,9 +896,9 @@ func OfTables(schema *ir.Schema, reg *registry.Registry, models []sqlutil.TableM
 	// holds it to, so it is in the layout already.
 	for _, td := range sqlutil.TableTypes(schema) {
 		for _, ref := range td.TableBehaviors() {
-			reads := registry.BehaviorReads(ref.Name, ref.Config)
+			reads := registry.BehaviorReadsFor(ref)
 			if ref.Name == "Derived" || ref.Name == "Formulas" {
-				reads = append(reads, derivedReadTables(schema, td, ref.Config)...)
+				reads = append(reads, derivedReadTables(schema, td, ref)...)
 			}
 
 			for _, name := range reads {
@@ -964,23 +965,7 @@ func tenantTablesOf(schema *ir.Schema) []string {
 // Formulas' sets, in deterministic order, so BehaviorReads exposes them as
 // read-only tables in the layout when they compose no behaviors of their
 // own (D73, #650).
-func derivedReadTables(schema *ir.Schema, td *ir.TypeDef, raw json.RawMessage) []string {
-	if len(raw) == 0 {
-		return nil
-	}
-	var config struct {
-		Fields map[string]struct {
-			From []string `json:"from"`
-		} `json:"fields"`
-		Sets map[string]struct {
-			Schema string                       `json:"schema"`
-			Where  map[string]json.RawMessage   `json:"where"`
-			Or     []map[string]json.RawMessage `json:"or"`
-		} `json:"sets"`
-	}
-	if json.Unmarshal(raw, &config) != nil || len(config.Fields) == 0 {
-		return nil
-	}
+func derivedReadTables(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef) []string {
 	var out []string
 	follow := func(from *ir.TypeDef, input string) {
 		if !strings.Contains(input, ".") {
@@ -1008,6 +993,22 @@ func derivedReadTables(schema *ir.Schema, td *ir.TypeDef, raw json.RawMessage) [
 			cur = schema.Types[target]
 		}
 	}
+	if ref.Name == "Derived" {
+		config, ok := behaviorconfig.Read[behaviorconfig.Derived](ref)
+		if !ok {
+			return nil
+		}
+		for _, name := range slices.Sorted(maps.Keys(config.Fields)) {
+			for _, input := range config.Fields[name].From {
+				follow(td, input)
+			}
+		}
+		return out
+	}
+	config, ok := behaviorconfig.Read[behaviorconfig.Formulas](ref)
+	if !ok || len(config.Fields) == 0 {
+		return nil
+	}
 	for _, name := range slices.Sorted(maps.Keys(config.Fields)) {
 		for _, input := range config.Fields[name].From {
 			follow(td, input)
@@ -1032,14 +1033,8 @@ func attachRequirementValidators(schema *ir.Schema, layout *Layout) {
 			if ref.Name != "Approvals" || len(ref.Config) == 0 {
 				continue
 			}
-			var cfg struct {
-				Gates map[string]struct {
-					RequirementsFrom *struct {
-						Schema string `json:"schema"`
-					} `json:"requirementsFrom"`
-				} `json:"gates"`
-			}
-			if json.Unmarshal(ref.Config, &cfg) != nil {
+			cfg, read := behaviorconfig.Read[behaviorconfig.Approvals](ref)
+			if !read {
 				continue
 			}
 			for _, gate := range cfg.Gates {
@@ -1065,7 +1060,7 @@ func attachRequirementValidators(schema *ir.Schema, layout *Layout) {
 func attachHeardBy(schema *ir.Schema, layout *Layout, reg *registry.Registry) {
 	for _, td := range sqlutil.TableTypes(schema) {
 		for _, ref := range td.TableBehaviors() {
-			for _, name := range reg.BehaviorHears(td.Name, ref.Name, ref.Config) {
+			for _, name := range reg.BehaviorHearsFor(td.Name, ref) {
 				heard := layout.Types[name]
 				if heard == nil || layout.Types[td.Name] == nil || slices.Contains(heard.Spec.HeardBy, td.Name) {
 					continue
@@ -1088,7 +1083,7 @@ func attachUpdatedAt(schema *ir.Schema, layout *Layout, tables tableModels, reg 
 		var written []string
 		for _, ref := range td.TableBehaviors() {
 			if ref.Name == "Reactions" {
-				written = append(written, reactionsWritten(schema, td, ref.Config)...)
+				written = append(written, reactionsWritten(schema, td, ref)...)
 			}
 			if calledOn(reg, ref.Name) {
 				written = append(written, td.Name)
@@ -1151,22 +1146,9 @@ func calledOn(reg *registry.Registry, name string) bool {
 // then.each names, and td when an allTerminal or anyTerminal rule moves or
 // sets td's row on a linking row's write. None for a config that does not
 // read; the build holds the names to the schema.
-func reactionsWritten(schema *ir.Schema, td *ir.TypeDef, config json.RawMessage) []string {
-	var parsed struct {
-		Rules []struct {
-			When struct {
-				AllTerminal json.RawMessage `json:"allTerminal"`
-				AnyTerminal json.RawMessage `json:"anyTerminal"`
-			} `json:"when"`
-			Then struct {
-				Link *string `json:"link"`
-				Each *struct {
-					Schema string `json:"schema"`
-				} `json:"each"`
-			} `json:"then"`
-		} `json:"rules"`
-	}
-	if len(config) == 0 || json.Unmarshal(config, &parsed) != nil {
+func reactionsWritten(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef) []string {
+	parsed, ok := behaviorconfig.Read[behaviorconfig.Reactions](ref)
+	if !ok {
 		return nil
 	}
 	var out []string
@@ -1391,7 +1373,7 @@ func tableOf(schema *ir.Schema, td *ir.TypeDef, tables tableModels, reg *registr
 			}
 			use.Tables = append(use.Tables, sub)
 		}
-		armsDeadlines = armsDeadlines || registry.TableArmsDeadlines(ref.Name, behavior.ArmsDeadlines, ref.Config)
+		armsDeadlines = armsDeadlines || registry.TableArmsDeadlinesFor(ref, behavior.ArmsDeadlines)
 		t.Uses = append(t.Uses, use)
 		spec := UseSpec{Behavior: ref.Name, Anchor: Anchor{Field: ref.Field}}
 		if len(ref.Config) > 0 {
@@ -1602,12 +1584,8 @@ func byOf(ref ir.BehaviorRef) []string {
 // stateRulesBy are the entries the by of the states of ref, a StateRules
 // use, name, sorted; none for a config that does not read.
 func stateRulesBy(ref ir.BehaviorRef) []string {
-	var config struct {
-		States map[string]struct {
-			By []string `json:"by"`
-		} `json:"states"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.StateRules](ref)
+	if len(ref.Config) == 0 || !read {
 		return nil
 	}
 	var out []string
@@ -1621,12 +1599,8 @@ func stateRulesBy(ref ir.BehaviorRef) []string {
 // workflowBy are the entries the by of the transitions of ref, a Workflow
 // use, name, in config order; none for a config that does not read.
 func workflowBy(ref ir.BehaviorRef) []string {
-	var config struct {
-		Transitions []struct {
-			By []string `json:"by"`
-		} `json:"transitions"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Workflow](ref)
+	if len(ref.Config) == 0 || !read {
 		return nil
 	}
 	var out []string
@@ -1646,19 +1620,14 @@ func readsCreatedBy(ref ir.BehaviorRef) bool {
 	case "Workflow", "StateRules":
 		return slices.Contains(byOf(ref), sqlutil.AuditCreatedBy)
 	case "Approvals":
-		var config struct {
-			Gates map[string]struct {
-				ExcludeCreator   *bool           `json:"excludeCreator"`
-				RequirementsFrom json.RawMessage `json:"requirementsFrom"`
-			} `json:"gates"`
-		}
-		if json.Unmarshal(ref.Config, &config) != nil {
+		config, read := behaviorconfig.Read[behaviorconfig.Approvals](ref)
+		if !read {
 			return false
 		}
 		for _, gate := range config.Gates {
 			// A gate that reads its requirements from rows reads the
 			// creator for any row that excludes it (D200).
-			if len(gate.RequirementsFrom) > 0 || gate.ExcludeCreator == nil || *gate.ExcludeCreator {
+			if gate.RequirementsFrom != nil || gate.ExcludeCreator == nil || *gate.ExcludeCreator {
 				return true
 			}
 		}
@@ -1795,14 +1764,14 @@ func FormulaOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.RawMessa
 // writesField reports whether the config of ref, a Derived or a Formulas
 // use, names name among the fields it writes.
 func writesField(ref ir.BehaviorRef, name string) bool {
-	var config struct {
-		Fields map[string]json.RawMessage `json:"fields"`
+	if ref.Name == "Derived" {
+		config, ok := behaviorconfig.Read[behaviorconfig.Derived](ref)
+		_, writes := config.Fields[name]
+		return ok && writes
 	}
-	if json.Unmarshal(ref.Config, &config) != nil {
-		return false
-	}
+	config, ok := behaviorconfig.Read[behaviorconfig.Formulas](ref)
 	_, writes := config.Fields[name]
-	return writes
+	return ok && writes
 }
 
 func fieldNamed(td *ir.TypeDef, name string) *ir.FieldDef {
@@ -1923,10 +1892,8 @@ func CollaborativeOutput(schema *ir.Schema, td *ir.TypeDef, name string) json.Ra
 		if ref.Name != "Collaborative" || ref.FieldAnchored() {
 			continue
 		}
-		var config struct {
-			Fields []string `json:"fields"`
-		}
-		if json.Unmarshal(ref.Config, &config) == nil && slices.Contains(config.Fields, name) {
+		config, read := behaviorconfig.Read[behaviorconfig.Collaborative](ref)
+		if read && slices.Contains(config.Fields, name) {
 			collab = true
 			break
 		}

@@ -12,10 +12,10 @@
 package audit
 
 import (
-	"encoding/json"
 	"maps"
 	"slices"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/loader/fielddef"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -246,19 +246,19 @@ func collectReceiptTargets(schema *ir.Schema) map[string]ir.DecisionReceiptsConf
 			if b.Name != "Approvals" || len(b.Config) == 0 {
 				continue
 			}
-			var cfg struct {
-				Gates map[string]struct {
-					Receipts *ir.DecisionReceiptsConfig `json:"receipts"`
-				} `json:"gates"`
-			}
-			if json.Unmarshal(b.Config, &cfg) != nil {
+			cfg, read := behaviorconfig.Read[behaviorconfig.Approvals](b)
+			if !read {
 				continue
 			}
 			for _, state := range slices.Sorted(maps.Keys(cfg.Gates)) {
 				rc := cfg.Gates[state].Receipts
 				if rc != nil && rc.Table != "" {
 					if _, exists := out[rc.Table]; !exists {
-						out[rc.Table] = *rc
+						out[rc.Table] = ir.DecisionReceiptsConfig{
+							Table:          rc.Table,
+							SigningKeyEnv:  behaviorconfig.OrZero(rc.SigningKeyEnv),
+							RecordRefusals: behaviorconfig.OrZero(rc.RecordRefusals),
+						}
 					}
 				}
 			}

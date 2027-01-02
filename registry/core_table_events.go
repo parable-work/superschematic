@@ -3,6 +3,9 @@ package registry
 import (
 	_ "embed"
 	"encoding/json"
+
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
+	ir "github.com/parable-work/superschematic/ir"
 )
 
 // commentsEvents are the events a table's Comments emits when its config
@@ -38,16 +41,16 @@ func mustEvents(data []byte) []BehaviorEvent {
 // its config turns them on (tableEvents: Comments' mentioned and replied
 // with events: true, #713). A config that does not read turns none on.
 func UseEvents(behavior Behavior, config json.RawMessage) []BehaviorEvent {
+	return UseEventsFor(behavior, ir.BehaviorRef{Name: behavior.Name, Config: config})
+}
+
+// UseEventsFor is UseEvents for a use in the IR.
+func UseEventsFor(behavior Behavior, ref ir.BehaviorRef) []BehaviorEvent {
 	extra, ok := tableEvents[behavior.Name]
-	if !ok || len(config) == 0 {
+	if !ok || len(ref.Config) == 0 {
 		return behavior.Events
 	}
-	var members map[string]json.RawMessage
-	if json.Unmarshal(config, &members) != nil {
-		return behavior.Events
-	}
-	var on bool
-	if raw, set := members[extra.member]; !set || json.Unmarshal(raw, &on) != nil || !on {
+	if on, _ := behaviorconfig.Object(ref)[extra.member].(bool); !on {
 		return behavior.Events
 	}
 	out := make([]BehaviorEvent, 0, len(behavior.Events)+len(extra.events))

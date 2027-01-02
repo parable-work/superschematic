@@ -12,16 +12,18 @@ import (
 // TestCommittedFileIsCurrent holds the committed file to what the command
 // writes, as -check does in CI.
 func TestCommittedFileIsCurrent(t *testing.T) {
-	want, err := render()
-	if err != nil {
-		t.Fatal(err)
-	}
-	have, err := os.ReadFile(filepath.Join(testpaths.RepoRoot(t), outputPath))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(have) != string(want) {
-		t.Errorf("%s is out of date; run: go run ./internal/tools/behaviorconfigtypes", outputPath)
+	for _, target := range outputs {
+		want, err := target.render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		have, err := os.ReadFile(filepath.Join(testpaths.RepoRoot(t), target.path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(have) != string(want) {
+			t.Errorf("%s is out of date; run: go run ./internal/tools/behaviorconfigtypes", target.path)
+		}
 	}
 }
 

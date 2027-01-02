@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "limits": { "depth": 32, "nodes": 20000, "columns": 64, "id": 64 },
+  "schemes": ["http", "https"],
+  "linkOnlySchemes": ["mailto"],
+  "reference": [
+    { "name": "table", "rule": "name", "max": 255, "required": true },
+    { "name": "key", "rule": "name", "max": 255, "required": true }
+  ],
+  "blocks": [
+    { "name": "paragraph", "content": "inline" },
+    { "name": "heading", "content": "inline", "attrs": [
+      { "name": "level", "rule": "between", "min": 1, "max": 6, "default": 1 }
+    ] },
+    { "name": "codeBlock", "content": "code", "attrs": [
+      { "name": "language", "rule": "text", "max": 64 }
+    ] },
+    { "name": "blockquote", "content": "blocks" },
+    { "name": "callout", "content": "blocks", "attrs": [
+      { "name": "icon", "rule": "text", "max": 64 }
+    ] },
+    { "name": "toggle", "content": "blocks", "attrs": [
+      { "name": "open", "rule": "flag" }
+    ] },
+    { "name": "bulletList", "content": "listItem" },
+    { "name": "orderedList", "content": "listItem", "attrs": [
+      { "name": "start", "rule": "whole", "default": 1 }
+    ] },
+    { "name": "taskList", "content": "taskItem" },
+    { "name": "listItem", "content": "blocks", "partOf": "listItem" },
+    { "name": "taskItem", "content": "blocks", "partOf": "taskItem", "attrs": [
+      { "name": "checked", "rule": "flag", "default": false }
+    ] },
+    { "name": "horizontalRule", "content": "none" },
+    { "name": "image", "content": "none", "attrs": [
+      { "name": "src", "rule": "src" },
+      { "name": "attachment", "rule": "name", "max": 255 },
+      { "name": "alt", "rule": "text", "max": 1000 },
+      { "name": "title", "rule": "text", "max": 1000 }
+    ] },
+    { "name": "file", "content": "none", "attrs": [
+      { "name": "attachment", "rule": "name", "max": 255, "required": true },
+      { "name": "name", "rule": "text", "max": 255 }
+    ] },
+    { "name": "columns", "content": "column" },
+    { "name": "column", "content": "blocks", "partOf": "column", "attrs": [
+      { "name": "width", "rule": "between", "min": 1, "max": 100 }
+    ] },
+    { "name": "table", "content": "table", "attrs": [
+      { "name": "headerRow", "rule": "flag", "default": false },
+      { "name": "headerColumn", "rule": "flag", "default": false }
+    ] },
+    { "name": "tableColumn", "content": "none", "partOf": "table", "attrs": [
+      { "name": "align", "rule": "oneOf", "values": ["left", "center", "right"] },
+      { "name": "width", "rule": "between", "min": 1, "max": 10000 }
+    ] },
+    { "name": "tableRow", "content": "tableCell", "partOf": "table" },
+    { "name": "tableCell", "content": "inline", "partOf": "tableCell" }
+  ],
+  "inlines": [
+    { "name": "text" },
+    { "name": "hardBreak" },
+    { "name": "mention", "reference": true }
+  ],
+  "marks": [
+    { "name": "bold" },
+    { "name": "italic" },
+    { "name": "underline" },
+    { "name": "strike" },
+    { "name": "code" },
+    { "name": "link", "attrs": [
+      { "name": "href", "rule": "href", "required": true },
+      { "name": "title", "rule": "text", "max": 1000 }
+    ] },
+    { "name": "rowLink", "reference": true },
+    { "name": "comment", "attrs": [
+      { "name": "thread", "rule": "id", "required": true }
+    ] }
+  ]
+}

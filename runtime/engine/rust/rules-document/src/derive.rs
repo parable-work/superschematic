@@ -1,81 +1,59 @@
-//! What a document says apart from its form: its plain text, and the rows it
-//! names. The database derives both for every write (#1348); the core reads
-//! the text for its own use.
+//! Adapter for the editor's typed blocks. The schema runtime derives the
+//! same text and references from the JSON stored by a row.
 
-use std::collections::BTreeSet;
+use superschematic_schema_runtime::richtext_core::derive::{self, Document, Part};
 
-use serde_json::Value;
-
-use crate::model::{Block, Body, Doc, Inline, MarkKey, Piece};
+use crate::model::{Block, Doc, Inline, MarkKey, Piece};
 use crate::vocab::Spec;
 
-/// The text of a text block's runs: a line break is a newline, a mention
-/// nothing.
-pub fn text_of_runs(runs: &[Inline]) -> String {
-    let mut out = String::new();
+fn visit_runs(runs: &[Inline], emit: &mut dyn FnMut(Part<'_>)) {
     for run in runs {
         match &run.piece {
-            Piece::Text(text) => out.push_str(text),
-            Piece::Atom { kind, .. } if kind == "hardBreak" => out.push('\n'),
-            Piece::Atom { .. } => {}
+            Piece::Text(text) => emit(Part::Text(text)),
+            Piece::Atom { kind, attrs } => emit(Part::Atom(kind, Some(attrs))),
+        }
+        if let Some(attrs) = run.marks.get(&MarkKey::RowLink) {
+            emit(Part::RowLink(Some(attrs)));
         }
     }
-    out
 }
 
-/// A block's own text: a text block's, an image's alt or a file's name.
+impl Document for Block {
+    fn visit(&self, emit: &mut dyn FnMut(Part<'_>)) {
+        emit(Part::Block(&self.kind, Some(&self.attrs)));
+        visit_runs(self.runs(), emit);
+    }
+}
+
+impl Document for Doc {
+    fn visit(&self, emit: &mut dyn FnMut(Part<'_>)) {
+        self.walk(&mut |block| block.visit(emit));
+    }
+}
+
+/// The text of a text block's runs.
+pub fn text_of_runs(runs: &[Inline]) -> String {
+    struct Runs<'a>(&'a [Inline]);
+    impl Document for Runs<'_> {
+        fn visit(&self, emit: &mut dyn FnMut(Part<'_>)) {
+            emit(Part::Block("paragraph", None));
+            visit_runs(self.0, emit);
+        }
+    }
+    derive::text(&Runs(runs))
+}
+
+/// A block's own text, excluding nested blocks.
 pub fn text_of_block(block: &Block) -> String {
-    let attr = |name: &str| {
-        let value = block.attrs.get(name).and_then(Value::as_str);
-        value.unwrap_or_default().to_owned()
-    };
-    match (&block.body, block.kind.as_str()) {
-        (Body::Text(runs), _) => text_of_runs(runs),
-        (_, "image") => attr("alt"),
-        (_, "file") => attr("name"),
-        _ => String::new(),
-    }
+    derive::text(block)
 }
 
-/// The document's text: its blocks' texts in document order, a line each,
-/// empty ones left out.
+/// The document's text, one nonempty block per line.
 pub fn text(doc: &Doc) -> String {
-    let mut lines: Vec<String> = Vec::new();
-    doc.walk(&mut |block| {
-        let text = text_of_block(block);
-        if !text.is_empty() {
-            lines.push(text);
-        }
-    });
-    lines.join("\n")
+    derive::text(doc)
 }
 
-/// The rows the document names, as distinct pairs of a table and a key, in
-/// that order.
+/// The rows the document names, as distinct pairs in table and key order.
 pub fn references(doc: &Doc, spec: &Spec) -> Vec<(String, String)> {
-    let mut found = BTreeSet::new();
-    let pair = |attrs: &serde_json::Map<String, Value>| {
-        let text = |name: &str| attrs.get(name).and_then(Value::as_str).map(str::to_owned);
-        Some((text("table")?, text("key")?))
-    };
-    doc.walk(&mut |block| {
-        if let Some(custom) = spec.custom(&block.kind) {
-            for (attr, table) in &custom.refs {
-                if let Some(key) = block.attrs.get(attr).and_then(Value::as_str) {
-                    found.insert((table.clone(), key.to_owned()));
-                }
-            }
-        }
-        for run in block.runs() {
-            if let Piece::Atom { kind, attrs } = &run.piece {
-                if kind == "mention" {
-                    found.extend(pair(attrs));
-                }
-            }
-            if let Some(attrs) = run.marks.get(&MarkKey::RowLink) {
-                found.extend(pair(attrs));
-            }
-        }
-    });
-    found.into_iter().collect()
+    derive::references(doc, Some(spec))
 }

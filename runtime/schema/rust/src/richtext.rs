@@ -4,7 +4,7 @@
 //! runtimes have the same, and `runtime/schema/testdata/richtext` holds the
 //! cases all four run.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::OnceLock;
 
@@ -16,15 +16,14 @@ use serde_json::{Map, Value};
 use crate::pattern::translate_pattern;
 use crate::text::code_points;
 
-/// The deepest a block may be.
-pub const RICH_TEXT_MAX_DEPTH: usize = 32;
-/// The most nodes a document may have.
-pub const RICH_TEXT_MAX_NODES: usize = 20000;
-/// The most columns a table may have.
-pub const RICH_TEXT_MAX_COLUMNS: usize = 64;
-
-/// What every language reads exactly as a number.
-const MAX_SAFE_INTEGER: f64 = 9007199254740991.0;
+pub use crate::richtext_core::vocab::{
+    allowed_url as is_rich_text_url, MAX_COLUMNS as RICH_TEXT_MAX_COLUMNS,
+    MAX_DEPTH as RICH_TEXT_MAX_DEPTH, MAX_NODES as RICH_TEXT_MAX_NODES,
+};
+use crate::richtext_core::{
+    check, derive,
+    vocab::{self, storable, Spec},
+};
 
 /// A document. An optional field that has none is `None`; `null` in a
 /// required one is kept and fails its check.
@@ -202,7 +201,10 @@ impl RichText {
     /// The document with these blocks.
     pub fn new(blocks: Vec<RichTextNode>) -> Self {
         let mut root = RichTextNode::block("doc", blocks);
-        root.attrs = Some(Map::from_iter([("version".to_string(), Value::from(1))]));
+        root.attrs = Some(Map::from_iter([(
+            "version".to_string(),
+            Value::from(vocab::VERSION),
+        )]));
         Self(root.write())
     }
 
@@ -221,52 +223,17 @@ impl RichText {
     /// a table, an image's alt and a file's name, a line each, empty ones
     /// left out.
     pub fn plain_text(&self) -> String {
-        let mut lines = Vec::new();
-        walk(&self.0, &mut |node| {
-            let line = match kind_of(node) {
-                Some("paragraph" | "heading" | "codeBlock" | "tableCell") => inline_text(node),
-                Some("image") => attr(node, "alt").unwrap_or_default().to_string(),
-                Some("file") => attr(node, "name").unwrap_or_default().to_string(),
-                _ => String::new(),
-            };
-            if !line.is_empty() {
-                lines.push(line);
-            }
-        });
-        lines.join("\n")
+        derive::text(&self.0)
     }
 
     /// The rows the document points at, each once, by table then key: its
     /// links to rows, its mentions, and the references of the field's own
     /// blocks.
     pub fn refs(&self, spec: Option<&RichTextSpec>) -> Vec<RichTextRef> {
-        let mut refs = BTreeSet::new();
-        let mut add = |table: Option<&str>, key: Option<&str>| {
-            if let (Some(table), Some(key)) = (table, key) {
-                if !table.is_empty() && !key.is_empty() {
-                    refs.insert(RichTextRef {
-                        table: table.to_string(),
-                        key: key.to_string(),
-                    });
-                }
-            }
-        };
-        walk(&self.0, &mut |node| {
-            let kind = kind_of(node).unwrap_or_default();
-            if kind == "mention" {
-                add(attr(node, "table"), attr(node, "key"));
-            }
-            for reference in spec.and_then(|s| s.refs.get(kind)).into_iter().flatten() {
-                add(Some(&reference.table), attr(node, &reference.attr));
-            }
-            let marks = node.get("marks").and_then(Value::as_array);
-            for mark in marks.into_iter().flatten().filter_map(Value::as_object) {
-                if kind_of(mark) == Some("rowLink") {
-                    add(attr(mark, "table"), attr(mark, "key"));
-                }
-            }
-        });
-        refs.into_iter().collect()
+        derive::references(&self.0, spec.map(|s| &s.document))
+            .into_iter()
+            .map(|(table, key)| RichTextRef { table, key })
+            .collect()
     }
 }
 
@@ -286,48 +253,11 @@ fn kind_of(node: &Map<String, Value>) -> Option<&str> {
     node.get("type").and_then(Value::as_str)
 }
 
-fn attr<'a>(node: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
-    node.get("attrs")?.get(name)?.as_str()
-}
-
-fn inline_text(node: &Map<String, Value>) -> String {
-    let content = node.get("content").and_then(Value::as_array);
-    let children = content.into_iter().flatten().filter_map(Value::as_object);
-    children
-        .map(|child| match kind_of(child) {
-            Some("text") => child.get("text").and_then(Value::as_str).unwrap_or(""),
-            Some("hardBreak") => "\n",
-            _ => "",
-        })
-        .collect()
-}
-
-fn walk(value: &Value, visit: &mut impl FnMut(&Map<String, Value>)) {
-    let Some(node) = value.as_object() else {
-        return;
-    };
-    visit(node);
-    for child in node
-        .get("content")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        walk(child, visit);
-    }
-}
-
 /// What a field's documents are checked against: its JSON Schema, as the
 /// build writes it.
 pub struct RichTextSpec {
-    required: bool,
-    custom: BTreeMap<String, NodeRule>,
-    refs: BTreeMap<String, Vec<BlockRef>>,
-}
-
-struct BlockRef {
-    attr: String,
-    table: String,
+    document: Spec,
+    attrs: BTreeMap<String, BTreeMap<String, AttrSchema>>,
 }
 
 /// The part of JSON Schema the build writes for an attribute.
@@ -411,11 +341,6 @@ impl AttrSchema {
     }
 }
 
-/// Whether a database can hold a text: Postgres has no NUL.
-fn storable(text: &str) -> bool {
-    !text.contains('\0')
-}
-
 fn within<T: PartialOrd>(value: T, (least, most): (T, T)) -> bool {
     value >= least && value <= most
 }
@@ -428,44 +353,19 @@ impl RichTextSpec {
 
     /// [`RichTextSpec::parse`] for a schema already read.
     pub fn from_value(schema: &Value) -> Result<Self, String> {
-        let mut spec = Self {
-            required: schema["type"] == "object",
-            custom: BTreeMap::new(),
-            refs: BTreeMap::new(),
-        };
-        for block in list(&schema["x-rich-text"]["blocks"]) {
-            let name = text_of(&block["name"]);
-            let required = list(&block["attrs"]["required"]);
-            let mut attrs = Vec::new();
-            for (name, schema) in block["attrs"]["properties"]
-                .as_object()
-                .into_iter()
-                .flatten()
-            {
-                attrs.push(AttrRule {
-                    required: required.iter().any(|required| required == name),
-                    check: Check::Schema(AttrSchema::new(schema)?),
-                    name: name.clone().into(),
-                });
+        let document = Spec::of_schema(schema, |schema, value| {
+            AttrSchema::new(schema).is_ok_and(|attr| attr.matches(value))
+        });
+        let mut attrs = BTreeMap::new();
+        for block in &document.blocks {
+            let mut fields = BTreeMap::new();
+            for (name, schema) in block.attrs["properties"].as_object().into_iter().flatten() {
+                fields.insert(name.clone(), AttrSchema::new(schema)?);
             }
-            let content = if block["content"] == "blocks" {
-                Holds::Blocks
-            } else {
-                Holds::Nothing
-            };
-            let refs = list(&block["refs"]).iter().map(|reference| BlockRef {
-                attr: text_of(&reference["attr"]),
-                table: text_of(&reference["table"]),
-            });
-            spec.refs.insert(name.clone(), refs.collect());
-            spec.custom.insert(name, NodeRule { content, attrs });
+            attrs.insert(block.name.clone(), fields);
         }
-        Ok(spec)
+        Ok(Self { document, attrs })
     }
-}
-
-fn list(value: &Value) -> &[Value] {
-    value.as_array().map_or(&[], Vec::as_slice)
 }
 
 fn text_of(value: &Value) -> String {
@@ -501,268 +401,14 @@ impl RichTextField {
     /// The spec. Panics on a schema that does not parse, which only a
     /// generator writes.
     pub fn spec(&self) -> &RichTextSpec {
-        self.spec
-            .get_or_init(|| RichTextSpec::parse(self.schema).expect("a generated RichText schema"))
+        self.spec.get_or_init(|| {
+            RichTextSpec::from_value(self.schema()).expect("a generated RichText schema")
+        })
     }
 
     pub fn check(&self, value: &Value) -> Vec<RichTextProblem> {
         check_rich_text(value, Some(self.spec()))
     }
-}
-
-/// What a node may have in its content.
-#[derive(Clone, Copy, PartialEq)]
-enum Holds {
-    Nothing,
-    Inline,
-    /// Text whose only marks are comments.
-    Code,
-    Blocks,
-    /// A table's columns, then its rows.
-    Table,
-    /// The block of this name, which stands nowhere else.
-    Only(&'static str),
-}
-
-/// The blocks that stand only in a parent of their own.
-const PARTS: [&str; 6] = [
-    "listItem",
-    "taskItem",
-    "column",
-    "tableColumn",
-    "tableRow",
-    "tableCell",
-];
-
-/// A table as its children are read: its columns, none for one refused
-/// itself, and whether a row of it was read.
-struct TableShape {
-    columns: Option<usize>,
-    rows: bool,
-}
-
-enum Check {
-    Text(usize, usize),
-    OneOf(&'static [&'static str]),
-    Integer(f64, f64),
-    Boolean,
-    Url { link: bool },
-    Schema(AttrSchema),
-}
-
-impl Check {
-    fn problem(&self, value: &Value) -> Option<&'static str> {
-        let holds = match self {
-            Self::Text(least, most) => value
-                .as_str()
-                .is_some_and(|text| storable(text) && within(code_points(text), (*least, *most))),
-            Self::OneOf(texts) => value.as_str().is_some_and(|text| texts.contains(&text)),
-            Self::Integer(least, most) => value
-                .as_f64()
-                .is_some_and(|number| number.fract() == 0.0 && within(number, (*least, *most))),
-            Self::Boolean => value.is_boolean(),
-            Self::Url { link } => {
-                if let Some(text) = value.as_str() {
-                    return (!is_rich_text_url(text, *link)).then_some("bad_url");
-                }
-                false
-            }
-            Self::Schema(schema) => schema.matches(value),
-        };
-        (!holds).then_some("bad_attr")
-    }
-}
-
-struct AttrRule {
-    name: std::borrow::Cow<'static, str>,
-    required: bool,
-    check: Check,
-}
-
-struct NodeRule {
-    content: Holds,
-    attrs: Vec<AttrRule>,
-}
-
-/// Whether a document may hold text as a url: http, https, a path from the
-/// site's root and, for a link, mailto and a place in the page. A browser
-/// reads a scheme with the control characters taken out, in any case, and
-/// reads a backslash as a slash, so this does too. None holds a NUL, which
-/// no text of a document may.
-pub fn is_rich_text_url(text: &str, link: bool) -> bool {
-    if !storable(text) {
-        return false;
-    }
-    let plain: String = text.chars().filter(|c| !c.is_ascii_control()).collect();
-    let plain = plain.trim_matches(' ');
-    if let Some(rest) = plain.strip_prefix('/') {
-        return !rest.starts_with(['/', '\\']);
-    }
-    if plain.starts_with('#') {
-        return link;
-    }
-    match plain.split_once(':') {
-        None | Some((_, "")) => false,
-        Some((scheme, _)) => match scheme.to_ascii_lowercase().as_str() {
-            "http" | "https" => true,
-            "mailto" => link,
-            _ => false,
-        },
-    }
-}
-
-struct Rules {
-    id: AttrRule,
-    blocks: BTreeMap<&'static str, NodeRule>,
-    inline: BTreeMap<&'static str, NodeRule>,
-    marks: BTreeMap<&'static str, Vec<AttrRule>>,
-}
-
-fn optional(name: &'static str, check: Check) -> AttrRule {
-    AttrRule {
-        name: name.into(),
-        required: false,
-        check,
-    }
-}
-
-fn required(name: &'static str, check: Check) -> AttrRule {
-    AttrRule {
-        name: name.into(),
-        required: true,
-        check,
-    }
-}
-
-fn row_attrs() -> Vec<AttrRule> {
-    vec![
-        required("table", Check::Text(1, 255)),
-        required("key", Check::Text(1, 255)),
-    ]
-}
-
-fn rules() -> &'static Rules {
-    static RULES: OnceLock<Rules> = OnceLock::new();
-    RULES.get_or_init(|| {
-        let node = |content, attrs| NodeRule { content, attrs };
-        Rules {
-            id: optional("id", Check::Text(1, 64)),
-            blocks: BTreeMap::from([
-                ("paragraph", node(Holds::Inline, vec![])),
-                (
-                    "heading",
-                    node(
-                        Holds::Inline,
-                        vec![optional("level", Check::Integer(1.0, 6.0))],
-                    ),
-                ),
-                (
-                    "codeBlock",
-                    node(Holds::Code, vec![optional("language", Check::Text(0, 64))]),
-                ),
-                ("blockquote", node(Holds::Blocks, vec![])),
-                (
-                    "callout",
-                    node(Holds::Blocks, vec![optional("icon", Check::Text(0, 64))]),
-                ),
-                (
-                    "toggle",
-                    node(Holds::Blocks, vec![optional("open", Check::Boolean)]),
-                ),
-                ("bulletList", node(Holds::Only("listItem"), vec![])),
-                (
-                    "orderedList",
-                    node(
-                        Holds::Only("listItem"),
-                        vec![optional(
-                            "start",
-                            Check::Integer(-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER),
-                        )],
-                    ),
-                ),
-                ("taskList", node(Holds::Only("taskItem"), vec![])),
-                ("listItem", node(Holds::Blocks, vec![])),
-                (
-                    "taskItem",
-                    node(Holds::Blocks, vec![optional("checked", Check::Boolean)]),
-                ),
-                ("horizontalRule", node(Holds::Nothing, vec![])),
-                (
-                    "image",
-                    node(
-                        Holds::Nothing,
-                        vec![
-                            optional("src", Check::Url { link: false }),
-                            optional("attachment", Check::Text(1, 255)),
-                            optional("alt", Check::Text(0, 1000)),
-                            optional("title", Check::Text(0, 1000)),
-                        ],
-                    ),
-                ),
-                (
-                    "file",
-                    node(
-                        Holds::Nothing,
-                        vec![
-                            required("attachment", Check::Text(1, 255)),
-                            optional("name", Check::Text(0, 255)),
-                        ],
-                    ),
-                ),
-                ("columns", node(Holds::Only("column"), vec![])),
-                (
-                    "column",
-                    node(
-                        Holds::Blocks,
-                        vec![optional("width", Check::Integer(1.0, 100.0))],
-                    ),
-                ),
-                (
-                    "table",
-                    node(
-                        Holds::Table,
-                        vec![
-                            optional("headerRow", Check::Boolean),
-                            optional("headerColumn", Check::Boolean),
-                        ],
-                    ),
-                ),
-                (
-                    "tableColumn",
-                    node(
-                        Holds::Nothing,
-                        vec![
-                            optional("align", Check::OneOf(&["left", "center", "right"])),
-                            optional("width", Check::Integer(1.0, 10000.0)),
-                        ],
-                    ),
-                ),
-                ("tableRow", node(Holds::Only("tableCell"), vec![])),
-                ("tableCell", node(Holds::Inline, vec![])),
-            ]),
-            inline: BTreeMap::from([
-                ("text", node(Holds::Nothing, vec![])),
-                ("hardBreak", node(Holds::Nothing, vec![])),
-                ("mention", node(Holds::Nothing, row_attrs())),
-            ]),
-            marks: BTreeMap::from([
-                ("bold", vec![]),
-                ("italic", vec![]),
-                ("underline", vec![]),
-                ("strike", vec![]),
-                ("code", vec![]),
-                (
-                    "link",
-                    vec![
-                        required("href", Check::Url { link: true }),
-                        optional("title", Check::Text(0, 1000)),
-                    ],
-                ),
-                ("rowLink", row_attrs()),
-                ("comment", vec![required("thread", Check::Text(1, 64))]),
-            ]),
-        }
-    })
 }
 
 /// The problems as a refusal of the field lists them, each its path and
@@ -781,294 +427,23 @@ pub fn rich_text_messages(problems: &[RichTextProblem]) -> Vec<String> {
 /// a required field. Without a spec the field is an optional one with the
 /// standard blocks alone.
 pub fn check_rich_text(value: &Value, spec: Option<&RichTextSpec>) -> Vec<RichTextProblem> {
-    let mut checker = Checker {
-        rules: rules(),
-        spec,
-        problems: Vec::new(),
-        ids: HashSet::new(),
-        nodes: 0,
-        full: false,
+    let problems = match spec {
+        Some(field) => check::check_with(value, &field.document, &|block, name, _, value| {
+            field
+                .attrs
+                .get(block)
+                .and_then(|fields| fields.get(name))
+                .is_some_and(|attr| attr.matches(value))
+        }),
+        None => check::check(value, &Spec::standard(|_, _| false)),
     };
-    checker.document(value);
-    checker.problems
-}
-
-struct Checker<'a> {
-    rules: &'static Rules,
-    spec: Option<&'a RichTextSpec>,
-    problems: Vec<RichTextProblem>,
-    ids: HashSet<&'a str>,
-    nodes: usize,
-    full: bool,
-}
-
-/// A member's value, unless it is missing or null.
-fn present<'a>(node: &'a Map<String, Value>, name: &str) -> Option<&'a Value> {
-    node.get(name).filter(|value| !value.is_null())
-}
-
-/// The names in order. serde_json keeps them so, unless its preserve_order
-/// feature is on in the crate that builds this one.
-fn sorted(node: &Map<String, Value>) -> Vec<&str> {
-    let mut names: Vec<&str> = node
-        .iter()
-        .filter(|(_, value)| !value.is_null())
-        .map(|(name, _)| name.as_str())
-        .collect();
-    names.sort_unstable();
-    names
-}
-
-fn pointer(path: &str, name: &str) -> String {
-    format!("{path}/{}", name.replace('~', "~0").replace('/', "~1"))
-}
-
-impl<'a> Checker<'a> {
-    fn report(&mut self, path: impl Into<String>, code: &str) {
-        self.problems.push(RichTextProblem {
-            path: path.into(),
-            code: code.to_string(),
-        });
-    }
-
-    fn document(&mut self, value: &'a Value) {
-        if value.is_null() {
-            if self.spec.is_some_and(|spec| spec.required) {
-                self.report("", "not_a_document");
-            }
-            return;
-        }
-        let Some(doc) = value
-            .as_object()
-            .filter(|node| kind_of(node) == Some("doc"))
-        else {
-            return self.report("", "not_a_document");
-        };
-        self.members(doc, "", &["type", "attrs", "content", "marks"]);
-        match present(doc, "attrs") {
-            None => {}
-            Some(Value::Object(attrs)) => {
-                self.members(attrs, "/attrs", &["version"]);
-                if present(attrs, "version").is_some_and(|version| version.as_f64() != Some(1.0)) {
-                    self.report("/attrs/version", "unknown_version");
-                }
-            }
-            Some(_) => self.report("/attrs", "not_a_document"),
-        }
-        self.marks(doc, "/marks", Holds::Nothing);
-        self.content(doc, "/content", Holds::Blocks, 1, None);
-    }
-
-    fn members(&mut self, node: &Map<String, Value>, path: &str, known: &[&str]) {
-        for name in sorted(node) {
-            if !known.contains(&name) {
-                self.report(pointer(path, name), "unknown_attr");
-            }
-        }
-    }
-
-    fn attrs(
-        &mut self,
-        node: &'a Map<String, Value>,
-        path: &str,
-        rules: &[AttrRule],
-        block: bool,
-        kind: &str,
-    ) {
-        static NONE: OnceLock<Map<String, Value>> = OnceLock::new();
-        let given = match present(node, "attrs") {
-            None => NONE.get_or_init(Map::new),
-            Some(Value::Object(given)) => given,
-            Some(_) => return self.report(path, "not_a_document"),
-        };
-        let image = kind == "image";
-        let mut names: BTreeSet<&str> = sorted(given).into_iter().collect();
-        names.extend(rules.iter().filter(|r| r.required).map(|r| r.name.as_ref()));
-        if image {
-            names.insert("src");
-        }
-        for name in names {
-            let at = pointer(path, name);
-            let value = present(given, name);
-            if image && name == "src" && value.is_some() == present(given, "attachment").is_some() {
-                self.report(at, "bad_attr");
-                continue;
-            }
-            let is_id = block && name == "id";
-            let rule = if is_id {
-                Some(&self.rules.id)
-            } else {
-                rules.iter().find(|rule| rule.name == name)
-            };
-            let Some(value) = value else {
-                if rule.is_some_and(|rule| rule.required) {
-                    self.report(at, "bad_attr");
-                }
-                continue;
-            };
-            let problem = match rule {
-                None => Some("unknown_attr"),
-                Some(rule) => rule.check.problem(value),
-            };
-            if let Some(code) = problem {
-                self.report(at, code);
-            } else if is_id && !self.ids.insert(value.as_str().unwrap_or_default()) {
-                self.report(at, "duplicate_id");
-            }
-        }
-    }
-
-    fn marks(&mut self, node: &'a Map<String, Value>, path: &str, place: Holds) {
-        let marks = match present(node, "marks") {
-            None => return,
-            Some(Value::Array(marks)) => marks,
-            Some(_) => return self.report(path, "not_a_document"),
-        };
-        let known = self.rules;
-        let mut seen = HashSet::new();
-        for (i, mark) in marks.iter().enumerate() {
-            let at = format!("{path}/{i}");
-            let Some((mark, kind)) = mark.as_object().and_then(|m| Some((m, kind_of(m)?))) else {
-                self.report(at, "not_a_document");
-                continue;
-            };
-            let Some(rules) = known.marks.get(kind) else {
-                self.report(at, "unknown_mark");
-                continue;
-            };
-            let comment = kind == "comment";
-            if place == Holds::Nothing || place == Holds::Code && !comment {
-                self.report(at, "wrong_place");
-                continue;
-            }
-            let thread = if comment { attr(mark, "thread") } else { None };
-            if !seen.insert((kind, thread.unwrap_or_default())) {
-                self.report(at.as_str(), "duplicate_mark");
-            }
-            self.members(mark, &at, &["type", "attrs"]);
-            self.attrs(mark, &format!("{at}/attrs"), rules, false, kind);
-        }
-    }
-
-    /// A table is empty, or has columns, no more than it may, and rows
-    /// (#1348).
-    fn table(&mut self, node: &Map<String, Value>, path: &str) -> TableShape {
-        let children = node.get("content").map_or(&[][..], list);
-        let count = |kind: &str| {
-            let of_kind = |child: &&Value| child.as_object().and_then(kind_of) == Some(kind);
-            children.iter().filter(of_kind).count()
-        };
-        let (columns, rows) = (count("tableColumn"), count("tableRow"));
-        let bad =
-            !children.is_empty() && (columns == 0 || columns > RICH_TEXT_MAX_COLUMNS || rows == 0);
-        if bad {
-            self.report(path, "bad_table");
-        }
-        TableShape {
-            columns: (!bad).then_some(columns),
-            rows: false,
-        }
-    }
-
-    /// The children of a node, table its shape when it is a table.
-    fn content(
-        &mut self,
-        node: &'a Map<String, Value>,
-        path: &str,
-        place: Holds,
-        depth: usize,
-        mut table: Option<TableShape>,
-    ) {
-        match present(node, "content") {
-            None => {}
-            Some(Value::Array(nodes)) => {
-                for (i, node) in nodes.iter().enumerate() {
-                    if self.full {
-                        return;
-                    }
-                    self.node(node, format!("{path}/{i}"), place, depth, table.as_mut());
-                }
-            }
-            Some(_) => self.report(path, "not_a_document"),
-        }
-    }
-
-    fn node(
-        &mut self,
-        value: &'a Value,
-        path: String,
-        place: Holds,
-        depth: usize,
-        table: Option<&mut TableShape>,
-    ) {
-        self.nodes += 1;
-        if self.nodes > RICH_TEXT_MAX_NODES {
-            self.full = true;
-            return self.report(path, "too_large");
-        }
-        let Some((node, kind)) = value.as_object().and_then(|n| Some((n, kind_of(n)?))) else {
-            return self.report(path, "not_a_document");
-        };
-        let known = self.rules;
-        let custom = self.spec.and_then(|spec| spec.custom.get(kind));
-        let inline = known.inline.get(kind);
-        let Some(rule) = inline.or_else(|| known.blocks.get(kind)).or(custom) else {
-            return self.report(path, "unknown_type");
-        };
-        let block = inline.is_none();
-        if block && depth > RICH_TEXT_MAX_DEPTH {
-            return self.report(path, "too_deep");
-        }
-        let allowed = match place {
-            Holds::Nothing => false,
-            Holds::Inline => !block,
-            Holds::Code => kind == "text",
-            Holds::Blocks => block && !PARTS.contains(&kind),
-            Holds::Table => {
-                let rows = table.as_ref().is_some_and(|table| table.rows);
-                kind == "tableRow" || kind == "tableColumn" && !rows
-            }
-            Holds::Only(part) => kind == part,
-        };
-        if !allowed {
-            self.report(path.as_str(), "wrong_place");
-        }
-        // What a node that holds nothing holds is not read further, so
-        // nesting that no rule about depth counts goes no deeper than one.
-        if place == Holds::Nothing {
-            return;
-        }
-        if let Some(table) = table.filter(|_| kind == "tableRow") {
-            table.rows = true;
-            let cells = node.get("content").map_or(0, |cells| list(cells).len());
-            if table.columns.is_some_and(|columns| columns != cells) {
-                self.report(path.as_str(), "bad_table");
-            }
-        }
-        let shape = (kind == "table").then(|| self.table(node, &path));
-        if kind == "text" {
-            self.members(node, &path, &["type", "attrs", "content", "marks", "text"]);
-            match node.get("text").and_then(Value::as_str) {
-                None => self.report(format!("{path}/text"), "not_a_document"),
-                Some("") => self.report(format!("{path}/text"), "empty_text"),
-                Some(text) if !storable(text) => {
-                    self.report(format!("{path}/text"), "not_a_document");
-                }
-                Some(_) => {}
-            }
-        } else {
-            self.members(node, &path, &["type", "attrs", "content", "marks"]);
-        }
-        self.attrs(node, &format!("{path}/attrs"), &rule.attrs, block, kind);
-        let marks = match (block, place) {
-            (true, _) => Holds::Nothing,
-            (false, Holds::Code) => Holds::Code,
-            (false, _) => Holds::Inline,
-        };
-        self.marks(node, &format!("{path}/marks"), marks);
-        let depth = if block { depth + 1 } else { depth };
-        self.content(node, &format!("{path}/content"), rule.content, depth, shape);
-    }
+    problems
+        .into_iter()
+        .map(|problem| RichTextProblem {
+            path: problem.path,
+            code: problem.code.as_str().to_owned(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1093,6 +468,38 @@ mod tests {
                 .collect();
             assert_eq!(Value::from(got), case["problems"], "{}", case["name"]);
         }
+    }
+
+    #[test]
+    fn shared_checker_keeps_compiled_attribute_rules_and_number_forms() {
+        let schema = json!({"x-rich-text": {"blocks": [{
+            "name": "Card",
+            "attrs": {"properties": {
+                "tag": {"type": "string", "pattern": "^A+$"},
+                "quantity": {"type":"integer", "minimum":1, "maximum": 10}
+            }, "required": ["tag", "quantity"]}
+        }]}});
+        let spec = RichTextSpec::from_value(&schema).unwrap();
+        for raw in ["2", "2.0", "2e0"] {
+            let number: Value = serde_json::from_str(raw).unwrap();
+            let mut doc = json!({"type":"doc", "content":[
+                {"type":"Card","attrs":{"tag":"AA","quantity":number}},
+                {"type":"heading","attrs":{"level":number}}
+            ]});
+            assert!(check_rich_text(&doc, Some(&spec)).is_empty(), "{raw}");
+            doc["content"][0]["attrs"] = json!({"quantity":2.5,"tag":"b"});
+            let messages = rich_text_messages(&check_rich_text(&doc, Some(&spec)));
+            assert_eq!(
+                messages,
+                [
+                    "/content/0/attrs/quantity: bad_attr",
+                    "/content/0/attrs/tag: bad_attr"
+                ]
+            );
+        }
+        let mut invalid = schema;
+        invalid["x-rich-text"]["blocks"][0]["attrs"]["properties"]["tag"]["pattern"] = json!("[");
+        assert!(RichTextSpec::from_value(&invalid).is_err());
     }
 
     /// The converter of the rules core reads the schema a generator wrote.

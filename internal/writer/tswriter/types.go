@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/naming"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
@@ -422,11 +423,9 @@ func (e *emitter) behaviorFieldType(typeName string, ref ir.BehaviorRef) string 
 	} else {
 		e.importSymbol(naming.Active().Specifier(behaviorFieldPackage), carrier)
 	}
-	config := any(map[string]any{})
-	if len(ref.Config) > 0 {
-		if err := json.Unmarshal(ref.Config, &config); err != nil {
-			e.failf("%s: behavior %s config: %v", owner, ref.Name, err)
-		}
+	config, err := behaviorconfig.Value(ref)
+	if err != nil {
+		e.failf("%s: behavior %s config: %v", owner, ref.Name, err)
 	}
 	if e.valueFromCreate(ref.Name) {
 		// A value a create gives is typed by the field, a name, before
@@ -471,8 +470,8 @@ func (e *emitter) emitBehavior(typeName string, ref ir.BehaviorRef) {
 		fmt.Fprintf(&e.body, "@%s(%s)\n", e.use("behavior"), quote(ref.Name))
 		return
 	}
-	var config any
-	if err := json.Unmarshal(ref.Config, &config); err != nil {
+	config, err := behaviorconfig.Value(ref)
+	if err != nil {
 		e.failf("type %s: behavior %s config: %v", typeName, ref.Name, err)
 		return
 	}
@@ -693,11 +692,9 @@ func (e *emitter) implementedBehaviors(def *ir.TypeDef) []string {
 		} else {
 			e.importSymbol(naming.Active().Specifier(behaviorFieldPackage), carrier)
 		}
-		config := any(map[string]any{})
-		if len(ref.Config) > 0 {
-			if err := json.Unmarshal(ref.Config, &config); err != nil {
-				e.failf("%s: config: %v", owner, err)
-			}
+		config, err := behaviorconfig.Value(ref)
+		if err != nil {
+			e.failf("%s: config: %v", owner, err)
 		}
 		out = append(out, fmt.Sprintf("%s<%s, %s>", carrier, e.ident(def.Name, "type"), literalType(config)))
 	}

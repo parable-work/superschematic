@@ -1,12 +1,12 @@
 package migrateplan
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/loader"
 	"github.com/parable-work/superschematic/registry"
@@ -83,8 +83,11 @@ func (c *compiledService) checkBehaviors(published publishedTypes) error {
 }
 
 func (c *compiledService) checkBehavior(published publishedTypes, td *ir.TypeDef, ref ir.BehaviorRef) error {
-	var config any
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	if len(ref.Config) == 0 {
+		return nil
+	}
+	config, err := behaviorconfig.Value(ref)
+	if err != nil {
 		return nil // The loader refuses a config that does not read.
 	}
 	use := td.Name + "'s " + ref.Name
@@ -176,8 +179,8 @@ func (c *compiledService) checkBehavior(published publishedTypes, td *ir.TypeDef
 // behaviorTables are the tables a use's declaration says it reads or hears
 // beside its own, an extension's behavior's too.
 func behaviorTables(td *ir.TypeDef, ref ir.BehaviorRef, reg *registry.Registry) []string {
-	out := slices.Concat(registry.BehaviorReads(ref.Name, ref.Config), reg.BehaviorHears(td.Name, ref.Name, ref.Config))
-	for _, listen := range reg.BehaviorListens(ref.Name, ref.Config) {
+	out := slices.Concat(registry.BehaviorReadsFor(ref), reg.BehaviorHearsFor(td.Name, ref))
+	for _, listen := range reg.BehaviorListensFor(ref) {
 		out = append(out, listen.Type)
 	}
 	return out

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 	"github.com/parable-work/superschematic/registry"
 )
@@ -33,38 +34,34 @@ const leaseDefaultTTL = 60000
 // first, in the core's order. A config the configSchema refuses is
 // reported by checkTypeBehaviors and left alone here.
 func (checks *behaviorChecks) checkLeaseConfig(td *ir.TypeDef, ref ir.BehaviorRef, uses map[string]registry.Behavior, r *Result) {
-	var config struct {
-		TTLMs        *int64          `json:"ttlMs"`
-		HeartbeatMs  *int64          `json:"heartbeatMs"`
-		MaxHoldField *string         `json:"maxHoldField"`
-		Status       *string         `json:"status"`
-		OnExpiry     *statusMove     `json:"onExpiry"`
-		Escalate     *statusMove     `json:"escalate"`
-		MaxExpiries  *int64          `json:"maxExpiries"`
-		Exempt       []string        `json:"exempt"`
-		DirectOn     json.RawMessage `json:"directOn"`
-		SweepMs      json.RawMessage `json:"sweepMs"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Lease](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	if why := checks.leaseProblem(td, config.TTLMs, config.HeartbeatMs, config.MaxHoldField, config.Status, config.OnExpiry, config.Escalate,
-		config.MaxExpiries, config.Exempt, len(config.DirectOn) > 0, len(config.SweepMs) > 0, uses); why != "" {
+		config.MaxExpiries, config.Exempt, config.DirectOn != nil, config.SweepMs != nil, uses); why != "" {
 		r.errorf(td.Owner, "type %s: behavior %s config: %s", td.Name, ref.Name, why)
 	}
 }
 
 // leaseProblem is the first problem of a table's Lease config, in the
 // core's order, or "".
-func (checks *behaviorChecks) leaseProblem(td *ir.TypeDef, ttlMs, heartbeatMs *int64, maxHoldField, status *string, onExpiry, escalate *statusMove,
-	maxExpiries *int64, exempt []string, directOn, sweepMs bool, uses map[string]registry.Behavior) string {
+func (checks *behaviorChecks) leaseProblem(td *ir.TypeDef, ttlMs, heartbeatMs *json.Number, maxHoldField, status *string, onExpiry, escalate *statusMove,
+	maxExpiries *json.Number, exempt []string, directOn, sweepMs bool, uses map[string]registry.Behavior) string {
+	var err error
 	ttl := int64(leaseDefaultTTL)
 	if ttlMs != nil {
-		ttl = *ttlMs
+		ttl, err = ttlMs.Int64()
+		if err != nil {
+			return ""
+		}
 	}
 	heartbeat := ttl / 3
 	if heartbeatMs != nil {
-		heartbeat = *heartbeatMs
+		heartbeat, err = heartbeatMs.Int64()
+		if err != nil {
+			return ""
+		}
 	}
 	if heartbeat*2 > ttl {
 		return fmt.Sprintf("heartbeatMs (%d) is more than half of ttlMs (%d): one late heartbeat would lose the lease", heartbeat, ttl)

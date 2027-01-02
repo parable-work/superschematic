@@ -1,12 +1,12 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/codegen"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -186,18 +186,14 @@ func checkAPIAuditSigningKeys(apiSchema *ir.Schema, in Input, r *Result) {
 			if b.Name != approvalsBehavior || len(b.Config) == 0 {
 				continue
 			}
-			var cfg struct {
-				Gates map[string]struct {
-					Receipts *ir.DecisionReceiptsConfig `json:"receipts"`
-				} `json:"gates"`
-			}
-			if json.Unmarshal(b.Config, &cfg) != nil {
+			cfg, read := behaviorconfig.Read[behaviorconfig.Approvals](b)
+			if !read {
 				continue
 			}
 			for _, state := range slices.Sorted(maps.Keys(cfg.Gates)) {
 				rc := cfg.Gates[state].Receipts
-				if rc != nil && rc.SigningKeyEnv != "" {
-					refs = append(refs, keyRef{owner: td.Name + "." + state, env: rc.SigningKeyEnv})
+				if rc != nil && behaviorconfig.OrZero(rc.SigningKeyEnv) != "" {
+					refs = append(refs, keyRef{owner: td.Name + "." + state, env: *rc.SigningKeyEnv})
 				}
 			}
 		}

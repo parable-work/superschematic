@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/behaviorlayout"
 	"github.com/parable-work/superschematic/internal/generator/tsutil"
 	ir "github.com/parable-work/superschematic/ir"
@@ -132,6 +133,12 @@ func NarrowerNames() []string {
 // Narrow starts from the declaration's shapes and applies the behavior's
 // core narrowing, when it has one.
 func Narrow(declaration registry.Behavior, config json.RawMessage, target Target) (Narrowing, error) {
+	return NarrowFor(declaration, ir.BehaviorRef{Name: declaration.Name, Config: config}, target)
+}
+
+// NarrowFor uses a prepared reference when the loader supplied one.
+// Narrowers read the shared config and write only the result's schemas.
+func NarrowFor(declaration registry.Behavior, use ir.BehaviorRef, target Target) (Narrowing, error) {
 	n := Narrowing{Fields: map[string]FieldShape{}, Params: map[string]any{}, Results: map[string]any{}, Signals: map[string]any{}, Events: map[string]any{}}
 	for _, field := range declaration.Fields {
 		n.Fields[field.Name] = FieldShape{Schema: map[string]any{"description": field.Description}}
@@ -176,9 +183,10 @@ func Narrow(declaration registry.Behavior, config json.RawMessage, target Target
 	if !ok || declaration.Extension != "" {
 		return n, nil
 	}
-	var decoded map[string]any
-	if len(config) > 0 && string(config) != "null" {
-		if err := json.Unmarshal(config, &decoded); err != nil {
+	decoded := behaviorconfig.Object(use)
+	if decoded == nil && len(use.Config) > 0 {
+		// Preserve the JSON decoder's diagnostic for malformed standalone input.
+		if err := json.Unmarshal(use.Config, &decoded); err != nil {
 			return n, fmt.Errorf("config: %w", err)
 		}
 	}
@@ -1223,10 +1231,8 @@ func narrowPool(n *Narrowing, config map[string]any, target Target) error {
 		if use.Name != "Workflow" || use.Field == "" {
 			continue
 		}
-		var wf struct {
-			States []string `json:"states"`
-		}
-		if json.Unmarshal(use.Config, &wf) != nil || len(wf.States) == 0 {
+		wf, ok := behaviorconfig.Read[behaviorconfig.Workflow](use)
+		if !ok || len(wf.States) == 0 {
 			continue
 		}
 		properties[use.Field] = map[string]any{
@@ -1281,10 +1287,12 @@ func reconcileStates(target Target, status string) ([]string, error) {
 		if use.Name != "Workflow" || use.UseID() != status {
 			continue
 		}
-		var config struct {
-			States []string `json:"states"`
+		config, err := behaviorconfig.Decode[behaviorconfig.Workflow](use)
+		if len(use.Config) == 0 {
+			// An absent config here has always been a malformed workflow.
+			err = json.Unmarshal(use.Config, &config)
 		}
-		if err := json.Unmarshal(use.Config, &config); err != nil {
+		if err != nil {
 			return nil, fmt.Errorf("table %s: the Workflow on field %s, which status names: %w", target.Instance.Name, status, err)
 		}
 		return config.States, nil

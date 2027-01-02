@@ -1,6 +1,7 @@
 // Command behaviorconfigtypes writes the core behaviors' config schemas as
-// TypeScript types in the @superschematic/schema package:
+// Go structs and TypeScript types in the @superschematic/schema package:
 //
+//	internal/behaviorconfig/types_generated.go
 //	packages/schema/src/behavior-config-schemas.ts
 //
 // Each <Name>ConfigSchema is the behavior's configSchema from
@@ -14,8 +15,8 @@
 // narrower forms such as the names of fields on a particular table.
 //
 // Run from the repository root: go run ./internal/tools/behaviorconfigtypes
-// With -check the command exits 1 when the committed file differs from what
-// it would write, which is how CI keeps it in step with the declarations.
+// With -check the command exits 1 when a committed file differs from what
+// it would write, which is how CI keeps both in step with the declarations.
 package main
 
 import (
@@ -36,29 +37,39 @@ import (
 const outputPath = "packages/schema/src/behavior-config-schemas.ts"
 
 func main() {
-	check := flag.Bool("check", false, "exit 1 when the committed file differs from the generated one")
+	check := flag.Bool("check", false, "exit 1 when a committed file differs from the generated one")
 	flag.Parse()
 
 	root, err := os.Getwd()
 	if err != nil {
 		fail(err)
 	}
-	out, err := render()
-	if err != nil {
-		fail(err)
-	}
-	path := filepath.Join(root, outputPath)
-	if *check {
-		have, err := os.ReadFile(path)
-		if err != nil || !bytes.Equal(have, out) {
-			fmt.Fprintf(os.Stderr, "%s is out of date; run: go run ./internal/tools/behaviorconfigtypes\n", outputPath)
-			os.Exit(1)
+	for _, target := range outputs {
+		out, err := target.render()
+		if err != nil {
+			fail(err)
 		}
-		return
+		path := filepath.Join(root, target.path)
+		if *check {
+			have, err := os.ReadFile(path)
+			if err != nil || !bytes.Equal(have, out) {
+				fmt.Fprintf(os.Stderr, "%s is out of date; run: go run ./internal/tools/behaviorconfigtypes\n", target.path)
+				os.Exit(1)
+			}
+			continue
+		}
+		if err := os.WriteFile(path, out, 0o644); err != nil {
+			fail(err)
+		}
 	}
-	if err := os.WriteFile(path, out, 0o644); err != nil {
-		fail(err)
-	}
+}
+
+var outputs = []struct {
+	path   string
+	render func() ([]byte, error)
+}{
+	{outputPath, render},
+	{"internal/behaviorconfig/types_generated.go", renderGo},
 }
 
 // configBehaviors lists the core behaviors in registry order.

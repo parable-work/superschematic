@@ -2835,6 +2835,7 @@ dependencies = [
  "getrandom 0.2.17",
  "loro",
  "serde_json",
+ "superschematic-schema-runtime",
 ]
 
 [[package]]

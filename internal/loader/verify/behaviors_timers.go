@@ -1,12 +1,12 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	ir "github.com/parable-work/superschematic/ir"
 )
 
@@ -34,11 +34,8 @@ const timersBehavior = "Timers"
 // config the configSchema refuses is reported by checkTypeBehaviors and
 // left alone here.
 func checkTimersConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var config struct {
-		Status    *string                    `json:"status"`
-		Deadlines map[string]json.RawMessage `json:"deadlines"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Timers](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
 	fail := func(format string, args ...any) {
@@ -83,19 +80,8 @@ func checkTimersConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 	names := slices.Sorted(maps.Keys(config.Deadlines))
 	for _, name := range names {
 		at := "deadlines." + name
-		var deadline struct {
-			Start struct {
-				Enters *string `json:"enters"`
-				Field  *string `json:"field"`
-				Write  *bool   `json:"write"`
-			} `json:"start"`
-			AfterMs *float64        `json:"afterMs"`
-			Then    json.RawMessage `json:"then"`
-			Until   json.RawMessage `json:"until"`
-		}
-		if json.Unmarshal(config.Deadlines[name], &deadline) != nil {
-			continue
-		}
+		deadline := config.Deadlines[name]
+		start := deadline.Start
 		// The state the deadline starts in: its enters state, or the
 		// Workflow's initial state for a create start. A field start and a
 		// write start have none: stateless says how they start.
@@ -104,30 +90,30 @@ func checkTimersConfig(td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
 		// The references held the start: an enters state is a state of
 		// the Workflow, and a field start's field holds date-times.
 		switch {
-		case deadline.Start.Enters != nil:
-			startState = *deadline.Start.Enters
-		case deadline.Start.Field != nil:
+		case start.Enters != nil:
+			startState = *start.Enters
+		case start.Field != nil:
 			stateless = "starts at a field"
-		case deadline.Start.Write != nil:
+		case start.Write != nil:
 			stateless = "starts at each write of the row"
 		default:
 			if timed != nil {
 				startState = timed.initial
 			}
 		}
-		if deadline.AfterMs != nil && *deadline.AfterMs < 0 && deadline.Start.Field == nil {
+		if after, _ := behaviorconfig.OrZero(deadline.AfterMs).Float64(); after < 0 && start.Field == nil {
 			starts := "at the create or at an entry"
-			if deadline.Start.Write != nil {
+			if start.Write != nil {
 				starts = "at a write"
 			}
 			fail("%s.afterMs is negative, which only a field start takes: a deadline that starts %s is not due before it", at, starts)
 			return
 		}
 		for _, place := range []struct {
-			name string
-			raw  json.RawMessage
-		}{{"then", deadline.Then}, {"until", deadline.Until}} {
-			if len(place.raw) == 0 {
+			name  string
+			given bool
+		}{{"then", deadline.Then != nil}, {"until", deadline.Until != nil}} {
+			if !place.given {
 				continue
 			}
 			if why := readsStatus(at + "." + place.name); why != "" {
@@ -162,28 +148,19 @@ func timersFlowOf(td *ir.TypeDef, named *string) *timersFlow {
 		if use.Name != workflowBehavior || (named != nil && use.UseID() != *named) {
 			continue
 		}
-		var config struct {
-			States      *[]string `json:"states"`
-			Initial     *string   `json:"initial"`
-			Transitions *[]struct {
-				From *string `json:"from"`
-				To   *string `json:"to"`
-			} `json:"transitions"`
-		}
-		if len(use.Config) == 0 || json.Unmarshal(use.Config, &config) != nil || config.States == nil || config.Transitions == nil {
+		config, read := behaviorconfig.Read[behaviorconfig.Workflow](use)
+		if len(use.Config) == 0 || !read || config.States == nil || config.Transitions == nil {
 			return nil
 		}
-		f := &timersFlow{states: *config.States}
+		f := &timersFlow{states: config.States}
 		switch {
 		case config.Initial != nil:
 			f.initial = *config.Initial
 		case len(f.states) > 0:
 			f.initial = f.states[0]
 		}
-		for _, edge := range *config.Transitions {
-			if edge.From != nil && edge.To != nil {
-				f.transitions = append(f.transitions, [2]string{*edge.From, *edge.To})
-			}
+		for _, edge := range config.Transitions {
+			f.transitions = append(f.transitions, [2]string{edge.From, edge.To})
 		}
 		return f
 	}
@@ -198,21 +175,14 @@ func timersFlowOf(td *ir.TypeDef, named *string) *timersFlow {
 // one; and the transition and each from state are states of the Workflow,
 // with a transition from each to it. It returns "" for a then the core
 // takes, and for a Workflow whose config Workflow refuses.
-func timersThenProblem(f *timersFlow, at string, raw json.RawMessage, stateless, startState string) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var then struct {
-		Transition string    `json:"transition"`
-		From       *[]string `json:"from"`
-	}
-	if json.Unmarshal(raw, &then) != nil {
+func timersThenProblem(f *timersFlow, at string, then *behaviorconfig.TimersDeadlinesItemThen, stateless, startState string) string {
+	if then == nil {
 		return ""
 	}
 	var from []string
 	switch {
 	case then.From != nil:
-		from = *then.From
+		from = then.From
 	case stateless != "":
 		return at + ".then names no from: a deadline that " + stateless + " is in no state of its own, so then.from names the states its move leaves"
 	case startState != "":
@@ -242,15 +212,8 @@ func timersThenProblem(f *timersFlow, at string, raw json.RawMessage, stateless,
 // words of the core's parse_deadline: until.leaves names the state the
 // deadline starts in, which a deadline that starts at a field or at each
 // write has none of, and until.enters names states other than it.
-func timersUntilProblem(isState func(at, state string) string, at string, raw json.RawMessage, stateless, startState string) string {
-	if len(raw) == 0 {
-		return ""
-	}
-	var until struct {
-		Leaves *string  `json:"leaves"`
-		Enters []string `json:"enters"`
-	}
-	if json.Unmarshal(raw, &until) != nil {
+func timersUntilProblem(isState func(at, state string) string, at string, until *behaviorconfig.TimersDeadlinesItemUntil, stateless, startState string) string {
+	if until == nil {
 		return ""
 	}
 	if until.Leaves != nil {

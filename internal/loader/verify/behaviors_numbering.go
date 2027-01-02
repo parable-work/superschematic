@@ -1,12 +1,12 @@
 package verify
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/parable-work/superschematic/internal/behaviorconfig"
 	"github.com/parable-work/superschematic/internal/generator/sqlutil"
 	ir "github.com/parable-work/superschematic/ir"
 )
@@ -34,29 +34,13 @@ const numberingTokens = "{seq}, {seq:N} (N from 1 to 10), {yyyy} and {yy}"
 // configSchema refuses is reported by checkTypeBehaviors and left alone
 // here.
 func checkNumberingConfig(schema *ir.Schema, td *ir.TypeDef, ref ir.BehaviorRef, r *Result) {
-	var config struct {
-		Format string `json:"format"`
-		Scope  *struct {
-			Link string `json:"link"`
-		} `json:"scope"`
-		Reset string `json:"reset"`
-	}
-	if len(ref.Config) == 0 || json.Unmarshal(ref.Config, &config) != nil {
+	config, read := behaviorconfig.Read[behaviorconfig.Numbering](ref)
+	if len(ref.Config) == 0 || !read {
 		return
 	}
-	if why := numberingProblem(schema, td, config.Format, config.Scope != nil, scopeLink(config.Scope), config.Reset == "yearly"); why != "" {
+	if why := numberingProblem(schema, td, config.Format, config.Scope != nil, behaviorconfig.OrZero(config.Scope).Link, behaviorconfig.OrZero(config.Reset) == "yearly"); why != "" {
 		r.errorf(td.Owner, "type %s: field %s: behavior %s config: %s", td.Name, ref.Field, ref.Name, why)
 	}
-}
-
-// scopeLink is a scope's link, "" for none.
-func scopeLink(scope *struct {
-	Link string `json:"link"`
-}) string {
-	if scope == nil {
-		return ""
-	}
-	return scope.Link
 }
 
 // numberingProblem is the first problem of a table's Numbering config, or

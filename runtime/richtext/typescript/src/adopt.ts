@@ -7,15 +7,17 @@
 // a table's rows may run it anywhere.
 //
 // The nodes are read in one pass and put in place in a second (`Placing`),
-// which holds the document to its bounds: 32 blocks deep, 20000 nodes, and
-// an id only once.
+// which bounds the depth and node count and keeps an id only once.
 
 import type { LoroMap } from 'loro-crdt';
 
 import {
   BLOCKS,
   BlockRules,
+  MAX_DEPTH,
+  MAX_NODES,
   MOST_COLUMNS,
+  VERSION,
   atomRules,
   codePoints,
   isSafeUrl,
@@ -23,6 +25,7 @@ import {
   record,
   sameJson,
   takeRequired,
+  validId,
   type RichTextDocument,
   type RichTextMark,
   type RichTextNode,
@@ -32,8 +35,6 @@ import {
 /** A field's own blocks: the value of `x-rich-text`, or the JSON Schema that holds it. */
 export type AdoptSpec = RichTextSpec | { readonly 'x-rich-text'?: RichTextSpec };
 
-const MAX_DEPTH = 32;
-const MAX_NODES = 20000;
 /** How deep the other editor's nodes are read one by one. What is deeper is read as text. */
 const MAX_READ = 200;
 
@@ -153,8 +154,8 @@ export function fromProseMirror(json: unknown, spec?: AdoptSpec | null): RichTex
   const isDoc = root?.['type'] === 'doc';
   const nodes = Array.isArray(json) ? json : isDoc ? children(root) : json === null || json === undefined ? [] : [json];
   const content = new Placing().document(adopting.blocks(nodes, 0));
-  const version = isDoc && record(root['attrs'])?.['version'] === 1;
-  return { type: 'doc', ...(version ? { attrs: { version: 1 } } : {}), content };
+  const version = isDoc && record(root['attrs'])?.['version'] === VERSION;
+  return { type: 'doc', ...(version ? { attrs: { version: VERSION } } : {}), content };
 }
 
 /**
@@ -402,7 +403,6 @@ class Adopting {
         return out;
       }
       case 'file':
-        if (!this.accepts(type, 'attachment', attrs['attachment'])) return undefined;
         if (typeof attrs['name'] === 'string') attrs['name'] = cut(attrs['name'], 255);
         break;
       case 'orderedList':
@@ -608,7 +608,7 @@ const plainAttrs = (attrs: Attrs): Attrs => Object.fromEntries(Object.entries(at
 /** A block's id, when it is one a document may hold. */
 function idOf(attrs: Attrs): Attrs {
   const id = plain(attrs['id']);
-  return typeof id === 'string' && id !== '' && codePoints(id) <= 64 ? { id } : {};
+  return validId(id) ? { id } : {};
 }
 
 /** Marks in the order the server writes them. A draft has them in none. */

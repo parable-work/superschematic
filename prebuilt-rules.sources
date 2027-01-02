@@ -16,5 +16,7 @@ runtime/engine/rust/rules-document/Cargo.toml
 runtime/engine/rust/rules-document/src
 runtime/engine/rust/rules-wasm/Cargo.toml
 runtime/engine/rust/rules-wasm/src
+runtime/schema/rust/Cargo.toml
+runtime/schema/rust/src
 runtime/versiongraph/rust/order-keys/Cargo.toml
 runtime/versiongraph/rust/order-keys/src
